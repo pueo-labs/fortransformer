@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    # Private repo, so it runs on the self-hosted Linux runners.
+    runs-on: [self-hosted, Linux, X64, pueo-linux]
+    steps:
+      - uses: actions/checkout@v7
+
+      # The toolchain (gfortran and fpm) lives on the runner permanently.
+      # This job never installs it; it only reports what is missing.
+      - name: Check the toolchain is on the runner
+        run: |
+          missing=0
+          for tool in gfortran fpm; do
+            if command -v "$tool" >/dev/null 2>&1; then
+              echo "found $tool: $(command -v "$tool")"
+            else
+              echo "::error::$tool is not installed on this runner"
+              missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ] || exit 1
+          gfortran --version | head -n 1
+          fpm --version | head -n 3
+
+      - name: Build
+        run: fpm build
+
+      - name: Test
+        run: fpm test
+
+      - name: Run
+        run: fpm run

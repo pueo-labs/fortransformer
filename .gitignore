@@ -1,0 +1,29 @@
+# fpm build output
+/build/
+
+# Model weights never go in git
+*.gguf
+*.safetensors
+*.bin
+*.ggml
+/models/
+
+# Local benchmark output and scratch
+/bench-out/
+*.log
+*.tmp
+
+# Compiler leftovers
+*.o
+*.mod
+*.smod
+*.a
+*.so
+*.dylib
+*.exe
+
+# Editors and OS
+.DS_Store
+.vscode/
+.idea/
+*.swp

@@ -1,0 +1,14 @@
+name = "fortransformer"
+version = "0.0.1"
+description = "A tiny transformer inference engine in 100% Fortran. Early idea."
+keywords = ["llm", "inference", "transformer", "fortran"]
+
+[fortran]
+implicit-typing = false
+implicit-external = false
+source-form = "free"
+
+[build]
+auto-executables = true
+auto-tests = true
+auto-examples = false
