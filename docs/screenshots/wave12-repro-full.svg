@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="460" viewBox="0 0 820 460">
+  <rect x="1" y="1" width="818" height="458" rx="10" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+  <path d="M11 1 H809 Q819 1 819 11 V38 H1 V11 Q1 1 11 1 Z" fill="#161b22"/>
+  <line x1="1" y1="38" x2="819" y2="38" stroke="#30363d" stroke-width="1"/>
+  <circle cx="22" cy="20" r="5.5" fill="#ff5f56"/>
+  <circle cx="40" cy="20" r="5.5" fill="#ffbd2e"/>
+  <circle cx="58" cy="20" r="5.5" fill="#27c93f"/>
+  <text x="410" y="24" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">Waves 9, 11 &amp; 12: do concurrent, xoshiro128**, Portable exp &amp; Reproducibility</text>
+  <text x="20" y="66" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ fpm test --profile strict</text>
+  <text x="20" y="92" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">==============================================================================</text>
+  <text x="20" y="112" xml:space="preserve" fill="#d2a8ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">FORTRANSFORMER PARALLELISM, SAMPLING &amp; REPRODUCIBILITY VERIFICATION</text>
+  <text x="20" y="132" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">==============================================================================</text>
+  <text x="20" y="156" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">test_par_dc      : do concurrent T0 bit-identical across 8 formats + GQA + GPU</text>
+  <text x="20" y="176" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">coarray_tp_spike : images=1  dc= 0.1829 ms  coarray= 0.1832 ms  diff= 0.000E+00</text>
+  <text x="20" y="200" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">test_rng_sampler : xoshiro128** C-ref XOR=6769285 + K14 top-k/min-p/top-p/Gumbel</text>
+  <text x="20" y="224" xml:space="preserve" fill="#ffa657" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">Wave 12 ft_exp_portable max ULP error over 100k points = 1 ulp</text>
+  <text x="20" y="244" xml:space="preserve" fill="#ffa657" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">Wave 12 det-vs-ref max|dlogit|: Llama= 1.550E-06  Qwen2= 1.431E-06  Q4_K_M= 1.431E-06</text>
+  <text x="20" y="268" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">test_repro       : deterministic opt == deterministic par bit-for-bit</text>
+  <text x="20" y="296" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">------------------------------------------------------------------------------</text>
+  <text x="20" y="322" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">language rule checks passed (45 files scanned, 0 violations)</text>
+  <text x="20" y="346" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">Array temporary warnings reported: 0</text>
+  <text x="20" y="370" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">Out-of-tree fpm library consumer : build and run PASS (zero dependencies)</text>
+  <line x1="20" y1="414" x2="800" y2="414" stroke="#21262d" stroke-width="1"/>
+  <text x="20" y="436" fill="#6e7681" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11">100% standard Fortran 2018 | Zero OpenMP, zero C, zero libraries | GCC 16.2.0 -Werror</text>
+</svg>
