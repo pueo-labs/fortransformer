@@ -14,6 +14,8 @@ module ft_fixture_gen
                      GGUF_TYPE_ARRAY, GGUF_TYPE_UINT64, GGUF_TYPE_INT64, &
                      GGUF_TYPE_FLOAT64, GGML_TYPE_F32, GGML_TYPE_Q8_0, &
                      GGML_TYPE_Q4_0
+  use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES, &
+                          ft_quantize_q8_0_bytes_ref, ft_quantize_q4_0_bytes_ref
   implicit none
   private
 
@@ -25,7 +27,7 @@ module ft_fixture_gen
             ft_buf_write_file
   public :: ft_gen_synthetic_gguf_all_types, ft_gen_synthetic_gguf_tight, &
             ft_gen_synthetic_split_pair, ft_gen_synthetic_spm_gguf, &
-            ft_gen_synthetic_llama_f32_gguf, &
+            ft_gen_synthetic_llama_f32_gguf, ft_gen_synthetic_llama_quant_gguf, &
             ft_fixture_truncate_file, ft_fixture_patch_file
 
   type :: ft_byte_builder_t
@@ -863,6 +865,260 @@ contains
     call ft_align_up_i64(rel_off + nb, align, next_off, ok)
     if (ok) rel_off = next_off
   end subroutine add_tinfo_2d
+
+  subroutine add_tinfo_2d_typed(b, name, n0, n1, gtype, rel_off, align, is_le)
+    type(ft_byte_builder_t), intent(inout) :: b
+    character(len=*), intent(in) :: name
+    integer, intent(in) :: n0, n1
+    integer(int32), intent(in) :: gtype
+    integer(int64), intent(inout) :: rel_off
+    integer(int64), intent(in) :: align
+    logical, intent(in) :: is_le
+    integer(int64) :: dims(2), nb, next_off
+    logical :: ok
+
+    dims(1) = int(n0, int64)
+    dims(2) = int(n1, int64)
+    call append_tensor_header(b, name, dims, gtype, rel_off, is_le)
+    select case (gtype)
+    case (GGML_TYPE_Q8_0)
+      nb = int(n0 / FT_QK8_0, int64) * int(FT_Q8_0_BYTES, int64) * dims(2)
+    case (GGML_TYPE_Q4_0)
+      nb = int(n0 / FT_QK4_0, int64) * int(FT_Q4_0_BYTES, int64) * dims(2)
+    case default
+      nb = 4_int64 * dims(1) * dims(2)
+    end select
+    call ft_align_up_i64(rel_off + nb, align, next_off, ok)
+    if (ok) rel_off = next_off
+  end subroutine add_tinfo_2d_typed
+
+  subroutine append_col_typed(b, col_f32, n0, gtype, is_le)
+    type(ft_byte_builder_t), intent(inout) :: b
+    real(real32), contiguous, intent(in) :: col_f32(:)
+    integer, intent(in) :: n0
+    integer(int32), intent(in) :: gtype
+    logical, intent(in) :: is_le
+    integer(int8), allocatable :: qbuf(:)
+    integer(int64) :: nb
+    integer :: i
+
+    select case (gtype)
+    case (GGML_TYPE_Q8_0)
+      nb = int(n0 / FT_QK8_0, int64) * int(FT_Q8_0_BYTES, int64)
+      allocate (qbuf(nb))
+      call ft_quantize_q8_0_bytes_ref(col_f32, n0, qbuf, 1_int64, is_le)
+      call ft_buf_append_bytes(b, qbuf)
+      deallocate (qbuf)
+    case (GGML_TYPE_Q4_0)
+      nb = int(n0 / FT_QK4_0, int64) * int(FT_Q4_0_BYTES, int64)
+      allocate (qbuf(nb))
+      call ft_quantize_q4_0_bytes_ref(col_f32, n0, qbuf, 1_int64, is_le)
+      call ft_buf_append_bytes(b, qbuf)
+      deallocate (qbuf)
+    case default
+      do i = 1, n0
+        call ft_buf_append_f32(b, col_f32(i), is_le)
+      end do
+    end select
+  end subroutine append_col_typed
+
+  !> Build a complete, valid miniature quantized Llama GGUF v3 model (287-token SPM vocab)
+  !> supporting Q8_0, Q4_0, or mixed types (e.g. Q4_0 weights + Q8_0 output.weight, like
+  !> stories15M Q4_0). Requires n_embd and n_ff to be multiples of 32.
+  subroutine ft_gen_synthetic_llama_quant_gguf(path, n_layers, n_embd, n_heads, n_kv_heads, &
+                                               n_ff, n_ctx, w_type, out_type, is_le, tied, &
+                                               status, expand_kv_g)
+    character(len=*), intent(in) :: path
+    integer, intent(in) :: n_layers, n_embd, n_heads, n_kv_heads, n_ff, n_ctx
+    integer(int32), intent(in) :: w_type, out_type
+    logical, intent(in) :: is_le, tied
+    type(ft_status_t), intent(out) :: status
+    integer, intent(in), optional :: expand_kv_g
+    integer, parameter :: N_VOCAB = 287
+    integer(int64), parameter :: ALIGN = 32_int64
+    type(ft_byte_builder_t) :: b
+    integer :: g_exp, kv_file, d_h, q_dim, kv_dim_file, n_tensors, l, i, j, kvh_src, rep, col
+    integer(int64) :: rel_off, kv_count
+    character(len=32) :: lnum
+    character(len=:), allocatable :: pfx
+    real(real32), allocatable :: col_emb(:), col_q(:), col_ff(:)
+
+    g_exp = 1
+    if (present(expand_kv_g)) g_exp = max(1, expand_kv_g)
+
+    if (n_layers <= 0 .or. n_embd <= 0 .or. n_heads <= 0 .or. n_kv_heads <= 0 .or. &
+        n_ff <= 0 .or. n_ctx <= 0 .or. mod(n_embd, n_heads) /= 0 .or. &
+        mod(n_heads, n_kv_heads) /= 0 .or. mod(n_embd, 32) /= 0 .or. mod(n_ff, 32) /= 0) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "invalid quantized synthetic Llama dimensions")
+      return
+    end if
+
+    kv_file = n_kv_heads * g_exp
+    d_h = n_embd / n_heads
+    q_dim = n_heads * d_h
+    kv_dim_file = kv_file * d_h
+
+    if (tied) then
+      n_tensors = 2 + 9 * n_layers
+    else
+      n_tensors = 3 + 9 * n_layers
+    end if
+    kv_count = 19_int64
+
+    call ft_buf_init(b, 131072_int64)
+    call append_gguf_header(b, 3_int64, int(n_tensors, int64), kv_count, is_le)
+    call append_synthetic_spm_kvs(b, is_le)
+
+    call append_kv_header(b, "general.name", GGUF_TYPE_STRING, is_le)
+    call ft_buf_append_string(b, "fortransformer-mini-llama-quant", is_le)
+    call append_kv_header(b, "general.alignment", GGUF_TYPE_UINT32, is_le)
+    call ft_buf_append_u32(b, ALIGN, is_le)
+    call append_kv_header(b, "llama.context_length", GGUF_TYPE_UINT32, is_le)
+    call ft_buf_append_u32(b, int(n_ctx, int64), is_le)
+    call append_kv_header(b, "llama.embedding_length", GGUF_TYPE_UINT32, is_le)
+    call ft_buf_append_u32(b, int(n_embd, int64), is_le)
+    call append_kv_header(b, "llama.block_count", GGUF_TYPE_UINT32, is_le)
+    call ft_buf_append_u32(b, int(n_layers, int64), is_le)
+    call append_kv_header(b, "llama.feed_forward_length", GGUF_TYPE_UINT32, is_le)
+    call ft_buf_append_u32(b, int(n_ff, int64), is_le)
+    call append_kv_header(b, "llama.attention.head_count", GGUF_TYPE_UINT32, is_le)
+    call ft_buf_append_u32(b, int(n_heads, int64), is_le)
+    call append_kv_header(b, "llama.attention.head_count_kv", GGUF_TYPE_UINT32, is_le)
+    call ft_buf_append_u32(b, int(kv_file, int64), is_le)
+    call append_kv_header(b, "llama.attention.layer_norm_rms_epsilon", GGUF_TYPE_FLOAT32, is_le)
+    call ft_buf_append_f32(b, 1.0e-5_real32, is_le)
+    call append_kv_header(b, "llama.rope.freq_base", GGUF_TYPE_FLOAT32, is_le)
+    call ft_buf_append_f32(b, 10000.0_real32, is_le)
+
+    rel_off = 0_int64
+    call add_tinfo_2d_typed(b, "token_embd.weight", n_embd, N_VOCAB, w_type, rel_off, ALIGN, is_le)
+    call add_tinfo_1d(b, "output_norm.weight", n_embd, rel_off, ALIGN, is_le)
+    if (.not. tied) then
+      call add_tinfo_2d_typed(b, "output.weight", n_embd, N_VOCAB, out_type, rel_off, ALIGN, is_le)
+    end if
+    do l = 0, n_layers - 1
+      write (lnum, '(i0)') l
+      pfx = "blk." // trim(lnum) // "."
+      call add_tinfo_1d(b, pfx // "attn_norm.weight", n_embd, rel_off, ALIGN, is_le)
+      call add_tinfo_2d_typed(b, pfx // "attn_q.weight", n_embd, q_dim, w_type, rel_off, ALIGN, is_le)
+      call add_tinfo_2d_typed(b, pfx // "attn_k.weight", n_embd, kv_dim_file, w_type, rel_off, ALIGN, is_le)
+      call add_tinfo_2d_typed(b, pfx // "attn_v.weight", n_embd, kv_dim_file, w_type, rel_off, ALIGN, is_le)
+      call add_tinfo_2d_typed(b, pfx // "attn_output.weight", q_dim, n_embd, w_type, rel_off, ALIGN, is_le)
+      call add_tinfo_1d(b, pfx // "ffn_norm.weight", n_embd, rel_off, ALIGN, is_le)
+      call add_tinfo_2d_typed(b, pfx // "ffn_gate.weight", n_embd, n_ff, w_type, rel_off, ALIGN, is_le)
+      call add_tinfo_2d_typed(b, pfx // "ffn_up.weight", n_embd, n_ff, w_type, rel_off, ALIGN, is_le)
+      call add_tinfo_2d_typed(b, pfx // "ffn_down.weight", n_ff, n_embd, w_type, rel_off, ALIGN, is_le)
+    end do
+
+    call ft_buf_pad_to(b, ALIGN)
+
+    allocate (col_emb(n_embd), col_q(q_dim), col_ff(n_ff))
+
+    do j = 1, N_VOCAB
+      do i = 1, n_embd
+        col_emb(i) = det_weight(11, i, j, 0.35_real32)
+      end do
+      call append_col_typed(b, col_emb, n_embd, w_type, is_le)
+    end do
+    call ft_buf_pad_to(b, ALIGN)
+
+    do i = 1, n_embd
+      call ft_buf_append_f32(b, 1.0_real32 + det_weight(13, i, 1, 0.15_real32), is_le)
+    end do
+    call ft_buf_pad_to(b, ALIGN)
+
+    if (.not. tied) then
+      do j = 1, N_VOCAB
+        do i = 1, n_embd
+          col_emb(i) = det_weight(17, i, j, 0.30_real32)
+        end do
+        call append_col_typed(b, col_emb, n_embd, out_type, is_le)
+      end do
+      call ft_buf_pad_to(b, ALIGN)
+    end if
+
+    do l = 0, n_layers - 1
+      do i = 1, n_embd
+        call ft_buf_append_f32(b, 1.0_real32 + det_weight(100 + l * 10 + 1, i, 1, 0.15_real32), is_le)
+      end do
+      call ft_buf_pad_to(b, ALIGN)
+
+      do j = 1, q_dim
+        do i = 1, n_embd
+          col_emb(i) = det_weight(100 + l * 10 + 2, i, j, 0.25_real32)
+        end do
+        call append_col_typed(b, col_emb, n_embd, w_type, is_le)
+      end do
+      call ft_buf_pad_to(b, ALIGN)
+
+      do kvh_src = 1, n_kv_heads
+        do rep = 1, g_exp
+          do j = 1, d_h
+            col = (kvh_src - 1) * d_h + j
+            do i = 1, n_embd
+              col_emb(i) = det_weight(100 + l * 10 + 3, i, col, 0.25_real32)
+            end do
+            call append_col_typed(b, col_emb, n_embd, w_type, is_le)
+          end do
+        end do
+      end do
+      call ft_buf_pad_to(b, ALIGN)
+
+      do kvh_src = 1, n_kv_heads
+        do rep = 1, g_exp
+          do j = 1, d_h
+            col = (kvh_src - 1) * d_h + j
+            do i = 1, n_embd
+              col_emb(i) = det_weight(100 + l * 10 + 4, i, col, 0.25_real32)
+            end do
+            call append_col_typed(b, col_emb, n_embd, w_type, is_le)
+          end do
+        end do
+      end do
+      call ft_buf_pad_to(b, ALIGN)
+
+      do j = 1, n_embd
+        do i = 1, q_dim
+          col_q(i) = det_weight(100 + l * 10 + 5, i, j, 0.22_real32)
+        end do
+        call append_col_typed(b, col_q, q_dim, w_type, is_le)
+      end do
+      call ft_buf_pad_to(b, ALIGN)
+
+      do i = 1, n_embd
+        call ft_buf_append_f32(b, 1.0_real32 + det_weight(100 + l * 10 + 6, i, 1, 0.15_real32), is_le)
+      end do
+      call ft_buf_pad_to(b, ALIGN)
+
+      do j = 1, n_ff
+        do i = 1, n_embd
+          col_emb(i) = det_weight(100 + l * 10 + 7, i, j, 0.25_real32)
+        end do
+        call append_col_typed(b, col_emb, n_embd, w_type, is_le)
+      end do
+      call ft_buf_pad_to(b, ALIGN)
+
+      do j = 1, n_ff
+        do i = 1, n_embd
+          col_emb(i) = det_weight(100 + l * 10 + 8, i, j, 0.25_real32)
+        end do
+        call append_col_typed(b, col_emb, n_embd, w_type, is_le)
+      end do
+      call ft_buf_pad_to(b, ALIGN)
+
+      do j = 1, n_embd
+        do i = 1, n_ff
+          col_ff(i) = det_weight(100 + l * 10 + 9, i, j, 0.20_real32)
+        end do
+        call append_col_typed(b, col_ff, n_ff, w_type, is_le)
+      end do
+      call ft_buf_pad_to(b, ALIGN)
+    end do
+
+    deallocate (col_emb, col_q, col_ff)
+    call ft_buf_write_file(b, path, status)
+    call ft_buf_free(b)
+  end subroutine ft_gen_synthetic_llama_quant_gguf
 
   !> Write a truncated copy of src_path containing exactly new_len bytes.
   subroutine ft_fixture_truncate_file(src_path, dst_path, new_len, status)

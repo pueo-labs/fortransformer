@@ -1,15 +1,19 @@
 !> Wave 3 F32 reference forward pass, prefill, greedy decoding, --dump-ops
 !> tensor summary emitter, and one-token inspector trace (Issue #8).
 module ft_forward
-  use ft_kinds, only: int32, int64, real32, real64
+  use ft_kinds, only: int8, int32, int64, real32, real64
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
                        FT_ERR_INVALID_ARG, FT_ERR_LIMIT
+  use ft_gguf, only: GGML_TYPE_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0
   use ft_kernels_ref, only: ft_embed_f32_ref, ft_matvec_f32_ref, ft_rmsnorm_f32_ref, &
                             ft_rope_table_ref, ft_rope_apply_normal_ref, &
                             ft_attention_gqa_f32_ref, ft_swiglu_f32_ref, &
                             ft_residual_add_f32_ref, ft_argmax_f32_ref
+  use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES, &
+                          ft_dequant_q8_0_row_ref, ft_dequant_q4_0_row_ref, &
+                          ft_quantize_q8_0_ref, ft_matvec_q8_0_ref, ft_matvec_q4_0_ref
   use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_store
-  use ft_model, only: ft_model_t, ft_workspace_t
+  use ft_model, only: ft_model_t, ft_weight_2d_t, ft_workspace_t
   implicit none
   private
 
@@ -89,8 +93,8 @@ contains
     kv_dim = ws%kv_dim
     n_pos  = pos0 + 1
 
-    ! K3: embedding gather
-    call ft_embed_f32_ref(ws%x, model%token_embd, token_id)
+    ! K3: embedding gather (F32, Q8_0, or Q4_0)
+    call embed_weight_ref(ws%x, model%token_embd, token_id)
     if (do_dump) call dump_op(du, "inp_embd", -1, pos0, ws%x, d)
     if (do_trace) then
       trace%valid = .true.
@@ -109,10 +113,10 @@ contains
       if (do_dump) call dump_op(du, "attn_norm", l - 1, pos0, ws%xb, d)
       if (do_trace .and. l == 1) trace%l0_attn_norm_l2 = vec_l2_f64(ws%xb, d)
 
-      ! K4: Q, K, V projections
-      call ft_matvec_f32_ref(ws%q, model%layers(l)%wq, ws%xb)
-      call ft_matvec_f32_ref(ws%k, model%layers(l)%wk, ws%xb)
-      call ft_matvec_f32_ref(ws%v, model%layers(l)%wv, ws%xb)
+      ! K4/K6: Q, K, V projections
+      call matvec_weight_ref(ws%q, model%layers(l)%wq, ws%xb, ws%act_q8_scales, ws%act_q8_vals)
+      call matvec_weight_ref(ws%k, model%layers(l)%wk, ws%xb, ws%act_q8_scales, ws%act_q8_vals)
+      call matvec_weight_ref(ws%v, model%layers(l)%wv, ws%xb, ws%act_q8_scales, ws%act_q8_vals)
 
       ! K8: RoPE (NORMAL adjacent pairs) on Q and K
       call ft_rope_apply_normal_ref(ws%q, model%hp%n_heads, model%hp%d_head, &
@@ -137,8 +141,8 @@ contains
                                     model%hp%d_head, ws%att_scores, ws%att_probs)
       if (do_dump) call dump_op(du, "kqv", l - 1, pos0, ws%att_out, q_dim)
 
-      ! K4: output projection + K12 residual
-      call ft_matvec_f32_ref(ws%xb2, model%layers(l)%wo, ws%att_out)
+      ! K4/K6: output projection + K12 residual
+      call matvec_weight_ref(ws%xb2, model%layers(l)%wo, ws%att_out, ws%act_q8_scales, ws%act_q8_vals)
       if (do_dump) call dump_op(du, "attn_out", l - 1, pos0, ws%xb2, d)
       if (do_trace .and. l == 1) trace%l0_attn_out_l2 = vec_l2_f64(ws%xb2, d)
 
@@ -149,9 +153,9 @@ contains
       call ft_rmsnorm_f32_ref(ws%xb, ws%x, model%layers(l)%ffn_norm, model%hp%rms_eps)
       if (do_dump) call dump_op(du, "ffn_norm", l - 1, pos0, ws%xb, d)
 
-      ! K4: gate and up projections + K11 SwiGLU + K4 down projection
-      call ft_matvec_f32_ref(ws%hb, model%layers(l)%wgate, ws%xb)
-      call ft_matvec_f32_ref(ws%hb2, model%layers(l)%wup, ws%xb)
+      ! K4/K6: gate and up projections + K11 SwiGLU + K4/K6 down projection
+      call matvec_weight_ref(ws%hb, model%layers(l)%wgate, ws%xb, ws%act_q8_scales, ws%act_q8_vals)
+      call matvec_weight_ref(ws%hb2, model%layers(l)%wup, ws%xb, ws%act_q8_scales, ws%act_q8_vals)
       if (do_dump) then
         call dump_op(du, "ffn_gate", l - 1, pos0, ws%hb, n_ff)
         call dump_op(du, "ffn_up", l - 1, pos0, ws%hb2, n_ff)
@@ -160,7 +164,7 @@ contains
       call ft_swiglu_f32_ref(ws%hb_out, ws%hb, ws%hb2, n_ff)
       if (do_dump) call dump_op(du, "ffn_swiglu", l - 1, pos0, ws%hb_out, n_ff)
 
-      call ft_matvec_f32_ref(ws%xb2, model%layers(l)%wdown, ws%hb_out)
+      call matvec_weight_ref(ws%xb2, model%layers(l)%wdown, ws%hb_out, ws%act_q8_scales, ws%act_q8_vals)
       if (do_dump) call dump_op(du, "ffn_out", l - 1, pos0, ws%xb2, d)
 
       ! K12: residual
@@ -175,9 +179,9 @@ contains
     if (do_trace) trace%final_norm_l2 = vec_l2_f64(ws%xb, d)
 
     if (model%hp%tied_embeddings) then
-      call ft_matvec_f32_ref(ws%logits, model%token_embd, ws%xb)
+      call matvec_weight_ref(ws%logits, model%token_embd, ws%xb, ws%act_q8_scales, ws%act_q8_vals)
     else
-      call ft_matvec_f32_ref(ws%logits, model%output_weight, ws%xb)
+      call matvec_weight_ref(ws%logits, model%output_weight, ws%xb, ws%act_q8_scales, ws%act_q8_vals)
     end if
     if (do_dump) call dump_op(du, "result_output", -1, pos0, ws%logits, model%hp%n_vocab)
 
@@ -332,6 +336,45 @@ contains
     end if
     write (unit, '(a,es12.5)') "  logit_margin   top1 - top2 = ", trace%margin
   end subroutine ft_print_token_trace
+
+  pure subroutine embed_weight_ref(out, emb, token_id)
+    real(real32), contiguous, intent(out) :: out(:)
+    type(ft_weight_2d_t), intent(in) :: emb
+    integer(int32), intent(in) :: token_id
+    integer(int64) :: row_bytes, row_off
+
+    select case (emb%ggml_type)
+    case (GGML_TYPE_F32)
+      call ft_embed_f32_ref(out, emb%f32, token_id)
+    case (GGML_TYPE_Q8_0)
+      row_bytes = int(emb%n_in / FT_QK8_0, int64) * int(FT_Q8_0_BYTES, int64)
+      row_off = int(token_id, int64) * row_bytes + 1_int64
+      call ft_dequant_q8_0_row_ref(out, emb%raw, row_off, emb%n_in, emb%is_le)
+    case (GGML_TYPE_Q4_0)
+      row_bytes = int(emb%n_in / FT_QK4_0, int64) * int(FT_Q4_0_BYTES, int64)
+      row_off = int(token_id, int64) * row_bytes + 1_int64
+      call ft_dequant_q4_0_row_ref(out, emb%raw, row_off, emb%n_in, emb%is_le)
+    end select
+  end subroutine embed_weight_ref
+
+  pure subroutine matvec_weight_ref(y, w, x, act_scales, act_q)
+    real(real32), contiguous, intent(out) :: y(:)
+    type(ft_weight_2d_t), intent(in) :: w
+    real(real32), contiguous, intent(in) :: x(:)
+    real(real32), contiguous, intent(inout) :: act_scales(:)
+    integer(int8), contiguous, intent(inout) :: act_q(:)
+
+    select case (w%ggml_type)
+    case (GGML_TYPE_F32)
+      call ft_matvec_f32_ref(y, w%f32, x)
+    case (GGML_TYPE_Q8_0)
+      call ft_quantize_q8_0_ref(x, w%n_in, act_scales, act_q)
+      call ft_matvec_q8_0_ref(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
+    case (GGML_TYPE_Q4_0)
+      call ft_quantize_q8_0_ref(x, w%n_in, act_scales, act_q)
+      call ft_matvec_q4_0_ref(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
+    end select
+  end subroutine matvec_weight_ref
 
   pure function vec_l2_f64(v, n) result(norm)
     real(real32), contiguous, intent(in) :: v(:)

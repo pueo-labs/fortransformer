@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="440" viewBox="0 0 820 440">
+  <rect x="1" y="1" width="818" height="438" rx="10" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+  <path d="M11 1 H809 Q819 1 819 11 V38 H1 V11 Q1 1 11 1 Z" fill="#161b22"/>
+  <line x1="1" y1="38" x2="819" y2="38" stroke="#30363d" stroke-width="1"/>
+  <circle cx="22" cy="20" r="5.5" fill="#ff5f56"/>
+  <circle cx="40" cy="20" r="5.5" fill="#ffbd2e"/>
+  <circle cx="58" cy="20" r="5.5" fill="#27c93f"/>
+  <text x="410" y="24" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">Wave 4 Binary16 Codec (K1) &amp; Q8_0 / Q4_0 Inference (K2, K5, K6)</text>
+  <text x="20" y="66" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ fpm test --profile strict</text>
+  <text x="20" y="92" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">==============================================================================</text>
+  <text x="20" y="112" xml:space="preserve" fill="#d2a8ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">FORTRANSFORMER WAVE 4 QUANTIZATION VERIFICATION</text>
+  <text x="20" y="132" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">==============================================================================</text>
+  <text x="20" y="156" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">test_f16: all 65,536 decode patterns and 63,486 rounding boundaries passed</text>
+  <text x="20" y="180" xml:space="preserve" fill="#ffa657" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">quantized vs F32 max|dlogit|: Q8_0= 9.901E-02   Q4_0+Q8_0= 7.407E-01</text>
+  <text x="20" y="204" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">test_quant: all Wave 4 Q8_0/Q4_0 kernel and end-to-end checks passed</text>
+  <text x="20" y="228" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">language rule checks passed (29 files scanned)</text>
+  <text x="20" y="252" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">Array temporary warnings reported: 0</text>
+  <text x="20" y="280" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">------------------------------------------------------------------------------</text>
+  <text x="20" y="304" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">  K1 F16   : all 65,536 decodes exact | all 31,743x2 midpoint ties-to-even</text>
+  <text x="20" y="324" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">  K5 Q8_0  : nint ties-away-from-zero (.5) | subnormal-scale failure verified</text>
+  <text x="20" y="344" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">  K6 dots  : exact int32 (-128*-128=524,288) | Q4_0+Q8_0 mixed LE == BE &amp; GQA</text>
+  <line x1="20" y1="394" x2="800" y2="394" stroke="#21262d" stroke-width="1"/>
+  <text x="20" y="416" fill="#6e7681" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11">Raw byte offset unpacking, zero sequence structs, zero matmul/dot_product/sum | GCC 16.2.0</text>
+</svg>
