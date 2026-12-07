@@ -100,4 +100,46 @@ jobs:
           gfortran -std=f2018 -O2 -Wall -Wextra -Wimplicit-interface -Wunused -Werror \
             -fcoarray=single docs/spikes/coarray_tp_spike.f90 -o /tmp/ft_math_checks/coarray_tp_spike
           /tmp/ft_math_checks/coarray_tp_spike
+          echo "=== Building and running Wave 10 GPU offload spike (CPU baseline) ==="
+          gfortran -std=f2018 -O2 -Wall -Wextra -Wimplicit-interface -Wunused -Werror \
+            docs/spikes/gpu_offload_spike.f90 -o /tmp/ft_math_checks/gpu_offload_spike
+          /tmp/ft_math_checks/gpu_offload_spike
           rm -rf /tmp/ft_math_checks
+
+      - name: Out-of-tree fpm library consumer qualification
+        shell: bash
+        run: |
+          rm -rf /tmp/ft_consumer
+          mkdir -p /tmp/ft_consumer/app
+          cat > /tmp/ft_consumer/fpm.toml <<EOF
+          name = "ft_consumer"
+          version = "0.1.0"
+          [dependencies]
+          fortransformer = { path = "${GITHUB_WORKSPACE}" }
+          EOF
+          cat > /tmp/ft_consumer/app/main.f90 <<'EOF'
+          program consumer_smoke
+            use fortransformer, only: banner, ft_rng_t, ft_rng_seed, ft_rng_next_u32, &
+                                      ft_exp_portable, ft_f16_bits_to_f32, &
+                                      ft_bf16_bits_to_f32, ft_repack_w_gpu_f32, &
+                                      ft_matvec_f32_gpu_dc, int32, int64, real32
+            implicit none
+            type(ft_rng_t) :: rng
+            integer(int64) :: r
+            real(real32) :: w(4, 2), wg(2, 4), x(4), y(2)
+
+            print '(a)', banner()
+            call ft_rng_seed(rng, 1957_int64)
+            call ft_rng_next_u32(rng, r)
+            if (abs(ft_exp_portable(0.0_real32) - 1.0_real32) > 1.0e-6_real32) error stop "exp"
+            if (abs(ft_f16_bits_to_f32(15360_int32) - 1.0_real32) > 0.0_real32) error stop "f16"
+            if (abs(ft_bf16_bits_to_f32(16256_int32) - 1.0_real32) > 0.0_real32) error stop "bf16"
+            w = 1.0_real32; x = 2.0_real32
+            call ft_repack_w_gpu_f32(w, wg)
+            call ft_matvec_f32_gpu_dc(y, wg, x)
+            if (abs(y(1) - 8.0_real32) > 1.0e-5_real32) error stop "gpu matvec"
+            print '(a,i0)', "out-of-tree fpm consumer passed, sample_u32=", r
+          end program consumer_smoke
+          EOF
+          (cd /tmp/ft_consumer && fpm run --flag "-std=f2018 -Wall -Wextra -Werror")
+          rm -rf /tmp/ft_consumer

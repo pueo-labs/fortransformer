@@ -2,7 +2,7 @@
 
 A transformer inference engine written in 100% standard Fortran: a deeply crafted passion project built to honor seven decades of numerical Fortran with a modern take. Verified against llama.cpp, run on every CPU and GPU its compilers can target, and kept small enough to read end to end.
 
-**Status: Waves 1 to 6 offline slices complete.** The 100% Fortran 2018 GGUF v3 inspector (`fortransformer info`), K0 byte/endian primitives, K1 binary16 and bfloat16 codecs (all 65,536 patterns + full adjacent rounding boundaries), SentencePiece and Byte-level BPE tokenizers with hand-written GPT-2/SmolLM scanners (`fortransformer tokenize`), hard-coded ChatML and Llama-3 chat templates (K17), Llama and Qwen2 reference forward pass supporting F32, F16, BF16, Q8_0, and Q4_0 weights, minimal GQA, NORMAL and NEOX RoPE, projection biases, F32 and binary16 KV caches (`--kv-f16`), `--dump-ops`, one-token inspector, greedy decoding (`fortransformer run`), parity ladder report module (`ft_parity`), synthetic fixture generator, and static language-rule auditor all pass strict CI (`-std=f2018 -Wall -Wextra -Werror`, 0 array-temporary warnings). Next up: Wave 7 K-quants (`Q4_K`, `Q5_K`, `Q6_K`, and `Q8_K`). See [ROADMAP.md](ROADMAP.md).
+**Status: Release candidate (`1.0.0-rc1`): full offline engine, library and verification suite complete.** All core waves (Waves 1 through 9, 11, and 12, plus Wave 10/13 offload and library harnesses) are implemented and verified in 100% standard Fortran 2018 with zero external dependencies: GGUF v3 LE/BE & split inspector (`info`), UTF-8, SentencePiece & Byte-level BPE tokenizers (`tokenize`), ChatML & Llama-3 templates, Llama & Qwen2 inference across `F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q4_K`, `Q5_K`, and `Q6_K` weights with `F32` or `F16` KV cache (`--kv-f16`), T2-verified single-core optimized kernels (`--opt`), deterministic `do concurrent` multi-core and GPU-coalesced kernels (`--par`), K18 benchmark & STREAM bandwidth probe (`bench`), `xoshiro128**` RNG and K14 sampling (`run`, interactive `chat`, `--plain` screen-reader mode), and engine-owned `<= 1 ulp` portable `exp` (`--deterministic`). Every commit passes strict `-std=f2018 -Wall -Wextra -Werror`, static language-rule checks, out-of-tree `fpm` library consumer qualification, and `0` array-temporary warnings. Hardware oracle and GPU benchmark runs remain open for target Linux/GPU boxes; see [ROADMAP.md](ROADMAP.md) and [docs/benchmarks.md](docs/benchmarks.md).
 
 ```
 > be FORTRAN
@@ -104,11 +104,11 @@ Highlights captured from CI runs on GCC 16.2.0 and fpm 0.14.0 (vector terminal c
 
 ![fortransformer Wave 1 GGUF v3 inspector output](docs/screenshots/wave1-gguf-info.svg)
 
-![fortransformer Wave 3 F32 forward pass, GQA and parity checks](docs/screenshots/wave3-forward-parity.svg)
-
 ![fortransformer Wave 6 and 7 F16/BF16 weights, F16 KV cache and K-quants](docs/screenshots/wave7-kquants.svg)
 
 ![fortransformer Wave 8 T2-verified optimized kernels and K18 benchmark receipt](docs/screenshots/wave8-opt-bench.svg)
+
+![fortransformer Waves 9, 11 and 12 parallelism, sampling and reproducibility checks](docs/screenshots/wave12-repro-full.svg)
 
 ## Build
 
@@ -120,6 +120,16 @@ fpm test
 fpm run
 ```
 
+CLI subcommands (all 100% offline, zero network calls):
+
+```
+fortransformer info [--split] <model.gguf>
+fortransformer tokenize [--no-bos] [--special] <model.gguf> <text>
+fortransformer run [--max-tokens N] [--temp T] [--seed S] [--kv-f16] [--opt|--par] [--deterministic] [--plain] <model.gguf> <prompt>
+fortransformer chat [--chat chatml|llama3] [--system MSG] [--temp T] [--seed S] [--plain] <model.gguf>
+fortransformer bench [--pp N] [--tg M] [--reps R] [--kv-f16] [--opt|--par] <model.gguf>
+```
+
 ## Documentation
 
 - [ROADMAP.md](ROADMAP.md): waves of work from GGUF inspection through multi-core CPU, GPU offload and useful models.
@@ -129,6 +139,7 @@ fpm run
 - [docs/math.md](docs/math.md): kernel-by-kernel equations, error bounds, reference semantics and standalone Fortran check programs.
 - [docs/research.md](docs/research.md): prior art, December 2026 compiler status, verified llama.cpp numerics and backend flag table.
 - [docs/heritage.md](docs/heritage.md): Fortran history and the engineering habits borrowed from it.
+- [docs/benchmarks.md](docs/benchmarks.md): K18 benchmark methodology, CI baseline numbers, and CPU/coarray/GPU/oracle runbooks.
 - [docs/screenshots.md](docs/screenshots.md): complete wave-by-wave CI validation screenshot gallery.
 
 ## License

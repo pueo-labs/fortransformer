@@ -31,3 +31,7 @@ Verified terminal output cards captured directly from CI runs on GCC 16.2.0 and 
 ## Wave 8: T2-verified optimized kernels and K18 benchmark / STREAM probe
 
 ![fortransformer Wave 8 T2-verified optimized kernels and K18 benchmark receipt](screenshots/wave8-opt-bench.svg)
+
+## Waves 9, 11 and 12: Multi-core `do concurrent`, `xoshiro128**`, portable `exp` and reproducibility
+
+![fortransformer Waves 9, 11 and 12 parallelism, sampling and reproducibility checks](screenshots/wave12-repro-full.svg)

@@ -107,7 +107,7 @@ module fortransformer
             ft_stream_probe, ft_bench_compute_stats, ft_bench_print_table
   public :: ft_repack_w_gpu_f32, ft_matvec_f32_gpu_dc
 
-  character(len=*), parameter :: version = "0.12.0-dev"
+  character(len=*), parameter :: version = "1.0.0-rc1"
 
 contains
 
@@ -116,7 +116,7 @@ contains
     character(len=:), allocatable :: text
 
     text = "fortransformer " // version // &
-           " (Wave 12: portable exp & bitwise reproducibility, 100% Fortran 2018)"
+           " (100% standard Fortran 2018 transformer engine, zero dependencies)"
   end function banner
 
 end module fortransformer
