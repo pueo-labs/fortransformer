@@ -14,6 +14,16 @@ A tiny transformer inference engine in 100% Fortran.
 > mfw it is the same loop
 ```
 
+## Why Fortran
+
+In 1954 John Backus's group at IBM set out to let a scientist write a numerical procedure in "a concise language like that of mathematics" and still get a program as fast as one coded by hand. Most listeners did not believe it. The compiler took more than two years to finish, and its authors were astonished at what it did to their loops.
+
+Within a generation Fortran's numerical community had its own habits: small kernels with a stated contract, shared openly. The BLAS were specified as Fortran subprograms in 1979, 1988 and 1990, and Netlib began in 1985 so that a researcher could fetch one routine instead of a tape-sized package.
+
+That is the spirit this project borrows. Each kernel should read like its equation and agree with a reference. The compiler gets to be clever so the source does not have to be. A run should end with a plain printed result, including whether it matches the reference. The program should stay small, standard and free of dependencies, so one person can read it end to end, and so it still builds in twenty years.
+
+The history, with sources and its limits, is in [docs/heritage.md](docs/heritage.md).
+
 ## Pitch
 
 Fortran has had whole-array math, column-major arrays and no-alias-by-default function arguments since before anyone said "tensor". Those are the exact things an LLM forward pass is made of. So: how far can plain, modern, standard Fortran go at running an open-weight language model on a CPU, with nothing else in the product?
@@ -77,6 +87,10 @@ fpm run
 ## Prior art
 
 Other people have already put LLM inference into Fortran. What exists, and how this project is meant to differ, is written up with sources in [docs/research.md](docs/research.md).
+
+## Heritage
+
+The Fortran history this project borrows from, with sources, and what each part means for the code, is in [docs/heritage.md](docs/heritage.md).
 
 ## License
 

@@ -45,6 +45,8 @@ Every wave from 3 onward is checked up the same ladder, in this order. Comparing
 
 - RMSNorm, RoPE, attention with a KV cache, SwiGLU feed-forward, output projection, F32 weights, greedy sampling only.
 - Whole-array Fortran written to read like the equations. Each kernel's header comment states the equation and the reference function it must agree with.
+- Each kernel lives in a small module with one stated contract and its own test against the reference.
+- Every run ends with a plain-text summary: model file and hash, compiler version and rounding-relevant flags, token counts, parity status and timing (format sketched in [docs/heritage.md](docs/heritage.md)).
 
 **Exit:** on stories260K and stories15M, per-op dumps and final logits meet stated tolerances, and greedy output for 20 prompts of 256 tokens is identical to llama.cpp in the reference configuration, with any ties listed.
 
@@ -71,6 +73,7 @@ Every wave from 3 onward is checked up the same ladder, in this order. Comparing
 ## Wave 7: single-core speed
 
 - Vectorizable loops (compiler vectorization reports read each time), load-time repacking, cache blocking for prefill.
+- The plain intrinsic version of each kernel is the baseline. A hand-tuned kernel is kept only if it beats the baseline by a margin stated in advance, on every supported compiler, with parity unchanged. Otherwise it is deleted and the result is reported.
 - `fortransformer bench` prints prompt-processing and token-generation columns like `llama-bench`, plus the fraction of measured memory bandwidth achieved.
 
 **Exit:** `docs/benchmarks.md` reports one-thread numbers as a share of llama.cpp on the same CPU, with the full method (CPU, memory, compiler and flags, llama.cpp commit and build, file hash, five or more runs with spread) and the parity status of the build.
@@ -94,6 +97,7 @@ Every wave from 3 onward is checked up the same ladder, in this order. Comparing
 
 - State exactly what is claimed: for a given model file, compiler and instruction set, output does not depend on thread count or batch composition.
 - Fixed reduction order for dot products and sums, no fast-math, no uncontrolled fused multiply-add, own `exp` where the system math library differs.
+- Every flag that affects rounding is recorded in the run summary.
 - Publish the cost of fixed reduction order as its own measurement.
 
 **Exit:** a CI matrix of thread counts and compilers with bitwise-identical outputs. No determinism claim is made for any configuration that is not in that matrix.
