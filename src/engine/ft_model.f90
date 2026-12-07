@@ -8,7 +8,8 @@ module ft_model
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
                        FT_ERR_FORMAT, FT_ERR_UNSUPPORTED, FT_ERR_INVALID_ARG, &
                        FT_ERR_LIMIT
-  use ft_gguf, only: ft_gguf_info_t, GGML_TYPE_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, &
+  use ft_gguf, only: ft_gguf_info_t, GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16, &
+                     GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, &
                      ft_ggml_type_name, ft_gguf_inspect, ft_gguf_free, &
                      ft_gguf_get_string, ft_gguf_get_int64, ft_gguf_get_real64, &
                      ft_gguf_find_tensor, ft_gguf_read_tensor_f32, &
@@ -549,6 +550,13 @@ contains
       end do
       deallocate (flat)
       status = ft_status_ok()
+    case (GGML_TYPE_F16, GGML_TYPE_BF16)
+      exp_bytes = 2_int64 * int(n0, int64) * int(n1, int64)
+      if (info%tensors(tidx)%n_bytes /= exp_bytes) then
+        status = ft_status_err(FT_ERR_FORMAT, "unexpected byte size for 16-bit weight tensor: " // name)
+        return
+      end if
+      call ft_gguf_read_tensor_bytes(info, tidx, w%raw, status)
     case (GGML_TYPE_Q8_0, GGML_TYPE_Q4_0)
       if (mod(n0, FT_QK8_0) /= 0) then
         status = ft_status_err(FT_ERR_FORMAT, &

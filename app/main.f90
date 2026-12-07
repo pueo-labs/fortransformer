@@ -13,6 +13,7 @@ program main
                             ft_tokenizer_load_gguf, ft_tokenizer_free, &
                             ft_tokenizer_token_text, ft_tokenizer_encode, &
                             ft_tokenizer_detokenize, ft_model_t, ft_kv_cache_t, &
+                            FT_KV_F32, FT_KV_F16, &
                             ft_workspace_t, ft_token_trace_t, ft_model_load, &
                             ft_model_free, ft_kv_cache_init, ft_kv_cache_free, &
                             ft_workspace_init, ft_workspace_free, &
@@ -159,6 +160,7 @@ contains
   subroutine run_generate_cmd(total_args)
     integer, intent(in) :: total_args
     integer :: idx, max_new, ios
+    integer(int32) :: kv_mode
     logical :: add_bos, show_trace, dump_ops
     character(len=:), allocatable :: a, val_s, model_path, prompt_text
     character(len=:), allocatable :: p1, p2, detok_gen, detok_all
@@ -172,6 +174,7 @@ contains
     add_bos = .true.
     show_trace = .false.
     dump_ops = .false.
+    kv_mode = FT_KV_F32
     max_new = 16
     idx = 2
     do while (idx <= total_args)
@@ -184,6 +187,9 @@ contains
         idx = idx + 1
       else if (a == "--dump-ops") then
         dump_ops = .true.
+        idx = idx + 1
+      else if (a == "--kv-f16") then
+        kv_mode = FT_KV_F16
         idx = idx + 1
       else if (a == "--max-tokens") then
         if (idx + 1 > total_args) call print_usage_and_fail()
@@ -204,7 +210,7 @@ contains
     if (.not. ft_is_ok(st)) call fail_status(st)
 
     call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, &
-                          model%hp%d_head, model%hp%n_ctx, st)
+                          model%hp%d_head, model%hp%n_ctx, st, kv_type=kv_mode)
     if (.not. ft_is_ok(st)) then
       call ft_model_free(model)
       call fail_status(st)
