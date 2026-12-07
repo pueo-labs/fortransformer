@@ -81,3 +81,19 @@ jobs:
           echo "$out"
           count=$(printf '%s\n' "$out" | grep -ci 'array temporary' || true)
           echo "Array temporary warnings reported: $count"
+
+      - name: Build and run math check programs
+        shell: bash
+        run: |
+          mkdir -p /tmp/ft_math_checks
+          flags="-std=f2018 -O2 -ffp-contract=off -Wall -Wextra -Wimplicit-interface -Wunused -Werror"
+          for src in docs/math/checks/check_*.f90; do
+            name=$(basename "$src" .f90)
+            echo "Compiling $src"
+            gfortran $flags "$src" -o "/tmp/ft_math_checks/$name"
+          done
+          for fast in check_rope check_rng check_rms check_softmax check_quant check_dot; do
+            echo "=== Running $fast ==="
+            "/tmp/ft_math_checks/$fast"
+          done
+          rm -rf /tmp/ft_math_checks

@@ -19,14 +19,14 @@ program check_quant
     do i = 1, 256; call rint32(0, 15, q(i)); call rint32(-127, 127, p(i)); end do
     lhs = 0
     do i = 1, 256
-      j = (i - 1) / 32 + 1
+      j = ishft(i - 1, -5) + 1
       lhs = lhs + (d * sc(j) * q(i) - dmin * mn(j)) * da * p(i)         ! sum_i xhat_i * a_i, with xhat = d sc q - dmin m
     end do
     do j = 1, 16; bs(j) = sum(p(16*(j-1)+1:16*j)); end do
     isum = 0
-    do i = 1, 256; isum = isum + int(sc((i - 1) / 32 + 1), int64) * q(i) * p(i); end do
+    do i = 1, 256; isum = isum + int(sc(ishft(i - 1, -5) + 1), int64) * q(i) * p(i); end do
     sumi = 0
-    do j = 1, 16; sumi = sumi + int(bs(j), int64) * mn((j - 1) / 2 + 1); end do   ! ggml: sum_j bsums(j) * mins(j/2)
+    do j = 1, 16; sumi = sumi + int(bs(j), int64) * mn(ishft(j - 1, -1) + 1); end do   ! ggml: sum_j bsums(j) * mins(j/2)
     rhs = d * da * isum - dmin * da * sumi
     if (lhs /= rhs) bad = bad + 1
   end do
@@ -67,7 +67,7 @@ contains
     real(real32) :: amax, dd, id, d16; integer :: k, qk; real(real64) :: err
     integer(int32) :: hb
     amax = maxval(abs(x)); dd = amax / 127.0_real32
-    if (dd == 0.0_real32) then; ratio = -1; return; end if
+    if (dd <= 0.0_real32) then; ratio = -1; return; end if
     id = 1.0_real32 / dd
     hb = f32_to_f16_bits(transfer(dd, 0_int32))
     d16 = f16_bits_to_f32(hb)

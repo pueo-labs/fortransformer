@@ -3,7 +3,7 @@
 ! Two data sets: uniform in [-1,1] (mixed signs) and uniform in [0,1] (all positive).
 ! The generator is seeded with a fixed state so the numbers are reproducible.
 program check_dot
-  use iso_fortran_env, only: real32, real64, int32
+  use iso_fortran_env, only: real32, real64
   implicit none
   integer, parameter :: ns(4) = [64, 576, 1536, 4096]
   integer, parameter :: ntrial = 2000
@@ -28,7 +28,7 @@ program check_dot
         exact = exact + real(x(i),real64)*real(y(i),real64)   ! each product exact in real64
         absdot = absdot + abs(real(x(i),real64)*real(y(i),real64))
       end do
-      r(1) = seq32(x,y,n); r(2) = seq64(x,y,n); r(3) = acc16(x,y,n); r(4) = pair(x,y,1,n)
+      r(1) = seq32(x,y,n); r(2) = real(seq64(x,y,n), real32); r(3) = acc16(x,y,n); r(4) = pair(x,y,1,n)
       do i = 1, 4
         e(i) = abs(real(r(i),real64)-exact)/(gam*absdot)
         mx(i) = max(mx(i), e(i)); sq(i) = sq(i) + (abs(real(r(i),real64)-exact)/(real(u,real64)*absdot))**2

@@ -14,9 +14,9 @@ This document defines how `fortransformer` proves numerical and behavioral corre
   - `llama-eval-callback` (per-op tensor dumps for Ladder Step 2)
   - `llama-perplexity` with `--kl-divergence-base` and `--kl-divergence` (summary KL for Ladder Step 3)
 
-### Reference build configuration (Decision R2, to be confirmed in Issue #7)
+### Reference build configuration (Decision R2, x86-64 only, to be confirmed in Issue #7)
 
-To establish a clean bit-exact baseline for the slow Fortran reference path (`ft_kernels_ref`), llama.cpp's SIMD, llamafile, repack and BLAS fast paths are switched off so its CPU backend runs the sequential `ggml_float` (binary64) F32 dot product and generic integer quantized dots ([docs/math.md](math.md)):
+To establish a clean bit-exact baseline for the slow Fortran reference path (`ft_kernels_ref`) on x86-64, llama.cpp's post-SSE2 SIMD, BMI2, llamafile, repack and BLAS fast paths are switched off and the compiler target is pinned to `-march=x86-64` so its CPU backend runs the sequential `ggml_float` (binary64) F32 dot product and generic integer quantized dots ([docs/math.md](math.md)):
 
 ```sh
 cmake -B build-ref \
@@ -26,16 +26,19 @@ cmake -B build-ref \
   -DGGML_AVX2=OFF \
   -DGGML_FMA=OFF \
   -DGGML_F16C=OFF \
+  -DGGML_BMI2=OFF \
   -DGGML_LLAMAFILE=OFF \
   -DGGML_CPU_REPACK=OFF \
   -DGGML_BLAS=OFF \
   -DGGML_OPENMP=OFF \
-  -DCMAKE_C_FLAGS="-ffp-contract=off" \
-  -DCMAKE_CXX_FLAGS="-ffp-contract=off"
+  -DCMAKE_C_FLAGS="-march=x86-64 -ffp-contract=off" \
+  -DCMAKE_CXX_FLAGS="-march=x86-64 -ffp-contract=off"
 cmake --build build-ref --target llama-eval-callback llama-tokenize llama-perplexity llama-cli llama-bench
 ```
 
-**Status: unverified until executed on the Linux measurement machine in Issue #7.** When Issue #7 runs this build, record the exact CMake configure output, C/C++ compiler version, `libm` version, and CPU ISA in the golden manifest, and confirm that no SIMD or FMA instructions were enabled and whether `expf` matches Fortran's `exp` bit-for-bit on fixture inputs.
+**Architecture scope and SSE2 behavior:** Decision R2 is defined for **x86-64 only**; on ARM/AArch64, NEON and `vcvtnq_s32_f32` are enabled by default and the bit-exact claim does not apply (consistent with [ROADMAP.md](../ROADMAP.md), "Bit-exact parity is only defined per CPU instruction set"). Because `__SSE2__` is part of the x86-64 baseline, even this generic R2 build takes the non-FMA SSE2 `ggml_v_expf` branch on blocks of 4 in `silu`, `swiglu` and `softmax` (with 4-lane binary32 reduction before the `double` add in softmax, and libm `expf` on the `n mod 4` tail); `ft_kernels_ref` implements that non-FMA SSE2 `ggml_v_expf` in standard Fortran so those ops stay T0 against R2.
+
+**Status: unverified until executed on the Linux x86-64 measurement machine in Issue #7.** When Issue #7 runs this build, record the exact CMake configure output, C/C++ compiler version, predefined compiler macros (`echo | gcc -march=x86-64 -dM -E -`, confirming `__SSE2__` is set and `__SSE3__`/`__FMA__` are absent), `libm` version, and CPU ISA in the golden manifest.
 
 ### Reference runtime flags
 
@@ -76,7 +79,7 @@ Every engine change from Wave 3 onward is checked up the ladder in order. Stop a
      - `rel_l2 = ||z_ours - z_ref||_2 / ||z_ref||_2`
      - `top1_agree` fraction
      - `KL(p_ref || p_ours)` accumulated in `real64` via log-sum-exp.
-   - **KL base-file resolution floor:** `llama-perplexity --kl-divergence-base` clips logits to `[max - 16, max]` and quantizes to `uint16`, creating a floor around `2.5e-9` (at most `7.5e-9`) ([docs/math/04-decoding.md](math/04-decoding.md)). Never claim a KL value below that floor from a base file; use full binary32 dumps for T0/T1/T2 checks.
+   - **KL base-file resolution floor and `-16` truncation:** `llama-perplexity --kl-divergence-base` writes `uint16`-quantized offsets clipped at `max - 16` (`perplexity.cpp:79-105`), and its reader (`perplexity.cpp:191-238`) reconstructs `p_log_base` and **drops** every token with `p_log_base <= -16.f` from the KL sum rather than clamping it (so per-position values sum over a subset of support and can be negative). For kept terms, `uint16` quantization gives a resolution floor around `2.5e-9` (at most `7.5e-9`) ([docs/math/04-decoding.md](math/04-decoding.md)). Always compute and label the truncated (`p_log_base > -16`) summary KL separately from the full-vocabulary binary32 `result_output` KL, and never claim a base-file KL below the quantization floor.
 4. **Step 4: Greedy decoding with the flip-lemma tie rule.**
    - Run free-running greedy decoding over the fixed prompt corpus within declared context.
    - At the first differing position `t`, record the reference top-two logit margin `m_t = z_ref(1) - z_ref(2)`.

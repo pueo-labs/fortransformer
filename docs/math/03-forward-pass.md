@@ -118,7 +118,7 @@ with base $`b`$ (`rope.freq_base`, default 10000 in llama.cpp, `llama-model.cpp:
 \bigl(R(m\omega)q\bigr)^{\top}\bigl(R(n\omega)k\bigr) = q^{\top}R(-m\omega)R(n\omega)\,k = q^{\top}R\bigl((n-m)\omega\bigr)\,k ,
 ```
 
-summed over pairs. Absolute positions never appear in a score; this is the property the whole kernel exists to provide, and it holds only as accurately as the table angles are accurate (below). **Checked:** `check_rope.f90` ([source](checks/check_rope.f90)), 1000 random cases in binary64, largest difference $`2\times10^{-13}`$ (the angles reach about 2000 rad, so this is the binary64 angle rounding).
+summed over pairs. Absolute positions never appear in a score; this is the property the whole kernel exists to provide, and it holds only as accurately as the table angles are accurate (below). **Checked:** `check_rope.f90` ([source](checks/check_rope.f90)), 1000 random cases in binary64 (largest difference $`2\times10^{-13}`$, from binary64 angle rounding near 2000 rad), plus the binary32 iterative-table drift at fixed offset 7 relative to position 100 (up to $`4.7\times10^{-6}`$ at base position 2047, $`1.4\times10^{-4}`$ at 32767, and $`1.5\times10^{-4}`$ at 131071).
 
 **Pairing variants.** NORMAL rotates adjacent channels $`(2k, 2k+1)`$ (`ops.cpp:6566`, `rotate_pairs` at `:6423-6440`); NEOX rotates $`(k, k+n_r/2)`$ (`:6572`). They are the same operation on a permuted basis: the Hugging Face Llama layout is half-split, and llama.cpp's converter permutes the query and key weight rows so that GGUF Llama models use adjacent pairs (`conversion/llama.py:176-182`, applied at `:275-277`). Llama architectures use NORMAL (`llama-model.cpp:3931`, `:3982`), Qwen2 uses NEOX (`:4007`, `:4080`); **verify per architecture**. A wrong pairing produces text that is grammatical for a few tokens and then degrades, because nearby positions still receive nearly right rotations. One kernel with the pair stride as an argument implements both.
 
@@ -142,7 +142,7 @@ pure subroutine rope_table(cs, sn, p, n_r, freq_base)       ! one position; cs, 
 end subroutine
 ```
 
-**Angle numerics.** The angle $`p\omega_k`$ grows linearly with position, and binary32 spacing near $`x`$ is $`2^{\lfloor\log_2x\rfloor-23}`$, so the angle of the first pair ($`\omega_0=1`$) at $`p=8191`$ already carries an absolute error of up to $`2^{-12}\approx2.4\times10^{-4}`$ rad before `cos` or `sin`. A rotation by an angle off by $`\delta`$ moves a vector by $`\delta\lVert x\rVert`$, so each pair adds at most $`\delta_q\lVert q\rVert\lVert k\rVert+\delta_k\lVert q\rVert\lVert k\rVert`$ to a score. **Checked** ([`check_rope.f90`](checks/check_rope.f90), $`n_r=64`$, $`b=10^4`$; error of the table angle against binary64, maximum over all 32 pairs):
+**Angle numerics.** In `ggml_rope_cache_init` (`ops.cpp:6335-6349`, `:6503`), pair 0 uses `theta = theta_base = p` as a binary32 float, which is exact for every integer $`p < 2^{24}`$ (zero angle error). The angle error enters on pairs $`k \ge 1`$ through the iterated product `theta *= theta_scale` with a rounded `theta_scale = powf(freq_base, -2.0f/n_dims)`, growing with both $`p`$ and the pair index: at $`n_r=64, b=10^4`$, the worst error is $`1.96\times10^{-4}`$ rad at $`p=8191`$ (pair 4) and $`1.37\times10^{-3}`$ rad at $`p=131071`$ (pair 8). A rotation by an angle off by $`\delta`$ moves a vector by $`\delta\lVert x\rVert`$, so each pair adds at most $`\delta_q\lVert q\rVert\lVert k\rVert+\delta_k\lVert q\rVert\lVert k\rVert`$ to a score. **Checked** ([`check_rope.f90`](checks/check_rope.f90), $`n_r=64`$, $`b=10^4`$; error of the table angle against binary64, maximum over all 32 pairs):
 
 | Position $`p`$ | iterative angle error (rad) | direct `p * f` angle error | max $`\lvert\cos,\sin\rvert`$ error, iterative |
 |---|---|---|---|
@@ -193,18 +193,27 @@ The zero-based form is `i02 = i12 / r2` in `ggml/src/ggml-cpu/ggml-cpu.c:1217, 1
 
 for the reference's binary64 denominator, with $`\epsilon=0.5`$ for libm and $`1.95`$ for ggml's vector `expf`. **Checked** ([`check_softmax.f90`](checks/check_softmax.f90): $`n=2048`$, 2000 trials per spread, exact softmax of the same binary32 scores in binary64): the largest observed ratio of error to bound is 0.30, 0.52 and 0.78 for score spreads 1.7, 6.8 and 17. The relative error of the *smallest* probabilities grows with $`\lvert z_t\rvert`$ (hence the first term) but their contribution to $`o_h`$ is weighted by $`p_t`$, so the absolute error of the output stays $`O(u)`$.
 
-**Reference softmax** (`ops.cpp:5940-6050`): `wp = x*scale + slope*mask` (`:6002`), maximum, `ggml_vec_soft_max_f32` which computes `expf(x - max)` and sums in `double` (`vec.cpp:704-770`), then `sum = 1.0/sum` and a float scale of the row (`ops.cpp:6031`, `:6038`).
+**Reference softmax** (`ops.cpp:5940-6050`): `wp = x*scale + slope*mask` (`:6002`), maximum, then `ggml_vec_soft_max_f32` (`vec.cpp:704-777`). On the x86-64 R2 build (`__SSE2__` defined, no `__FMA__`), `ggml_vec_soft_max_f32` (`vec.cpp:725-738`) evaluates the non-FMA SSE2 `ggml_v_expf` (`vec.h:1336-1378`, including its special-range branches for $`\lvert n\rvert>126`$ and $`\lvert n\rvert>192`$ at `vec.h:1365-1377`) on blocks of four, reduces each group of four in binary32 as `(v0 + v1) + (v2 + v3)` (`vec.cpp:733-736`) before adding that binary32 sum to the `double` accumulator, and evaluates the $`n\bmod 4`$ scalar tail with libm `expf` (`vec.cpp:772-777`). Finally `sum = 1.0/sum` and a float scale of the row (`ops.cpp:6031`, `:6038`).
 
 **Reference value mix.** With `-fa off` the cache of V is stored transposed (position contiguous, [section 3.6](#36-kv-cache-k10)) and `kqv = mul_mat(v, kq)` (`llama-graph.cpp:3349`) is, per output channel, a `vec_dot` over positions: on the R2 build a sequential double sum of float products. The reference Fortran therefore writes the value mix as a **dot product over $`t`$ per channel** in binary64, not as an axpy in float; an optimized path may use the axpy form $`o \mathrel{+}= a_t v_t`$ with float accumulation and is gated by $`\gamma_p\sum_t a_t\lvert v_{t,c}\rvert`$.
 
 ```fortran
-! one head, reference path: positions 1..npos, k(:, t), v(:, t) contiguous in the head dimension
+! one head, reference path (x86-64 R2): positions 1..npos, k(:, t), v(:, t) contiguous in the head dimension
 do t = 1, npos
   s(t) = scale_ * dot_ref(q, k(:, t))                        ! the same loop as matvec_ref, then * sigma
 end do
 mx = maxval(s(1:npos))
 sum_ = 0.0_real64
-do t = 1, npos
+nb = npos - mod(npos, 4)
+do t = 1, nb, 4                                              ! SSE2 non-FMA ggml_v_expf + 4-lane binary32 reduction
+  e(t)     = v_expf_sse2_ref(s(t)     - mx)
+  e(t + 1) = v_expf_sse2_ref(s(t + 1) - mx)
+  e(t + 2) = v_expf_sse2_ref(s(t + 2) - mx)
+  e(t + 3) = v_expf_sse2_ref(s(t + 3) - mx)
+  blk = (e(t) + e(t + 1)) + (e(t + 2) + e(t + 3))
+  sum_ = sum_ + real(blk, real64)
+end do
+do t = nb + 1, npos                                          ! scalar tail uses libm exp
   e(t) = exp(s(t) - mx); sum_ = sum_ + real(e(t), real64)
 end do
 inv = real(1.0_real64 / sum_, real32)
@@ -226,7 +235,7 @@ m' = \max(m, s_t),\qquad l' = l\,e^{m-m'} + e^{s_t-m'},\qquad o' = o\,e^{m-m'} +
 
 *Proof by induction:* after $`j`$ steps $`m_j=\max_{i\le j}s_i`$, $`l_j=\sum_{i\le j}e^{s_i-m_j}`$, $`o_j=\sum_{i\le j}e^{s_i-m_j}v_i`$; the update multiplies the old sums by $`e^{m_j-m_{j+1}}`$, which gives $`\sum_{i\le j}e^{s_i-m_{j+1}}`$ and adds the new term. Every exponent is $`\le0`$, so there is no overflow either (Milakov and Gimelshein, [arXiv:1805.02867](https://arxiv.org/abs/1805.02867); blockwise in FlashAttention, Dao et al., [arXiv:2205.14135](https://arxiv.org/abs/2205.14135)). **Checked** (throwaway numpy script, not committed): equal to the two-pass result to $`2.4\times10^{-15}`$ at $`n=1000`$ in binary64. It reads the scores once instead of three times but changes the summation order, and llama.cpp's fused path keeps `S` and `M` in `float` (`ops.cpp:9068-9069`, update at `:9129-9175`), not in `double` as the non-fused softmax does. The fused path therefore cannot be bit-identical to the non-fused one; the reference runs use `-fa off` (default is auto, `llama-context.cpp:4475`), and the fused path is a separate T2 kernel.
 
-**Tolerance and oracle.** Scores: T0 (the K4 order). Softmax: T1 with the bound above. Value mix: T0 on the reference form. Oracle: dumps `kq`, `kq_soft_max`, `kqv` and `attn_out` (`llama-graph.cpp:3313`, near `:3340` and `:3350`; `models/llama.cpp:160`) at position 0 (the softmax of one element is exactly 1), a short prompt, and a prompt where every query sees a different cache length; synthetic shapes with $`H_{kv}=1`$ and $`H_{kv}=H`$.
+**Tolerance and oracle.** Scores: T0 (the K4 order). Softmax: T0 against x86-64 R2 when using the standard Fortran `v_expf_sse2_ref` block-of-4 + 4-lane sum + libm `exp` tail (including tests covering the special-range branches $`\lvert n\rvert>126`$ and $`\lvert n\rvert>192`$ reached by masked attention rows); T1 with the bound above when using plain libm `exp`. Value mix: T0 on the reference form. Oracle: dumps `kq`, `kq_soft_max`, `kqv` and `attn_out` (`llama-graph.cpp:3313`, near `:3340` and `:3350`; `models/llama.cpp:160`) at position 0 (the softmax of one element is exactly 1), a short prompt, and a prompt where every query sees a different cache length; synthetic shapes with $`H_{kv}=1`$ and $`H_{kv}=H`$.
 
 **GPU fit.** `do concurrent (h, t)` for scores and value mix. The row maximum and the sum are reductions: a chunked two-pass sum in the same module (no `reduce`). GPU softmax is T2. At long context the KV read is the bandwidth limit ([chapter 5](05-cost.md)), so the layout below matters.
 
@@ -246,9 +255,9 @@ m' = \max(m, s_t),\qquad l' = l\,e^{m-m'} + e^{s_t-m'},\qquad o' = o\,e^{m-m'} +
 
 **Equation.** $`\mathrm{FFN}(x) = W_{\mathrm{down}}\bigl(\mathrm{silu}(W_{\mathrm{gate}}x)\odot(W_{\mathrm{up}}x)\bigr)`$ with $`\mathrm{silu}(a)=a/(1+e^{-a})`$ (Shazeer, [arXiv:2002.05202](https://arxiv.org/abs/2002.05202)). The gate is an input-dependent mask: hidden unit $`i`$ is passed with weight $`\mathrm{silu}(\text{gate}_i)`$ and carries the value $`\text{up}_i`$.
 
-**Reference.** `build_ffn` with `LLM_FFN_SILU` and `LLM_FFN_PAR` calls `ggml_swiglu_split(gate, up)` $`=\mathrm{silu}(\text{gate})\cdot\text{up}`$ (`llama-graph.cpp:2191-2260`, `models/llama.cpp:177-182`); on CPU `ggml_vec_swiglu_f32` computes `ggml_silu_f32(x[i]) * g[i]` with `ggml_silu_f32(x) = x/(1.0f + expf(-x))` (`vec.h:1090-1092`, `vec.cpp:500-540`, call at `ops.cpp:3420`). SIMD builds use `ggml_v_silu` with `ggml_v_expf` and `expf` in the scalar tail. Multiplication order: the silu result first, then the up value.
+**Reference.** `build_ffn` with `LLM_FFN_SILU` and `LLM_FFN_PAR` calls `ggml_swiglu_split(gate, up)` $`=\mathrm{silu}(\text{gate})\cdot\text{up}`$ (`llama-graph.cpp:2191-2260`, `models/llama.cpp:177-182`); on CPU `ggml_vec_swiglu_f32` computes `ggml_silu_f32(x[i]) * g[i]` with `ggml_silu_f32(x) = x/(1.0f + expf(-x))` (`vec.h:1090-1092`, `vec.cpp:469-472`, `:500-540`, call at `ops.cpp:3420`). On x86-64 R2 (`__SSE2__`, no FMA) and on AVX2/AVX-512/NEON builds, both `ggml_vec_silu_f32` and `ggml_vec_swiglu_f32` take the vector branch using `ggml_v_expf` on blocks of 4 (or wider) and libm `expf` only on the scalar tail. Multiplication order: the silu result first, then the up value.
 
-**Fortran:** `elemental`, `pure`: `y = (x / (1.0_real32 + exp(-x))) * g`.
+**Fortran:** reference path for x86-64 R2 uses `v_expf_sse2_ref(-x(i))` on blocks of 4 (`i = 1..n - mod(n, 4)`) and `exp(-x(i))` on the `n mod 4` tail, forming `(x(i) / (1.0_real32 + e)) * g(i)`. Plain scalar form (T1): `y = (x / (1.0_real32 + exp(-x))) * g`.
 
 **Error.** Let $`E=\mathrm{fl}(e^{-a})`$ with $`\epsilon`$ ulp error, relative error $`\le2\epsilon u`$. Then $`1+E`$ adds at most $`u`$ (and $`E/(1+E)\le1`$ weights the first error by at most 1), the division adds $`u`$, and the product with $`\text{up}`$ adds $`u`$:
 
@@ -258,7 +267,7 @@ m' = \max(m, s_t),\qquad l' = l\,e^{m-m'} + e^{s_t-m'},\qquad o' = o\,e^{m-m'} +
 
 **Checked** ([`check_softmax.f90`](checks/check_softmax.f90), $`4\times10^6`$ inputs in $`[-30,30]`$, libm $`\epsilon=0.5`$): the largest observed relative error of silu is 0.97 of the bound $`3u`$, so the bound is nearly tight. For large negative $`a`$, $`e^{-a}`$ overflows to $`+\infty`$ and $`a/(1+\infty)`$ is $`-0`$, the correct limit (checked at $`a=-200,-104`$; at $`a=-88`$ the result $`-5.3\times10^{-37}`$ is a normal number).
 
-**Tolerance and oracle.** T1: bitwise equal to the reference when both call the same libm `expf`; against a native SIMD llama.cpp build, within $`(2\cdot1.95+3)u`$ plus the Fortran side's $`(2\cdot0.5+3)u`$, about $`11u`$ relative. Oracle: the `ffn_swiglu` dump; a scalar test over $`10^6`$ values including $`\lvert a\rvert`$ near 88 and 104 (the vector `expf` flush thresholds, `vec.h:1276-1279`).
+**Tolerance and oracle.** T0 on x86-64 R2 for the reference path implementing non-FMA SSE2 `v_expf_sse2_ref` on blocks of 4 and libm `exp` on the tail (with same libm on the tail, and unit tests covering the special-range branches $`\lvert n\rvert>126`$ and $`\lvert n\rvert>192`$ at `vec.h:1365-1377`). Plain libm `exp` against R2 or native SIMD llama.cpp is T1 within $`(2\cdot1.95+3)u`$ plus the Fortran side's $`(2\cdot0.5+3)u`$, about $`11u`$ relative. Oracle: the `ffn_swiglu` dump; a scalar test over $`10^6`$ values including $`\lvert a\rvert`$ near 88 and 104 (the vector `expf` flush thresholds, `vec.h:1276-1279`).
 
 **GPU fit.** Pure elementwise; fused with the output of the two matvecs where the compiler allows, otherwise `do concurrent` over $`i`$. Fusing the gate and up matvecs (one pass over the output index, the input in cache) halves the passes over the input; it is an optimization under T2, not the reference.
 
