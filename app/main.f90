@@ -171,7 +171,7 @@ contains
     integer, intent(in) :: total_args
     integer :: idx, max_new, ios
     integer(int32) :: kv_mode
-    logical :: add_bos, show_trace, dump_ops, use_opt
+    logical :: add_bos, show_trace, dump_ops, use_opt, use_par
     character(len=:), allocatable :: a, val_s, model_path, prompt_text
     character(len=:), allocatable :: p1, p2, detok_gen, detok_all
     type(ft_model_t) :: model
@@ -185,6 +185,7 @@ contains
     show_trace = .false.
     dump_ops = .false.
     use_opt = .false.
+    use_par = .false.
     kv_mode = FT_KV_F32
     max_new = 16
     idx = 2
@@ -204,6 +205,9 @@ contains
         idx = idx + 1
       else if (a == "--opt") then
         use_opt = .true.
+        idx = idx + 1
+      else if (a == "--par") then
+        use_par = .true.
         idx = idx + 1
       else if (a == "--max-tokens") then
         if (idx + 1 > total_args) call print_usage_and_fail()
@@ -247,10 +251,11 @@ contains
 
     if (dump_ops) then
       call ft_generate_greedy_ref(model, kv, ws, prompt_ids, max_new, gen_ids, st, &
-                                  dump_unit=output_unit, first_trace=trace, use_opt=use_opt)
+                                  dump_unit=output_unit, first_trace=trace, &
+                                  use_opt=use_opt, use_par=use_par)
     else
       call ft_generate_greedy_ref(model, kv, ws, prompt_ids, max_new, gen_ids, st, &
-                                  first_trace=trace, use_opt=use_opt)
+                                  first_trace=trace, use_opt=use_opt, use_par=use_par)
     end if
     if (.not. ft_is_ok(st)) then
       call ft_workspace_free(ws)
@@ -268,7 +273,9 @@ contains
     if (.not. ft_is_ok(st)) detok_all = ""
 
     write (output_unit, '(a)') "=============================================================================="
-    if (use_opt) then
+    if (use_par) then
+      write (output_unit, '(a)') "FORTRANSFORMER GREEDY INFERENCE (Wave 9 do concurrent path)"
+    else if (use_opt) then
       write (output_unit, '(a)') "FORTRANSFORMER GREEDY INFERENCE (Wave 8 optimized path)"
     else
       write (output_unit, '(a)') "FORTRANSFORMER GREEDY INFERENCE (reference path)"
@@ -301,7 +308,7 @@ contains
     integer, intent(in) :: total_args
     integer :: idx, n_pp, n_tg, n_reps, ios, r, step
     integer(int32) :: kv_mode
-    logical :: use_opt
+    logical :: use_opt, use_par
     character(len=:), allocatable :: a, val_s, model_path
     character(len=16) :: pp_name, tg_name
     type(ft_model_t) :: model
@@ -322,6 +329,7 @@ contains
     n_reps = 5
     kv_mode = FT_KV_F32
     use_opt = .false.
+    use_par = .false.
     idx = 2
     do while (idx <= total_args)
       call get_arg_alloc(idx, a)
@@ -330,6 +338,9 @@ contains
         idx = idx + 1
       else if (a == "--opt") then
         use_opt = .true.
+        idx = idx + 1
+      else if (a == "--par") then
+        use_par = .true.
         idx = idx + 1
       else if (a == "--pp") then
         if (idx + 1 > total_args) call print_usage_and_fail()
@@ -380,13 +391,13 @@ contains
 
     ! Warm-up (excluded from timed statistics)
     call ft_kv_cache_reset(kv)
-    call ft_prefill_ref(model, kv, ws, prompt_ids, st, use_opt=use_opt)
+    call ft_prefill_ref(model, kv, ws, prompt_ids, st, use_opt=use_opt, use_par=use_par)
     if (.not. ft_is_ok(st)) call fail_status(st)
 
     do r = 1, n_reps
       call ft_kv_cache_reset(kv)
       call system_clock(count=t0)
-      call ft_prefill_ref(model, kv, ws, prompt_ids, st, use_opt=use_opt)
+      call ft_prefill_ref(model, kv, ws, prompt_ids, st, use_opt=use_opt, use_par=use_par)
       call system_clock(count=t1)
       if (.not. ft_is_ok(st)) call fail_status(st)
       dt = t1 - t0
@@ -399,7 +410,8 @@ contains
 
       call system_clock(count=t0)
       do step = 1, n_tg
-        call ft_forward_token_ref(model, kv, ws, prompt_ids(1), n_pp + step - 1, st, use_opt=use_opt)
+        call ft_forward_token_ref(model, kv, ws, prompt_ids(1), n_pp + step - 1, st, &
+                                  use_opt=use_opt, use_par=use_par)
         if (.not. ft_is_ok(st)) call fail_status(st)
       end do
       call system_clock(count=t1)
@@ -422,7 +434,12 @@ contains
     b_tok = ft_bytes_per_token(acct, n_pp + n_tg / 2)
     f_tok = ft_flops_per_token(acct, n_pp + n_tg / 2)
 
-    if (use_opt) then
+    if (use_par) then
+      rows(1)%label = "par-dc"
+      rows(2)%label = "par-dc"
+      rows(1)%parity_status = "PASS (T2/T3)"
+      rows(2)%parity_status = "PASS (T2/T3)"
+    else if (use_opt) then
       rows(1)%label = "opt-single"
       rows(2)%label = "opt-single"
       rows(1)%parity_status = "PASS (T2/T3)"

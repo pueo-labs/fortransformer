@@ -47,6 +47,7 @@ module fortransformer
                       ft_bench_stats_t, ft_bench_row_t, &
                       ft_model_account, ft_flops_per_token, ft_bytes_per_token, &
                       ft_stream_probe, ft_bench_compute_stats, ft_bench_print_table
+  use ft_kernels_par, only: ft_repack_w_gpu_f32, ft_matvec_f32_gpu_dc
   implicit none
   private
 
@@ -92,8 +93,9 @@ module fortransformer
             ft_bench_stats_t, ft_bench_row_t, &
             ft_model_account, ft_flops_per_token, ft_bytes_per_token, &
             ft_stream_probe, ft_bench_compute_stats, ft_bench_print_table
+  public :: ft_repack_w_gpu_f32, ft_matvec_f32_gpu_dc
 
-  character(len=*), parameter :: version = "0.8.0-dev"
+  character(len=*), parameter :: version = "0.9.0-dev"
 
 contains
 
@@ -102,7 +104,7 @@ contains
     character(len=:), allocatable :: text
 
     text = "fortransformer " // version // &
-           " (Wave 8: T2-verified opt kernels & K18 benchmark/STREAM, 100% Fortran 2018)"
+           " (Wave 9: do concurrent locality + coarray spike, 100% Fortran 2018)"
   end function banner
 
 end module fortransformer

@@ -1,0 +1,254 @@
+!> Wave 9 offline tests for standard Fortran 2018 `do concurrent` kernels:
+!>   1. Bit-for-bit T0 identity between ft_kernels_par (do concurrent with
+!>      default(none) shared/local) and ft_kernels_opt across F32, F16, BF16,
+!>      Q8_0, Q4_0, Q4_K, Q5_K, and Q6_K matvecs.
+!>   2. Widened-region fused QKV and fused Gate+Up bit-identity vs separate calls.
+!>   3. Head-parallel GQA attention bit-identity vs ft_attention_gqa_f32_ref.
+!>   4. GPU-coalesced repacked layout W_gpu(n_out, n_in) bit-identity vs CPU layout.
+!>   5. End-to-end bit-identity (par == opt) on Llama F32, Qwen2, and Q4_K_M models.
+program test_par_dc
+  use ft_kinds, only: int8, int32, int64, real32
+  use ft_status, only: ft_status_t, ft_is_ok
+  use ft_f16, only: ft_f16_encode_bytes, ft_bf16_encode_bytes
+  use ft_gguf, only: GGML_TYPE_Q4_K, GGML_TYPE_Q6_K
+  use ft_kernels_ref, only: ft_attention_gqa_f32_ref
+  use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES, &
+                          ft_quantize_q8_0_ref, ft_quantize_q8_0_bytes_ref, &
+                          ft_quantize_q4_0_bytes_ref
+  use ft_kquants_ref, only: FT_QK_K, FT_Q4_K_BYTES, FT_Q5_K_BYTES, FT_Q6_K_BYTES, &
+                            ft_quantize_q8_k_ref, &
+                            ft_pack_q4_k_block_ref, ft_pack_q5_k_block_ref, &
+                            ft_pack_q6_k_block_ref
+  use ft_kernels_opt, only: ft_matvec_f32_opt, ft_matvec_f16_opt, ft_matvec_bf16_opt, &
+                            ft_matvec_q8_0_opt, ft_matvec_q4_0_opt, &
+                            ft_matvec_q4_k_opt, ft_matvec_q5_k_opt, ft_matvec_q6_k_opt
+  use ft_kernels_par, only: ft_matvec_f32_dc, ft_matvec_qkv_f32_dc, ft_matvec_gate_up_f32_dc, &
+                            ft_matvec_f16_dc, ft_matvec_bf16_dc, &
+                            ft_matvec_q8_0_dc, ft_matvec_q4_0_dc, &
+                            ft_matvec_q4_k_dc, ft_matvec_q5_k_dc, ft_matvec_q6_k_dc, &
+                            ft_attention_gqa_f32_dc, ft_repack_w_gpu_f32, ft_matvec_f32_gpu_dc
+  use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_init, ft_kv_cache_reset, ft_kv_cache_free
+  use ft_model, only: ft_model_t, ft_workspace_t, ft_model_load, ft_model_free, &
+                      ft_workspace_init, ft_workspace_free
+  use ft_forward, only: ft_prefill_ref
+  use ft_fixture_gen, only: ft_gen_synthetic_llama_f32_gguf, &
+                            ft_gen_synthetic_llama_quant_gguf, &
+                            ft_gen_synthetic_qwen2_gguf
+  implicit none
+
+  call test_dc_matvecs_bit_identical_to_opt()
+  call test_dc_widened_qkv_gate_up_and_gpu_layout()
+  call test_dc_head_parallel_gqa_bit_identical()
+  call test_dc_end_to_end_models()
+
+  print '(a)', "test_par_dc: all Wave 9 do concurrent T0 determinism checks passed"
+
+contains
+
+  subroutine remove_if_exists(path)
+    character(len=*), intent(in) :: path
+    integer :: u, ios
+    logical :: ex
+
+    inquire (file=path, exist=ex)
+    if (ex) then
+      open (newunit=u, file=path, status="old", iostat=ios)
+      if (ios == 0) close (u, status="delete")
+    end if
+  end subroutine remove_if_exists
+
+  subroutine assert_bits_eq(a, b, msg)
+    real(real32), contiguous, intent(in) :: a(:), b(:)
+    character(len=*), intent(in) :: msg
+    integer :: i
+
+    if (size(a) /= size(b)) error stop "FAIL: size mismatch in assert_bits_eq"
+    do i = 1, size(a)
+      if (transfer(a(i), 0_int32) /= transfer(b(i), 0_int32)) error stop msg
+    end do
+  end subroutine assert_bits_eq
+
+  subroutine test_dc_matvecs_bit_identical_to_opt()
+    integer, parameter :: N_IN = 512, N_OUT = 11
+    real(real32) :: w(N_IN, N_OUT), x(N_IN), y_opt(N_OUT), y_dc(N_OUT)
+    real(real32) :: a8_sc(N_IN / FT_QK8_0), ak_sc(N_IN / FT_QK_K)
+    integer(int8) :: a8_q(N_IN), ak_q(N_IN)
+    integer(int32) :: ak_bs((N_IN / FT_QK_K) * 16)
+    integer(int8) :: w_f16(2 * N_IN * N_OUT), w_bf16(2 * N_IN * N_OUT)
+    integer(int8) :: w_q8((N_IN / FT_QK8_0) * FT_Q8_0_BYTES * N_OUT)
+    integer(int8) :: w_q4((N_IN / FT_QK4_0) * FT_Q4_0_BYTES * N_OUT)
+    integer(int8) :: w_q4k((N_IN / FT_QK_K) * FT_Q4_K_BYTES * N_OUT)
+    integer(int8) :: w_q5k((N_IN / FT_QK_K) * FT_Q5_K_BYTES * N_OUT)
+    integer(int8) :: w_q6k((N_IN / FT_QK_K) * FT_Q6_K_BYTES * N_OUT)
+    integer :: i, j, sb
+    integer(int64) :: roff
+
+    do j = 1, N_OUT
+      do i = 1, N_IN
+        w(i, j) = sin(real(i * 13 + j * 19, real32)) * 0.9_real32 - 0.05_real32
+        roff = int((j - 1) * N_IN + (i - 1), int64) * 2_int64 + 1_int64
+        call ft_f16_encode_bytes(w(i, j), w_f16, roff, .true.)
+        call ft_bf16_encode_bytes(w(i, j), w_bf16, roff, .true.)
+      end do
+      roff = int(j - 1, int64) * int((N_IN / FT_QK8_0) * FT_Q8_0_BYTES, int64) + 1_int64
+      call ft_quantize_q8_0_bytes_ref(w(:, j), N_IN, w_q8, roff, .true.)
+      roff = int(j - 1, int64) * int((N_IN / FT_QK4_0) * FT_Q4_0_BYTES, int64) + 1_int64
+      call ft_quantize_q4_0_bytes_ref(w(:, j), N_IN, w_q4, roff, .true.)
+      do sb = 0, N_IN / FT_QK_K - 1
+        roff = int((j - 1) * (N_IN / FT_QK_K) + sb, int64) * int(FT_Q4_K_BYTES, int64) + 1_int64
+        call ft_pack_q4_k_block_ref(w(sb * FT_QK_K + 1:(sb + 1) * FT_QK_K, j), w_q4k, roff, .true.)
+        roff = int((j - 1) * (N_IN / FT_QK_K) + sb, int64) * int(FT_Q5_K_BYTES, int64) + 1_int64
+        call ft_pack_q5_k_block_ref(w(sb * FT_QK_K + 1:(sb + 1) * FT_QK_K, j), w_q5k, roff, .true.)
+        roff = int((j - 1) * (N_IN / FT_QK_K) + sb, int64) * int(FT_Q6_K_BYTES, int64) + 1_int64
+        call ft_pack_q6_k_block_ref(w(sb * FT_QK_K + 1:(sb + 1) * FT_QK_K, j), w_q6k, roff, .true.)
+      end do
+    end do
+    do i = 1, N_IN
+      x(i) = cos(real(i * 5, real32)) * 0.7_real32
+    end do
+    call ft_quantize_q8_0_ref(x, N_IN, a8_sc, a8_q)
+    call ft_quantize_q8_k_ref(x, N_IN, ak_sc, ak_q, ak_bs)
+
+    call ft_matvec_f32_opt(y_opt, w, x); call ft_matvec_f32_dc(y_dc, w, x)
+    call assert_bits_eq(y_opt, y_dc, "FAIL: F32 dc != opt")
+
+    call ft_matvec_f16_opt(y_opt, w_f16, N_IN, N_OUT, .true., x)
+    call ft_matvec_f16_dc(y_dc, w_f16, N_IN, N_OUT, .true., x)
+    call assert_bits_eq(y_opt, y_dc, "FAIL: F16 dc != opt")
+
+    call ft_matvec_bf16_opt(y_opt, w_bf16, N_IN, N_OUT, .true., x)
+    call ft_matvec_bf16_dc(y_dc, w_bf16, N_IN, N_OUT, .true., x)
+    call assert_bits_eq(y_opt, y_dc, "FAIL: BF16 dc != opt")
+
+    call ft_matvec_q8_0_opt(y_opt, w_q8, N_IN, N_OUT, .true., a8_sc, a8_q)
+    call ft_matvec_q8_0_dc(y_dc, w_q8, N_IN, N_OUT, .true., a8_sc, a8_q)
+    call assert_bits_eq(y_opt, y_dc, "FAIL: Q8_0 dc != opt")
+
+    call ft_matvec_q4_0_opt(y_opt, w_q4, N_IN, N_OUT, .true., a8_sc, a8_q)
+    call ft_matvec_q4_0_dc(y_dc, w_q4, N_IN, N_OUT, .true., a8_sc, a8_q)
+    call assert_bits_eq(y_opt, y_dc, "FAIL: Q4_0 dc != opt")
+
+    call ft_matvec_q4_k_opt(y_opt, w_q4k, N_IN, N_OUT, .true., ak_sc, ak_q, ak_bs)
+    call ft_matvec_q4_k_dc(y_dc, w_q4k, N_IN, N_OUT, .true., ak_sc, ak_q, ak_bs)
+    call assert_bits_eq(y_opt, y_dc, "FAIL: Q4_K dc != opt")
+
+    call ft_matvec_q5_k_opt(y_opt, w_q5k, N_IN, N_OUT, .true., ak_sc, ak_q, ak_bs)
+    call ft_matvec_q5_k_dc(y_dc, w_q5k, N_IN, N_OUT, .true., ak_sc, ak_q, ak_bs)
+    call assert_bits_eq(y_opt, y_dc, "FAIL: Q5_K dc != opt")
+
+    call ft_matvec_q6_k_opt(y_opt, w_q6k, N_IN, N_OUT, .true., ak_sc, ak_q)
+    call ft_matvec_q6_k_dc(y_dc, w_q6k, N_IN, N_OUT, .true., ak_sc, ak_q)
+    call assert_bits_eq(y_opt, y_dc, "FAIL: Q6_K dc != opt")
+  end subroutine test_dc_matvecs_bit_identical_to_opt
+
+  subroutine test_dc_widened_qkv_gate_up_and_gpu_layout()
+    integer, parameter :: N_IN = 75, NQ = 32, NK = 16, NFF = 48
+    real(real32) :: x(N_IN), wq(N_IN, NQ), wk(N_IN, NK), wv(N_IN, NK)
+    real(real32) :: wgate(N_IN, NFF), wup(N_IN, NFF), w_gpu(NQ, N_IN)
+    real(real32) :: q1(NQ), k1(NK), v1(NK), q2(NQ), k2(NK), v2(NK), q_gpu(NQ)
+    real(real32) :: g1(NFF), u1(NFF), g2(NFF), u2(NFF)
+    integer :: i, j
+
+    do i = 1, N_IN
+      x(i) = sin(real(i * 3, real32))
+      do j = 1, NQ
+        wq(i, j) = cos(real(i * 5 + j, real32))
+      end do
+      do j = 1, NK
+        wk(i, j) = sin(real(i * 7 + j, real32))
+        wv(i, j) = cos(real(i * 11 + j, real32))
+      end do
+      do j = 1, NFF
+        wgate(i, j) = sin(real(i * 13 + j, real32))
+        wup(i, j)   = cos(real(i * 17 + j, real32))
+      end do
+    end do
+
+    call ft_matvec_f32_opt(q1, wq, x)
+    call ft_matvec_f32_opt(k1, wk, x)
+    call ft_matvec_f32_opt(v1, wv, x)
+    call ft_matvec_qkv_f32_dc(q2, k2, v2, wq, wk, wv, x)
+    call assert_bits_eq(q1, q2, "FAIL: fused QKV Q != opt")
+    call assert_bits_eq(k1, k2, "FAIL: fused QKV K != opt")
+    call assert_bits_eq(v1, v2, "FAIL: fused QKV V != opt")
+
+    call ft_matvec_f32_opt(g1, wgate, x)
+    call ft_matvec_f32_opt(u1, wup, x)
+    call ft_matvec_gate_up_f32_dc(g2, u2, wgate, wup, x)
+    call assert_bits_eq(g1, g2, "FAIL: fused Gate != opt")
+    call assert_bits_eq(u1, u2, "FAIL: fused Up != opt")
+
+    call ft_repack_w_gpu_f32(wq, w_gpu)
+    call ft_matvec_f32_gpu_dc(q_gpu, w_gpu, x)
+    call assert_bits_eq(q1, q_gpu, "FAIL: GPU-coalesced W_gpu matvec != CPU opt")
+  end subroutine test_dc_widened_qkv_gate_up_and_gpu_layout
+
+  subroutine test_dc_head_parallel_gqa_bit_identical()
+    integer, parameter :: NH = 8, NKV = 4, DH = 16, NCTX = 16, NPOS = 11
+    real(real32) :: q(NH * DH), k_lay(DH, NKV, NCTX), v_lay(DH, NKV, NCTX)
+    real(real32) :: out_ref(NH * DH), out_dc(NH * DH)
+    real(real32) :: sc1(NCTX), pr1(NCTX), sc2(NCTX, NH), pr2(NCTX, NH)
+    integer :: i, h, t
+
+    do i = 1, NH * DH
+      q(i) = sin(real(i * 7, real32)) * 0.6_real32
+    end do
+    do t = 1, NPOS
+      do h = 1, NKV
+        do i = 1, DH
+          k_lay(i, h, t) = cos(real(i * 3 + h * 11 + t * 5, real32)) * 0.5_real32
+          v_lay(i, h, t) = sin(real(i * 5 + h * 13 + t * 7, real32)) * 0.5_real32
+        end do
+      end do
+    end do
+
+    call ft_attention_gqa_f32_ref(out_ref, q, k_lay, v_lay, NPOS, NH, NKV, DH, sc1, pr1)
+    call ft_attention_gqa_f32_dc(out_dc, q, k_lay, v_lay, NPOS, NH, NKV, DH, sc2, pr2)
+    call assert_bits_eq(out_ref, out_dc, "FAIL: head-parallel GQA dc != ref")
+  end subroutine test_dc_head_parallel_gqa_bit_identical
+
+  subroutine test_dc_end_to_end_models()
+    character(len=*), parameter :: P_LL = "ft_tmp_w9_llama.gguf"
+    character(len=*), parameter :: P_QW = "ft_tmp_w9_qwen2.gguf"
+    character(len=*), parameter :: P_QK = "ft_tmp_w9_q4km.gguf"
+    type(ft_status_t) :: st
+
+    call ft_gen_synthetic_llama_f32_gguf(P_LL, 2, 64, 8, 4, 128, 16, .true., .false., st)
+    call ft_gen_synthetic_qwen2_gguf(P_QW, 2, 64, 8, 4, 128, 16, .true., st)
+    call ft_gen_synthetic_llama_quant_gguf(P_QK, 1, 256, 8, 4, 256, 16, &
+                                           GGML_TYPE_Q4_K, GGML_TYPE_Q6_K, .true., .false., st)
+
+    call check_par_eq_opt(P_LL, "Llama F32")
+    call check_par_eq_opt(P_QW, "Qwen2 F32")
+    call check_par_eq_opt(P_QK, "Q4_K_M")
+
+    call remove_if_exists(P_LL); call remove_if_exists(P_QW); call remove_if_exists(P_QK)
+  end subroutine test_dc_end_to_end_models
+
+  subroutine check_par_eq_opt(path, label)
+    character(len=*), intent(in) :: path, label
+    type(ft_model_t) :: m
+    type(ft_kv_cache_t) :: kv
+    type(ft_workspace_t) :: ws
+    type(ft_status_t) :: st
+    real(real32), allocatable :: l_opt(:)
+    integer(int32) :: prompt(4)
+
+    call ft_model_load(path, m, st); if (.not. ft_is_ok(st)) error stop "FAIL: load par model"
+    call ft_kv_cache_init(kv, m%hp%n_layers, m%hp%n_kv_heads, m%hp%d_head, m%hp%n_ctx, st)
+    call ft_workspace_init(ws, m%hp, st)
+    prompt = [1_int32, 10_int32, 20_int32, 30_int32]
+
+    call ft_prefill_ref(m, kv, ws, prompt, st, use_opt=.true., use_par=.false.)
+    allocate (l_opt(m%hp%n_vocab))
+    l_opt = ws%logits
+
+    call ft_kv_cache_reset(kv)
+    call ft_prefill_ref(m, kv, ws, prompt, st, use_opt=.false., use_par=.true.)
+    call assert_bits_eq(l_opt, ws%logits, "FAIL: end-to-end par != opt for " // label)
+
+    deallocate (l_opt)
+    call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(m)
+  end subroutine check_par_eq_opt
+
+end program test_par_dc

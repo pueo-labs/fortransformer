@@ -96,4 +96,8 @@ jobs:
             echo "=== Running $fast ==="
             "/tmp/ft_math_checks/$fast"
           done
+          echo "=== Building and running Wave 9 coarray TP spike ==="
+          gfortran -std=f2018 -O2 -Wall -Wextra -Wimplicit-interface -Wunused -Werror \
+            -fcoarray=single docs/spikes/coarray_tp_spike.f90 -o /tmp/ft_math_checks/coarray_tp_spike
+          /tmp/ft_math_checks/coarray_tp_spike
           rm -rf /tmp/ft_math_checks

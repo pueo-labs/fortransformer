@@ -1,0 +1,628 @@
+!> Wave 9 multi-core & GPU-offload-ready kernels in 100% standard Fortran 2018.
+!>
+!> Parallelism discipline (README.md, docs/math/05-cost.md Section 5.6):
+!>   - Standard Fortran 2018 `do concurrent` with explicit `default(none)`,
+!>     `shared(...)`, and `local(...)` locality specifiers only.
+!>   - Zero `!$omp`, zero `!$acc`, zero Fortran 2023 `reduce(...)`.
+!>   - Determinism by decomposition: every output element y(j) is computed by
+!>     exactly one iteration using the exact same balanced tree as ft_kernels_opt,
+!>     guaranteeing T0 bit-identical results across any thread count or offload
+!>     target, and T2 agreement against ft_kernels_ref.
+!>   - Widened parallel regions (fused QKV and fused Gate+Up) amortize fork
+!>     overhead t_f on small and medium models.
+!>   - GPU-coalesced repacked layout W_gpu(n_out, n_in) lets adjacent `do concurrent`
+!>     threads coalesce memory loads while staying bit-identical to CPU W(n_in, n_out).
+module ft_kernels_par
+  use ft_kinds, only: int8, int32, int64, real32, real64
+  use ft_f16, only: ft_f16_decode_bytes, ft_bf16_decode_bytes
+  use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES
+  use ft_kquants_ref, only: FT_QK_K, FT_Q4_K_BYTES, FT_Q5_K_BYTES, FT_Q6_K_BYTES, &
+                            ft_get_scale_min_k4
+  use ft_kernels_ref, only: ft_v_expf_sse2_ref
+  implicit none
+  private
+
+  public :: ft_matvec_f32_dc, ft_matvec_qkv_f32_dc, ft_matvec_gate_up_f32_dc
+  public :: ft_matvec_f16_dc, ft_matvec_bf16_dc
+  public :: ft_matvec_q8_0_dc, ft_matvec_q4_0_dc
+  public :: ft_matvec_q4_k_dc, ft_matvec_q5_k_dc, ft_matvec_q6_k_dc
+  public :: ft_attention_gqa_f32_dc
+  public :: ft_repack_w_gpu_f32, ft_matvec_f32_gpu_dc
+
+contains
+
+  pure real(real32) function reduce8_tree(a) result(s)
+    real(real32), intent(in) :: a(0:7)
+    s = ((a(0) + a(1)) + (a(2) + a(3))) + ((a(4) + a(5)) + (a(6) + a(7)))
+  end function reduce8_tree
+
+  pure real(real32) function reduce4_tree(a) result(s)
+    real(real32), intent(in) :: a(0:3)
+    s = (a(0) + a(1)) + (a(2) + a(3))
+  end function reduce4_tree
+
+  !> Output-parallel F32 matvec (bit-identical to ft_matvec_f32_opt).
+  pure subroutine ft_matvec_f32_dc(y, w, x)
+    real(real32), contiguous, intent(out) :: y(:)
+    real(real32), contiguous, intent(in) :: w(:, :), x(:)
+    integer :: n_in, n_out, n8, j, i, r
+    real(real32) :: a(0:7)
+
+    n_in  = size(w, 1)
+    n_out = size(w, 2)
+    n8    = n_in - mod(n_in, 8)
+
+    do concurrent (j = 1:n_out) default(none) shared(y, w, x, n_in, n8) local(a, i, r)
+      a = 0.0_real32
+      do i = 1, n8, 8
+        a(0) = a(0) + w(i + 0, j) * x(i + 0)
+        a(1) = a(1) + w(i + 1, j) * x(i + 1)
+        a(2) = a(2) + w(i + 2, j) * x(i + 2)
+        a(3) = a(3) + w(i + 3, j) * x(i + 3)
+        a(4) = a(4) + w(i + 4, j) * x(i + 4)
+        a(5) = a(5) + w(i + 5, j) * x(i + 5)
+        a(6) = a(6) + w(i + 6, j) * x(i + 6)
+        a(7) = a(7) + w(i + 7, j) * x(i + 7)
+      end do
+      do i = n8 + 1, n_in
+        r = i - n8 - 1
+        a(r) = a(r) + w(i, j) * x(i)
+      end do
+      y(j) = reduce8_tree(a)
+    end do
+  end subroutine ft_matvec_f32_dc
+
+  !> Widened-region fused Q, K, V F32 matvec in ONE single do concurrent loop
+  !> (amortizes parallel fork overhead t_f 3x; bit-identical to separate calls).
+  pure subroutine ft_matvec_qkv_f32_dc(q, k, v, wq, wk, wv, x)
+    real(real32), contiguous, intent(out) :: q(:), k(:), v(:)
+    real(real32), contiguous, intent(in) :: wq(:, :), wk(:, :), wv(:, :), x(:)
+    integer :: n_in, nq, nk, nv, n_tot, n8, j, jj, i, r
+    real(real32) :: a(0:7)
+
+    n_in  = size(wq, 1)
+    nq    = size(wq, 2)
+    nk    = size(wk, 2)
+    nv    = size(wv, 2)
+    n_tot = nq + nk + nv
+    n8    = n_in - mod(n_in, 8)
+
+    do concurrent (j = 1:n_tot) default(none) &
+        shared(q, k, v, wq, wk, wv, x, n_in, nq, nk, n8) local(a, jj, i, r)
+      a = 0.0_real32
+      if (j <= nq) then
+        jj = j
+        do i = 1, n8, 8
+          a(0) = a(0) + wq(i + 0, jj) * x(i + 0)
+          a(1) = a(1) + wq(i + 1, jj) * x(i + 1)
+          a(2) = a(2) + wq(i + 2, jj) * x(i + 2)
+          a(3) = a(3) + wq(i + 3, jj) * x(i + 3)
+          a(4) = a(4) + wq(i + 4, jj) * x(i + 4)
+          a(5) = a(5) + wq(i + 5, jj) * x(i + 5)
+          a(6) = a(6) + wq(i + 6, jj) * x(i + 6)
+          a(7) = a(7) + wq(i + 7, jj) * x(i + 7)
+        end do
+        do i = n8 + 1, n_in
+          r = i - n8 - 1
+          a(r) = a(r) + wq(i, jj) * x(i)
+        end do
+        q(jj) = reduce8_tree(a)
+      else if (j <= nq + nk) then
+        jj = j - nq
+        do i = 1, n8, 8
+          a(0) = a(0) + wk(i + 0, jj) * x(i + 0)
+          a(1) = a(1) + wk(i + 1, jj) * x(i + 1)
+          a(2) = a(2) + wk(i + 2, jj) * x(i + 2)
+          a(3) = a(3) + wk(i + 3, jj) * x(i + 3)
+          a(4) = a(4) + wk(i + 4, jj) * x(i + 4)
+          a(5) = a(5) + wk(i + 5, jj) * x(i + 5)
+          a(6) = a(6) + wk(i + 6, jj) * x(i + 6)
+          a(7) = a(7) + wk(i + 7, jj) * x(i + 7)
+        end do
+        do i = n8 + 1, n_in
+          r = i - n8 - 1
+          a(r) = a(r) + wk(i, jj) * x(i)
+        end do
+        k(jj) = reduce8_tree(a)
+      else
+        jj = j - nq - nk
+        do i = 1, n8, 8
+          a(0) = a(0) + wv(i + 0, jj) * x(i + 0)
+          a(1) = a(1) + wv(i + 1, jj) * x(i + 1)
+          a(2) = a(2) + wv(i + 2, jj) * x(i + 2)
+          a(3) = a(3) + wv(i + 3, jj) * x(i + 3)
+          a(4) = a(4) + wv(i + 4, jj) * x(i + 4)
+          a(5) = a(5) + wv(i + 5, jj) * x(i + 5)
+          a(6) = a(6) + wv(i + 6, jj) * x(i + 6)
+          a(7) = a(7) + wv(i + 7, jj) * x(i + 7)
+        end do
+        do i = n8 + 1, n_in
+          r = i - n8 - 1
+          a(r) = a(r) + wv(i, jj) * x(i)
+        end do
+        v(jj) = reduce8_tree(a)
+      end if
+    end do
+  end subroutine ft_matvec_qkv_f32_dc
+
+  !> Widened-region fused Gate + Up F32 matvec in ONE single do concurrent loop.
+  pure subroutine ft_matvec_gate_up_f32_dc(hb, hb2, wgate, wup, x)
+    real(real32), contiguous, intent(out) :: hb(:), hb2(:)
+    real(real32), contiguous, intent(in) :: wgate(:, :), wup(:, :), x(:)
+    integer :: n_in, n_ff, n_tot, n8, j, jj, i, r
+    real(real32) :: a(0:7)
+
+    n_in  = size(wgate, 1)
+    n_ff  = size(wgate, 2)
+    n_tot = 2 * n_ff
+    n8    = n_in - mod(n_in, 8)
+
+    do concurrent (j = 1:n_tot) default(none) &
+        shared(hb, hb2, wgate, wup, x, n_in, n_ff, n8) local(a, jj, i, r)
+      a = 0.0_real32
+      if (j <= n_ff) then
+        jj = j
+        do i = 1, n8, 8
+          a(0) = a(0) + wgate(i + 0, jj) * x(i + 0)
+          a(1) = a(1) + wgate(i + 1, jj) * x(i + 1)
+          a(2) = a(2) + wgate(i + 2, jj) * x(i + 2)
+          a(3) = a(3) + wgate(i + 3, jj) * x(i + 3)
+          a(4) = a(4) + wgate(i + 4, jj) * x(i + 4)
+          a(5) = a(5) + wgate(i + 5, jj) * x(i + 5)
+          a(6) = a(6) + wgate(i + 6, jj) * x(i + 6)
+          a(7) = a(7) + wgate(i + 7, jj) * x(i + 7)
+        end do
+        do i = n8 + 1, n_in
+          r = i - n8 - 1
+          a(r) = a(r) + wgate(i, jj) * x(i)
+        end do
+        hb(jj) = reduce8_tree(a)
+      else
+        jj = j - n_ff
+        do i = 1, n8, 8
+          a(0) = a(0) + wup(i + 0, jj) * x(i + 0)
+          a(1) = a(1) + wup(i + 1, jj) * x(i + 1)
+          a(2) = a(2) + wup(i + 2, jj) * x(i + 2)
+          a(3) = a(3) + wup(i + 3, jj) * x(i + 3)
+          a(4) = a(4) + wup(i + 4, jj) * x(i + 4)
+          a(5) = a(5) + wup(i + 5, jj) * x(i + 5)
+          a(6) = a(6) + wup(i + 6, jj) * x(i + 6)
+          a(7) = a(7) + wup(i + 7, jj) * x(i + 7)
+        end do
+        do i = n8 + 1, n_in
+          r = i - n8 - 1
+          a(r) = a(r) + wup(i, jj) * x(i)
+        end do
+        hb2(jj) = reduce8_tree(a)
+      end if
+    end do
+  end subroutine ft_matvec_gate_up_f32_dc
+
+  !> Output-parallel F16 matvec (bit-identical to ft_matvec_f16_opt).
+  pure subroutine ft_matvec_f16_dc(y, w_raw, n_in, n_out, is_le, x)
+    real(real32), contiguous, intent(out) :: y(:)
+    integer(int8), contiguous, intent(in) :: w_raw(:)
+    integer, intent(in) :: n_in, n_out
+    logical, intent(in) :: is_le
+    real(real32), contiguous, intent(in) :: x(:)
+    integer :: j, i, lane
+    integer(int64) :: row_off, off
+    real(real32) :: a(0:7)
+
+    do concurrent (j = 1:n_out) default(none) shared(y, w_raw, x, n_in, is_le) &
+        local(row_off, off, i, lane, a)
+      row_off = int(j - 1, int64) * 2_int64 * int(n_in, int64) + 1_int64
+      a = 0.0_real32
+      do i = 1, n_in
+        lane = iand(i - 1, 7)
+        off = row_off + 2_int64 * int(i - 1, int64)
+        a(lane) = a(lane) + ft_f16_decode_bytes(w_raw, off, is_le) * x(i)
+      end do
+      y(j) = reduce8_tree(a)
+    end do
+  end subroutine ft_matvec_f16_dc
+
+  !> Output-parallel BF16 matvec (bit-identical to ft_matvec_bf16_opt).
+  pure subroutine ft_matvec_bf16_dc(y, w_raw, n_in, n_out, is_le, x)
+    real(real32), contiguous, intent(out) :: y(:)
+    integer(int8), contiguous, intent(in) :: w_raw(:)
+    integer, intent(in) :: n_in, n_out
+    logical, intent(in) :: is_le
+    real(real32), contiguous, intent(in) :: x(:)
+    integer :: j, i, lane
+    integer(int64) :: row_off, off
+    real(real32) :: a(0:7)
+
+    do concurrent (j = 1:n_out) default(none) shared(y, w_raw, x, n_in, is_le) &
+        local(row_off, off, i, lane, a)
+      row_off = int(j - 1, int64) * 2_int64 * int(n_in, int64) + 1_int64
+      a = 0.0_real32
+      do i = 1, n_in
+        lane = iand(i - 1, 7)
+        off = row_off + 2_int64 * int(i - 1, int64)
+        a(lane) = a(lane) + ft_bf16_decode_bytes(w_raw, off, is_le) * x(i)
+      end do
+      y(j) = reduce8_tree(a)
+    end do
+  end subroutine ft_matvec_bf16_dc
+
+  !> Output-parallel Q8_0 matvec (bit-identical to ft_matvec_q8_0_opt).
+  pure subroutine ft_matvec_q8_0_dc(y, w_raw, n_in, n_out, is_le, act_scales, act_q)
+    real(real32), contiguous, intent(out) :: y(:)
+    integer(int8), contiguous, intent(in) :: w_raw(:), act_q(:)
+    real(real32), contiguous, intent(in) :: act_scales(:)
+    integer, intent(in) :: n_in, n_out
+    logical, intent(in) :: is_le
+    integer :: n_blocks, j, b, l, lane, abase
+    integer(int64) :: row_bytes, row_off, off, qoff
+    integer(int32) :: s0, s1, s2, s3, s_b
+    real(real32) :: acc(0:3), d_w
+
+    n_blocks = n_in / FT_QK8_0
+    row_bytes = int(n_blocks, int64) * int(FT_Q8_0_BYTES, int64)
+
+    do concurrent (j = 1:n_out) default(none) &
+        shared(y, w_raw, act_scales, act_q, n_blocks, row_bytes, is_le) &
+        local(row_off, off, qoff, acc, d_w, b, l, lane, abase, s0, s1, s2, s3, s_b)
+      row_off = int(j - 1, int64) * row_bytes + 1_int64
+      acc = 0.0_real32
+      do b = 0, n_blocks - 1
+        off = row_off + int(b, int64) * int(FT_Q8_0_BYTES, int64)
+        d_w = ft_f16_decode_bytes(w_raw, off, is_le)
+        qoff = off + 2_int64
+        abase = b * FT_QK8_0
+        s0 = 0_int32; s1 = 0_int32; s2 = 0_int32; s3 = 0_int32
+        do l = 0, 31, 4
+          s0 = s0 + int(w_raw(qoff + int(l + 0, int64)), int32) * int(act_q(abase + l + 1), int32)
+          s1 = s1 + int(w_raw(qoff + int(l + 1, int64)), int32) * int(act_q(abase + l + 2), int32)
+          s2 = s2 + int(w_raw(qoff + int(l + 2, int64)), int32) * int(act_q(abase + l + 3), int32)
+          s3 = s3 + int(w_raw(qoff + int(l + 3, int64)), int32) * int(act_q(abase + l + 4), int32)
+        end do
+        s_b = (s0 + s1) + (s2 + s3)
+        lane = iand(b, 3)
+        acc(lane) = acc(lane) + real(s_b, real32) * (d_w * act_scales(b + 1))
+      end do
+      y(j) = reduce4_tree(acc)
+    end do
+  end subroutine ft_matvec_q8_0_dc
+
+  !> Output-parallel Q4_0 matvec (bit-identical to ft_matvec_q4_0_opt).
+  pure subroutine ft_matvec_q4_0_dc(y, w_raw, n_in, n_out, is_le, act_scales, act_q)
+    real(real32), contiguous, intent(out) :: y(:)
+    integer(int8), contiguous, intent(in) :: w_raw(:), act_q(:)
+    real(real32), contiguous, intent(in) :: act_scales(:)
+    integer, intent(in) :: n_in, n_out
+    logical, intent(in) :: is_le
+    integer :: n_blocks, j, b, l, lane, abase
+    integer(int64) :: row_bytes, row_off, off, qoff
+    integer(int32) :: s0, s1, ub0, ub1, qlo0, qhi0, qlo1, qhi1, s_b
+    real(real32) :: acc(0:3), d_w
+
+    n_blocks = n_in / FT_QK4_0
+    row_bytes = int(n_blocks, int64) * int(FT_Q4_0_BYTES, int64)
+
+    do concurrent (j = 1:n_out) default(none) &
+        shared(y, w_raw, act_scales, act_q, n_blocks, row_bytes, is_le) &
+        local(row_off, off, qoff, acc, d_w, b, l, lane, abase, s0, s1, ub0, ub1, &
+              qlo0, qhi0, qlo1, qhi1, s_b)
+      row_off = int(j - 1, int64) * row_bytes + 1_int64
+      acc = 0.0_real32
+      do b = 0, n_blocks - 1
+        off = row_off + int(b, int64) * int(FT_Q4_0_BYTES, int64)
+        d_w = ft_f16_decode_bytes(w_raw, off, is_le)
+        qoff = off + 2_int64
+        abase = b * FT_QK4_0
+        s0 = 0_int32; s1 = 0_int32
+        do l = 0, 15, 2
+          ub0 = iand(int(w_raw(qoff + int(l + 0, int64)), int32), 255_int32)
+          ub1 = iand(int(w_raw(qoff + int(l + 1, int64)), int32), 255_int32)
+          qlo0 = iand(ub0, 15_int32) - 8_int32
+          qhi0 = ishft(ub0, -4) - 8_int32
+          qlo1 = iand(ub1, 15_int32) - 8_int32
+          qhi1 = ishft(ub1, -4) - 8_int32
+          s0 = s0 + qlo0 * int(act_q(abase + l + 1), int32) + &
+                    qhi0 * int(act_q(abase + l + 17), int32)
+          s1 = s1 + qlo1 * int(act_q(abase + l + 2), int32) + &
+                    qhi1 * int(act_q(abase + l + 18), int32)
+        end do
+        s_b = s0 + s1
+        lane = iand(b, 3)
+        acc(lane) = acc(lane) + real(s_b, real32) * d_w * act_scales(b + 1)
+      end do
+      y(j) = reduce4_tree(acc)
+    end do
+  end subroutine ft_matvec_q4_0_dc
+
+  !> Output-parallel Q4_K matvec (bit-identical to ft_matvec_q4_k_opt).
+  pure subroutine ft_matvec_q4_k_dc(y, w_raw, n_in, n_out, is_le, act_sc, act_q, act_bs)
+    real(real32), contiguous, intent(out) :: y(:)
+    integer(int8), contiguous, intent(in) :: w_raw(:), act_q(:)
+    real(real32), contiguous, intent(in) :: act_sc(:)
+    integer(int32), contiguous, intent(in) :: act_bs(:)
+    integer, intent(in) :: n_in, n_out
+    logical, intent(in) :: is_le
+    integer :: n_sb, j, b, g, l, bs_base, act_base
+    integer(int64) :: row_bytes, row_off, off, qs_off
+    integer(int32) :: sc(0:7), mn(0:7), sumi, s_lo, s_hi, sb_sum, ub
+    real(real32) :: acc(0:3), d_w, dmin_w, d_a, blk_val
+
+    n_sb = n_in / FT_QK_K
+    row_bytes = int(n_sb, int64) * int(FT_Q4_K_BYTES, int64)
+
+    do concurrent (j = 1:n_out) default(none) &
+        shared(y, w_raw, act_sc, act_q, act_bs, n_sb, row_bytes, is_le) &
+        local(row_off, off, qs_off, acc, d_w, dmin_w, d_a, blk_val, &
+              sc, mn, sumi, s_lo, s_hi, sb_sum, ub, b, g, l, bs_base, act_base)
+      row_off = int(j - 1, int64) * row_bytes + 1_int64
+      acc = 0.0_real32
+      do b = 0, n_sb - 1
+        off = row_off + int(b, int64) * int(FT_Q4_K_BYTES, int64)
+        d_w    = ft_f16_decode_bytes(w_raw, off, is_le)
+        dmin_w = ft_f16_decode_bytes(w_raw, off + 2_int64, is_le)
+        d_a    = act_sc(b + 1)
+        do g = 0, 7
+          call ft_get_scale_min_k4(g, w_raw, off + 4_int64, sc(g), mn(g))
+        end do
+        bs_base = b * 16
+        sumi = 0_int32
+        do g = 0, 15
+          sumi = sumi + act_bs(bs_base + g + 1) * mn(ishft(g, -1))
+        end do
+        sb_sum = 0_int32
+        do g = 0, 3
+          qs_off = off + 16_int64 + int(32 * g, int64)
+          act_base = b * FT_QK_K + 64 * g
+          s_lo = 0_int32; s_hi = 0_int32
+          do l = 0, 31
+            ub = iand(int(w_raw(qs_off + int(l, int64)), int32), 255_int32)
+            s_lo = s_lo + iand(ub, 15_int32) * int(act_q(act_base + l + 1), int32)
+            s_hi = s_hi + ishft(ub, -4)      * int(act_q(act_base + l + 33), int32)
+          end do
+          sb_sum = sb_sum + sc(2 * g) * s_lo + sc(2 * g + 1) * s_hi
+        end do
+        blk_val = (d_w * d_a) * real(sb_sum, real32) - (dmin_w * d_a) * real(sumi, real32)
+        acc(iand(b, 3)) = acc(iand(b, 3)) + blk_val
+      end do
+      y(j) = reduce4_tree(acc)
+    end do
+  end subroutine ft_matvec_q4_k_dc
+
+  !> Output-parallel Q5_K matvec (bit-identical to ft_matvec_q5_k_opt).
+  pure subroutine ft_matvec_q5_k_dc(y, w_raw, n_in, n_out, is_le, act_sc, act_q, act_bs)
+    real(real32), contiguous, intent(out) :: y(:)
+    integer(int8), contiguous, intent(in) :: w_raw(:), act_q(:)
+    real(real32), contiguous, intent(in) :: act_sc(:)
+    integer(int32), contiguous, intent(in) :: act_bs(:)
+    integer, intent(in) :: n_in, n_out
+    logical, intent(in) :: is_le
+    integer :: n_sb, j, b, g, l, bs_base, act_base
+    integer(int64) :: row_bytes, row_off, off, qh_off, qs_off
+    integer(int32) :: sc(0:7), mn(0:7), sumi, s_lo, s_hi, sb_sum, ub, qhb, u1, u2, q0, q1
+    real(real32) :: acc(0:3), d_w, dmin_w, d_a, blk_val
+
+    n_sb = n_in / FT_QK_K
+    row_bytes = int(n_sb, int64) * int(FT_Q5_K_BYTES, int64)
+
+    do concurrent (j = 1:n_out) default(none) &
+        shared(y, w_raw, act_sc, act_q, act_bs, n_sb, row_bytes, is_le) &
+        local(row_off, off, qh_off, qs_off, acc, d_w, dmin_w, d_a, blk_val, &
+              sc, mn, sumi, s_lo, s_hi, sb_sum, ub, qhb, u1, u2, q0, q1, &
+              b, g, l, bs_base, act_base)
+      row_off = int(j - 1, int64) * row_bytes + 1_int64
+      acc = 0.0_real32
+      do b = 0, n_sb - 1
+        off = row_off + int(b, int64) * int(FT_Q5_K_BYTES, int64)
+        d_w    = ft_f16_decode_bytes(w_raw, off, is_le)
+        dmin_w = ft_f16_decode_bytes(w_raw, off + 2_int64, is_le)
+        d_a    = act_sc(b + 1)
+        do g = 0, 7
+          call ft_get_scale_min_k4(g, w_raw, off + 4_int64, sc(g), mn(g))
+        end do
+        bs_base = b * 16
+        sumi = 0_int32
+        do g = 0, 15
+          sumi = sumi + act_bs(bs_base + g + 1) * mn(ishft(g, -1))
+        end do
+        sb_sum = 0_int32
+        qh_off = off + 16_int64
+        do g = 0, 3
+          u1 = ishft(1_int32, 2 * g)
+          u2 = ishft(2_int32, 2 * g)
+          qs_off = off + 48_int64 + int(32 * g, int64)
+          act_base = b * FT_QK_K + 64 * g
+          s_lo = 0_int32; s_hi = 0_int32
+          do l = 0, 31
+            ub  = iand(int(w_raw(qs_off + int(l, int64)), int32), 255_int32)
+            qhb = iand(int(w_raw(qh_off + int(l, int64)), int32), 255_int32)
+            q0 = iand(ub, 15_int32)
+            if (iand(qhb, u1) /= 0_int32) q0 = q0 + 16_int32
+            q1 = ishft(ub, -4)
+            if (iand(qhb, u2) /= 0_int32) q1 = q1 + 16_int32
+            s_lo = s_lo + q0 * int(act_q(act_base + l + 1), int32)
+            s_hi = s_hi + q1 * int(act_q(act_base + l + 33), int32)
+          end do
+          sb_sum = sb_sum + sc(2 * g) * s_lo + sc(2 * g + 1) * s_hi
+        end do
+        blk_val = (d_w * d_a) * real(sb_sum, real32) - (dmin_w * d_a) * real(sumi, real32)
+        acc(iand(b, 3)) = acc(iand(b, 3)) + blk_val
+      end do
+      y(j) = reduce4_tree(acc)
+    end do
+  end subroutine ft_matvec_q5_k_dc
+
+  !> Output-parallel Q6_K matvec (bit-identical to ft_matvec_q6_k_opt).
+  pure subroutine ft_matvec_q6_k_dc(y, w_raw, n_in, n_out, is_le, act_sc, act_q)
+    real(real32), contiguous, intent(out) :: y(:)
+    integer(int8), contiguous, intent(in) :: w_raw(:), act_q(:)
+    real(real32), contiguous, intent(in) :: act_sc(:)
+    integer, intent(in) :: n_in, n_out
+    logical, intent(in) :: is_le
+    integer :: n_sb, j, b, half, l, is_grp, act_base
+    integer(int64) :: row_bytes, row_off, off, ql_off, qh_off, sc_off
+    integer(int32) :: sb_sum, ql0, ql1, qhb, q1, q2, q3, q4, s0, s2, s4, s6
+    real(real32) :: acc(0:3), d_w, d_a
+
+    n_sb = n_in / FT_QK_K
+    row_bytes = int(n_sb, int64) * int(FT_Q6_K_BYTES, int64)
+
+    do concurrent (j = 1:n_out) default(none) &
+        shared(y, w_raw, act_sc, act_q, n_sb, row_bytes, is_le) &
+        local(row_off, off, ql_off, qh_off, sc_off, acc, d_w, d_a, &
+              sb_sum, ql0, ql1, qhb, q1, q2, q3, q4, s0, s2, s4, s6, &
+              b, half, l, is_grp, act_base)
+      row_off = int(j - 1, int64) * row_bytes + 1_int64
+      acc = 0.0_real32
+      do b = 0, n_sb - 1
+        off = row_off + int(b, int64) * int(FT_Q6_K_BYTES, int64)
+        d_w = ft_f16_decode_bytes(w_raw, off + 208_int64, is_le)
+        d_a = act_sc(b + 1)
+        sb_sum = 0_int32
+        do half = 0, 1
+          ql_off = off + int(64 * half, int64)
+          qh_off = off + 128_int64 + int(32 * half, int64)
+          sc_off = off + 192_int64 + int(8 * half, int64)
+          act_base = b * FT_QK_K + 128 * half
+          do l = 0, 31
+            is_grp = ishft(l, -4)
+            ql0 = iand(int(w_raw(ql_off + int(l, int64)), int32), 255_int32)
+            ql1 = iand(int(w_raw(ql_off + int(l + 32, int64)), int32), 255_int32)
+            qhb = iand(int(w_raw(qh_off + int(l, int64)), int32), 255_int32)
+            q1 = ior(iand(ql0, 15_int32), ishft(iand(qhb, 3_int32), 4)) - 32_int32
+            q2 = ior(iand(ql1, 15_int32), ishft(iand(ishft(qhb, -2), 3_int32), 4)) - 32_int32
+            q3 = ior(ishft(ql0, -4),      ishft(iand(ishft(qhb, -4), 3_int32), 4)) - 32_int32
+            q4 = ior(ishft(ql1, -4),      ishft(iand(ishft(qhb, -6), 3_int32), 4)) - 32_int32
+            s0 = int(w_raw(sc_off + int(is_grp + 0, int64)), int32)
+            s2 = int(w_raw(sc_off + int(is_grp + 2, int64)), int32)
+            s4 = int(w_raw(sc_off + int(is_grp + 4, int64)), int32)
+            s6 = int(w_raw(sc_off + int(is_grp + 6, int64)), int32)
+            sb_sum = sb_sum + s0 * (q1 * int(act_q(act_base + l + 1), int32)) + &
+                              s2 * (q2 * int(act_q(act_base + l + 33), int32)) + &
+                              s4 * (q3 * int(act_q(act_base + l + 65), int32)) + &
+                              s6 * (q4 * int(act_q(act_base + l + 97), int32))
+          end do
+        end do
+        acc(iand(b, 3)) = acc(iand(b, 3)) + (d_w * d_a) * real(sb_sum, real32)
+      end do
+      y(j) = reduce4_tree(acc)
+    end do
+  end subroutine ft_matvec_q6_k_dc
+
+  !> Head-parallel causal GQA attention in pure standard Fortran 2018 do concurrent.
+  !> Uses a 2D per-head scratch matrix scores_2d(n_ctx, n_heads) / probs_2d(n_ctx, n_heads)
+  !> so heads never alias and produce BIT-IDENTICAL output to ft_attention_gqa_f32_ref!
+  pure subroutine ft_attention_gqa_f32_dc(out, q, k_layer, v_layer, n_pos, &
+                                          n_heads, n_kv_heads, d_h, scores_2d, probs_2d)
+    real(real32), contiguous, intent(out) :: out(:)
+    real(real32), contiguous, intent(in) :: q(:), k_layer(:, :, :), v_layer(:, :, :)
+    integer, intent(in) :: n_pos, n_heads, n_kv_heads, d_h
+    real(real32), contiguous, intent(inout) :: scores_2d(:, :), probs_2d(:, :)
+    integer :: group_size, h, kv_h, q_off, t, i, n4
+    real(real32) :: inv_sqrt_d, vmax, inv_sum, v0, v1, v2, v3, p01, p23
+    real(real64) :: acc, sum_d
+
+    group_size = n_heads / n_kv_heads
+    inv_sqrt_d = 1.0_real32 / sqrt(real(d_h, real32))
+    n4 = n_pos - mod(n_pos, 4)
+
+    do concurrent (h = 1:n_heads) default(none) &
+        shared(out, q, k_layer, v_layer, scores_2d, probs_2d, &
+               n_pos, n4, d_h, group_size, inv_sqrt_d) &
+        local(kv_h, q_off, t, i, acc, vmax, sum_d, inv_sum, v0, v1, v2, v3, p01, p23)
+      kv_h  = (h - 1) / group_size + 1
+      q_off = (h - 1) * d_h
+
+      do t = 1, n_pos
+        acc = 0.0_real64
+        do i = 1, d_h
+          acc = acc + real(q(q_off + i) * k_layer(i, kv_h, t), real64)
+        end do
+        scores_2d(t, h) = real(acc, real32) * inv_sqrt_d
+      end do
+
+      vmax = scores_2d(1, h)
+      do t = 2, n_pos
+        if (scores_2d(t, h) > vmax) vmax = scores_2d(t, h)
+      end do
+
+      sum_d = 0.0_real64
+      do t = 1, n4, 4
+        v0 = ft_v_expf_sse2_ref(scores_2d(t + 0, h) - vmax)
+        v1 = ft_v_expf_sse2_ref(scores_2d(t + 1, h) - vmax)
+        v2 = ft_v_expf_sse2_ref(scores_2d(t + 2, h) - vmax)
+        v3 = ft_v_expf_sse2_ref(scores_2d(t + 3, h) - vmax)
+        probs_2d(t + 0, h) = v0
+        probs_2d(t + 1, h) = v1
+        probs_2d(t + 2, h) = v2
+        probs_2d(t + 3, h) = v3
+        p01 = v0 + v1
+        p23 = v2 + v3
+        sum_d = sum_d + real(p01 + p23, real64)
+      end do
+      do t = n4 + 1, n_pos
+        v0 = exp(scores_2d(t, h) - vmax)
+        probs_2d(t, h) = v0
+        sum_d = sum_d + real(v0, real64)
+      end do
+
+      inv_sum = 1.0_real32 / real(sum_d, real32)
+      do t = 1, n_pos
+        probs_2d(t, h) = probs_2d(t, h) * inv_sum
+      end do
+
+      do i = 1, d_h
+        acc = 0.0_real64
+        do t = 1, n_pos
+          acc = acc + real(probs_2d(t, h) * v_layer(i, kv_h, t), real64)
+        end do
+        out(q_off + i) = real(acc, real32)
+      end do
+    end do
+  end subroutine ft_attention_gqa_f32_dc
+
+  !> Repack CPU weight matrix W(n_in, n_out) into GPU-coalesced layout W_gpu(n_out, n_in)
+  !> so adjacent do concurrent(j = 1:n_out) GPU threads read contiguous unit-stride words.
+  pure subroutine ft_repack_w_gpu_f32(w_cpu, w_gpu)
+    real(real32), contiguous, intent(in) :: w_cpu(:, :)
+    real(real32), contiguous, intent(out) :: w_gpu(:, :)
+    integer :: n_in, n_out, i, j
+
+    n_in  = size(w_cpu, 1)
+    n_out = size(w_cpu, 2)
+    do concurrent (j = 1:n_out, i = 1:n_in) default(none) shared(w_cpu, w_gpu)
+      w_gpu(j, i) = w_cpu(i, j)
+    end do
+  end subroutine ft_repack_w_gpu_f32
+
+  !> GPU-coalesced F32 matvec over W_gpu(n_out, n_in):
+  !> bit-identical to ft_matvec_f32_dc / ft_matvec_f32_opt (same 8-lane balanced tree).
+  pure subroutine ft_matvec_f32_gpu_dc(y, w_gpu, x)
+    real(real32), contiguous, intent(out) :: y(:)
+    real(real32), contiguous, intent(in) :: w_gpu(:, :), x(:)
+    integer :: n_out, n_in, n8, j, i, r
+    real(real32) :: a(0:7)
+
+    n_out = size(w_gpu, 1)
+    n_in  = size(w_gpu, 2)
+    n8    = n_in - mod(n_in, 8)
+
+    do concurrent (j = 1:n_out) default(none) shared(y, w_gpu, x, n_in, n8) local(a, i, r)
+      a = 0.0_real32
+      do i = 1, n8, 8
+        a(0) = a(0) + w_gpu(j, i + 0) * x(i + 0)
+        a(1) = a(1) + w_gpu(j, i + 1) * x(i + 1)
+        a(2) = a(2) + w_gpu(j, i + 2) * x(i + 2)
+        a(3) = a(3) + w_gpu(j, i + 3) * x(i + 3)
+        a(4) = a(4) + w_gpu(j, i + 4) * x(i + 4)
+        a(5) = a(5) + w_gpu(j, i + 5) * x(i + 5)
+        a(6) = a(6) + w_gpu(j, i + 6) * x(i + 6)
+        a(7) = a(7) + w_gpu(j, i + 7) * x(i + 7)
+      end do
+      do i = n8 + 1, n_in
+        r = i - n8 - 1
+        a(r) = a(r) + w_gpu(j, i) * x(i)
+      end do
+      y(j) = reduce8_tree(a)
+    end do
+  end subroutine ft_matvec_f32_gpu_dc
+
+end module ft_kernels_par
