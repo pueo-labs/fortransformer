@@ -1,8 +1,8 @@
 # fortransformer
 
-A tiny transformer inference engine in 100% Fortran.
+A transformer inference engine in 100% Fortran, built to be the best one: correct against llama.cpp, fast on CPU, and small enough to read end to end.
 
-**Status: early idea.** It builds, it prints a banner, and it loads no models yet. See [ROADMAP.md](ROADMAP.md).
+**Status: the code is still a scaffold.** It builds, it prints a banner, and it loads no models yet. The aim is the line above, and the path is in [ROADMAP.md](ROADMAP.md).
 
 ```
 > be me
@@ -26,7 +26,7 @@ The history, with sources and its limits, is in [docs/heritage.md](docs/heritage
 
 ## Pitch
 
-Fortran has had whole-array math, column-major arrays and no-alias-by-default function arguments since before anyone said "tensor". Those are the exact things an LLM forward pass is made of. So: how far can plain, modern, standard Fortran go at running an open-weight language model on a CPU, with nothing else in the product?
+Fortran has had whole-array math, column-major arrays and no-alias-by-default function arguments since before anyone said "tensor". Those are the exact things an LLM forward pass is made of. So: how far can plain, modern, standard Fortran go at running current, useful open-weight models on a CPU, with nothing else in the product? The aim is to be the best pure-Fortran engine by a stated measure: parity with llama.cpp, and the highest tokens-per-second among pure-Fortran engines on the published compiler-matrix table, including llama.cpp and llm.f90, on a large-RAM CPU box. See [ROADMAP.md](ROADMAP.md).
 
 The plan:
 
@@ -34,9 +34,9 @@ The plan:
 - do the matmul, RoPE, RMSNorm and attention in modern Fortran
 - write the tokenizer and the sampler in Fortran
 - build with [fpm](https://fpm.fortran-lang.org/), which is itself written in Fortran
-- benchmark honestly against llama.cpp on the same machine with the same model file
+- benchmark honestly against llama.cpp, and against llm.f90 where it can run the same file, on the same machine
 
-The engineering is meant to be serious even if the README is not. Fast, small, readable, correct first.
+The engineering is meant to be serious even if the README is not. Correct first, then fast. The source should stay small enough to read end to end.
 
 ## The language rule
 
@@ -63,6 +63,7 @@ What that means in practice:
 - **Parallelism with standard Fortran only.** `do concurrent` and coarrays. Measure both, publish the result, including where they lose.
 - **Zero dependencies.** No fpm dependencies in the manifest, no vendored code.
 - **Private by construction.** The program never opens a network connection and has no telemetry, crash reporting or update check. Prompts and outputs stay on the machine.
+- **Be the best pure-Fortran engine, by a published measure.** Correct against llama.cpp, then the highest tokens-per-second among pure-Fortran engines on the compiler-matrix table (versus llama.cpp and llm.f90) for current, useful open-weight models on a large-RAM CPU box (a 192 GB machine is the design point). The ceiling and the waves that reach it are in [ROADMAP.md](ROADMAP.md).
 - **Correct before fast.** A build gets a speed number only after its greedy output matches the reference token for token, with every divergence accounted for. See the parity ladder in [ROADMAP.md](ROADMAP.md).
 - **Honest benchmarks.** Same model file, same machine, same thread count, pinned llama.cpp build, spread reported, parity status printed next to every number. Method lives in the repo.
 - **Readable.** Each kernel states the equation it computes and the reference function it must agree with. The engine lives in `src/` as an fpm library and the command line is one thin client of it.
@@ -78,7 +79,7 @@ What that means in practice:
 - Supporting every architecture or every quantization format.
 - A server, an HTTP API or a plugin system.
 - Telemetry of any kind.
-- Winning on a leaderboard. Learning where the language is strong is the point.
+- Chasing a public LLM leaderboard, or every new model on release day. "Best" is defined in [ROADMAP.md](ROADMAP.md): parity plus the published compiler-matrix table versus llama.cpp and llm.f90. Learning where the language is strong is part of that measurement, not a substitute for it.
 
 ## Build
 

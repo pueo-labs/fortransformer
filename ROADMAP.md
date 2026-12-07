@@ -4,6 +4,16 @@ Waves of work, in order. Each wave has an exit criterion: something you can run 
 
 All waves follow the language rule in the [README](README.md): standard Fortran 2018, no C, no OpenMP in the source, no libraries, optional extras in one module that is off by default. Model files are never committed.
 
+## The ceiling
+
+The aim is to be the best transformer inference engine written in 100% Fortran.
+
+**What "best" means, measurably.** A build counts only if it passes the parity ladder against llama.cpp. Among those builds, "best" is the highest tokens-per-second on the published compiler-matrix table, for the same GGUF, on the same machine, with columns for this engine (each compiler measured), llama.cpp, and llm.f90 where llm.f90 can load the file. If llm.f90 cannot load a given file, that is recorded, and a file that both engines can load is also reported so the comparison is fair. The table is the claim; the README quotes only numbers it supports.
+
+**Where it has to run.** Current, useful open-weight models, chosen at the time of the work (licenses checked; names are not fixed here, because the field moves). The design point is a large-RAM CPU box, such as a machine with 192 GB. Weights plus the KV cache must fit in host memory: the default build has no `mmap` and no GPU. There is no training, no GPU path, and no C in the default build.
+
+**How the waves reach that.** Fixture models stay small, so parity can run on every commit. K-quant weights (Wave 7), single-core speed (Wave 8) and multi-core (Wave 9) are what make a useful model fast enough to report. Wave 12 is the capstone: the same measurement on a large-RAM CPU box, on a current useful model, published as the table that defines "best."
+
 ## How correctness is measured (the parity ladder)
 
 llama.cpp is a development-time reference only. It is never a dependency, never called by the program, and never needed to build or run it. Its source and tools are used to produce golden files that are checked against.
@@ -114,6 +124,14 @@ Every wave from 3 onward is checked up the same ladder, in this order. Comparing
 - Publish the cost of fixed reduction order as its own measurement.
 
 **Exit:** a CI matrix of thread counts and compilers with bitwise-identical outputs. No determinism claim is made for any configuration that is not in that matrix.
+
+## Wave 12: useful models on a large CPU box
+
+- Choose at least one current, useful open-weight model at the time of the wave (license checked, file hash recorded). Do not rely on a model name written down earlier.
+- Run it in a supported K-quant, multi-core, on a CPU machine with large RAM (192 GB is the design point). Weights and the KV cache must fit in host memory.
+- Apply the full parity ladder against llama.cpp. Publish the compiler-matrix table versus llama.cpp and, where it can run the same or a fair comparison file, llm.f90.
+
+**Exit:** `docs/benchmarks.md` has that table, with parity status on every row, enough information to reproduce the run, and a clear statement of which pure-Fortran build was fastest. The README quotes only those numbers.
 
 ## Open items
 
