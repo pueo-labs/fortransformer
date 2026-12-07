@@ -31,12 +31,14 @@ module ft_forward
                             ft_attention_gqa_f32_dc
   use ft_kv_cache, only: FT_KV_F16, ft_kv_cache_t, ft_kv_cache_store
   use ft_model, only: ft_model_t, ft_weight_2d_t, ft_workspace_t
+  use ft_rng, only: ft_rng_t
+  use ft_sampler, only: ft_sampler_params_t, ft_sample_next_token
   implicit none
   private
 
   public :: ft_token_trace_t
   public :: ft_forward_token_ref, ft_prefill_ref, ft_generate_greedy_ref, &
-            ft_print_token_trace
+            ft_generate_sampled_ref, ft_print_token_trace
 
   !> Lightweight one-token diagnostic capture for the Wave 3 inspector demo.
   type :: ft_token_trace_t
@@ -381,6 +383,97 @@ contains
     deallocate (buf)
     status = ft_status_ok()
   end subroutine ft_generate_greedy_ref
+
+  !> Run prefill + K14 sampled generation (temperature, top-k, min-p, top-p,
+  !> repetition penalty, deterministic xoshiro128** RNG).
+  subroutine ft_generate_sampled_ref(model, kv, ws, prompt_ids, max_new_tokens, &
+                                     sampler, rng, gen_ids, status, stop_on_eos, &
+                                     dump_unit, first_trace, use_opt, use_par)
+    type(ft_model_t), intent(in) :: model
+    type(ft_kv_cache_t), intent(inout) :: kv
+    type(ft_workspace_t), intent(inout) :: ws
+    integer(int32), contiguous, intent(in) :: prompt_ids(:)
+    integer, intent(in) :: max_new_tokens
+    type(ft_sampler_params_t), intent(in) :: sampler
+    type(ft_rng_t), intent(inout) :: rng
+    integer(int32), allocatable, intent(out) :: gen_ids(:)
+    type(ft_status_t), intent(out) :: status
+    logical, intent(in), optional :: stop_on_eos
+    integer, intent(in), optional :: dump_unit
+    type(ft_token_trace_t), intent(out), optional :: first_trace
+    logical, intent(in), optional :: use_opt, use_par
+    logical :: do_eos
+    integer :: n_prompt, step, produced, pos0, hist_len
+    integer(int32) :: next_id
+    integer(int32), allocatable :: buf(:), history(:)
+
+    do_eos = .true.
+    if (present(stop_on_eos)) do_eos = stop_on_eos
+
+    n_prompt = size(prompt_ids)
+    if (n_prompt <= 0) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "prompt_ids must not be empty")
+      return
+    end if
+    if (max_new_tokens < 0) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "max_new_tokens must be non-negative")
+      return
+    end if
+    if (int(n_prompt, int64) + int(max_new_tokens, int64) > int(model%hp%n_ctx, int64)) then
+      status = ft_status_err(FT_ERR_LIMIT, &
+        "prompt_len + max_new_tokens exceeds declared context_length")
+      return
+    end if
+
+    call ft_prefill_ref(model, kv, ws, prompt_ids, status, &
+                        dump_unit=dump_unit, last_trace=first_trace, &
+                        use_opt=use_opt, use_par=use_par)
+    if (.not. ft_is_ok(status)) return
+
+    if (max_new_tokens == 0) then
+      allocate (gen_ids(0))
+      status = ft_status_ok()
+      return
+    end if
+
+    allocate (buf(max_new_tokens))
+    allocate (history(n_prompt + max_new_tokens))
+    history(1:n_prompt) = prompt_ids
+    hist_len = n_prompt
+    produced = 0
+
+    do step = 1, max_new_tokens
+      call ft_sample_next_token(ws%logits, model%hp%n_vocab, sampler, rng, next_id, status, &
+                                recent_ids=history, n_recent=hist_len)
+      if (.not. ft_is_ok(status)) then
+        deallocate (buf, history)
+        return
+      end if
+      produced = produced + 1
+      buf(produced) = next_id
+      hist_len = hist_len + 1
+      history(hist_len) = next_id
+
+      if (do_eos .and. model%tok%eos_id >= 0_int32) then
+        if (next_id == model%tok%eos_id) exit
+      end if
+
+      if (step < max_new_tokens) then
+        pos0 = n_prompt + step - 1
+        call ft_forward_token_ref(model, kv, ws, next_id, pos0, status, &
+                                  dump_unit=dump_unit, use_opt=use_opt, use_par=use_par)
+        if (.not. ft_is_ok(status)) then
+          deallocate (buf, history)
+          return
+        end if
+      end if
+    end do
+
+    allocate (gen_ids(produced))
+    if (produced > 0) gen_ids(1:produced) = buf(1:produced)
+    deallocate (buf, history)
+    status = ft_status_ok()
+  end subroutine ft_generate_sampled_ref
 
   !> Print an 80-column one-token verification summary (Issue #8).
   subroutine ft_print_token_trace(trace, unit, tok1_piece, tok2_piece)

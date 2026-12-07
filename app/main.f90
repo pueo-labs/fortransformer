@@ -3,28 +3,36 @@
 !>   fortransformer                                      Banner & offline hint
 !>   fortransformer info [--split] <model.gguf>          Inspect GGUF v3 file
 !>   fortransformer tokenize [--no-bos] [--special] <model.gguf> <text>
-!>   fortransformer run [--max-tokens N] [--dump-ops] [--trace] [--no-bos] [--kv-f16] [--opt] <model.gguf> <prompt>
-!>   fortransformer bench [--pp N] [--tg M] [--reps R] [--kv-f16] [--opt] <model.gguf>
+!>   fortransformer run [--max-tokens N] [--temp T] [--top-k K] [--top-p P] [--min-p M]
+!>                      [--repeat-penalty R] [--seed S] [--gumbel] [--chat chatml|llama3]
+!>                      [--system MSG] [--plain] [--kv-f16] [--opt] [--par] <model.gguf> <prompt>
+!>   fortransformer chat [--chat chatml|llama3] [--system MSG] [--temp T] [--seed S]
+!>                       [--plain] [--kv-f16] [--opt] [--par] <model.gguf>
+!>   fortransformer bench [--pp N] [--tg M] [--reps R] [--kv-f16] [--opt] [--par] <model.gguf>
 program main
-  use, intrinsic :: iso_fortran_env, only: output_unit, error_unit
+  use, intrinsic :: iso_fortran_env, only: input_unit, output_unit, error_unit
   use fortransformer, only: banner, ft_status_t, ft_is_ok, ft_status_name, &
                             ft_gguf_info_t, ft_gguf_split_t, ft_gguf_inspect, &
                             ft_gguf_inspect_split, ft_gguf_print_info, &
                             ft_gguf_free, ft_gguf_split_free, ft_tokenizer_t, &
                             ft_tokenizer_load_gguf, ft_tokenizer_free, &
                             ft_tokenizer_token_text, ft_tokenizer_encode, &
-                            ft_tokenizer_detokenize, ft_model_t, ft_kv_cache_t, &
+                            ft_tokenizer_detokenize, FT_CHAT_CHATML, FT_CHAT_LLAMA3, &
+                            ft_chat_msg_t, ft_chat_format_tokens, &
+                            ft_model_t, ft_kv_cache_t, &
                             FT_KV_F32, FT_KV_F16, &
                             ft_workspace_t, ft_token_trace_t, ft_model_load, &
                             ft_model_free, ft_kv_cache_init, ft_kv_cache_reset, &
                             ft_kv_cache_free, ft_workspace_init, ft_workspace_free, &
                             ft_forward_token_ref, ft_prefill_ref, &
-                            ft_generate_greedy_ref, ft_print_token_trace, &
+                            ft_generate_sampled_ref, ft_print_token_trace, &
+                            ft_rng_t, ft_rng_seed, ft_sampler_params_t, &
+                            ft_sampler_default, &
                             ft_model_accounting_t, ft_stream_result_t, &
                             ft_bench_stats_t, ft_bench_row_t, &
                             ft_model_account, ft_flops_per_token, ft_bytes_per_token, &
                             ft_stream_probe, ft_bench_compute_stats, ft_bench_print_table, &
-                            ft_ggml_type_name, int32, int64, real64
+                            ft_ggml_type_name, int32, int64, real32, real64
   implicit none
 
   integer :: n_args
@@ -44,8 +52,9 @@ program main
     print '(a)', "Subcommands:"
     print '(a)', "  fortransformer info <local-model.gguf>"
     print '(a)', "  fortransformer tokenize <local-model.gguf> <text>"
-    print '(a)', "  fortransformer run [--max-tokens N] [--trace] [--opt] <local-model.gguf> <prompt>"
-    print '(a)', "  fortransformer bench [--pp N] [--tg M] [--reps R] [--opt] <local-model.gguf>"
+    print '(a)', "  fortransformer run [--max-tokens N] [--temp T] [--seed S] [--plain] <model.gguf> <prompt>"
+    print '(a)', "  fortransformer chat [--chat chatml|llama3] [--temp T] [--plain] <model.gguf>"
+    print '(a)', "  fortransformer bench [--pp N] [--tg M] [--reps R] [--opt|--par] <model.gguf>"
     print '(a)', "This program never uses the network."
     stop
   end if
@@ -78,6 +87,8 @@ program main
     call run_tokenize_cmd(n_args)
   case ("run")
     call run_generate_cmd(n_args)
+  case ("chat")
+    call run_chat_cmd(n_args)
   case ("bench")
     call run_bench_cmd(n_args)
   case ("-v", "--version", "version")
@@ -88,8 +99,9 @@ program main
     print '(a)', "  fortransformer info <model.gguf>"
     print '(a)', "  fortransformer info --split <model-00001-of-0000N.gguf>"
     print '(a)', "  fortransformer tokenize [--no-bos] [--special] <model.gguf> <text>"
-    print '(a)', "  fortransformer run [--max-tokens N] [--trace] [--dump-ops] [--kv-f16] [--opt] <model.gguf> <prompt>"
-    print '(a)', "  fortransformer bench [--pp N] [--tg M] [--reps R] [--kv-f16] [--opt] <model.gguf>"
+    print '(a)', "  fortransformer run [--max-tokens N] [--temp T] [--top-k K] [--top-p P] [--min-p M] [--seed S] [--plain] <model.gguf> <prompt>"
+    print '(a)', "  fortransformer chat [--chat chatml|llama3] [--system MSG] [--temp T] [--seed S] [--plain] <model.gguf>"
+    print '(a)', "  fortransformer bench [--pp N] [--tg M] [--reps R] [--kv-f16] [--opt|--par] <model.gguf>"
     print '(a)', "  fortransformer --version"
   case default
     call print_usage_and_fail()
@@ -169,15 +181,19 @@ contains
 
   subroutine run_generate_cmd(total_args)
     integer, intent(in) :: total_args
-    integer :: idx, max_new, ios
+    integer :: idx, max_new, ios, chat_fmt
     integer(int32) :: kv_mode
-    logical :: add_bos, show_trace, dump_ops, use_opt, use_par
-    character(len=:), allocatable :: a, val_s, model_path, prompt_text
+    integer(int64) :: seed
+    logical :: add_bos, show_trace, dump_ops, use_opt, use_par, plain_mode
+    character(len=:), allocatable :: a, val_s, model_path, prompt_text, sys_msg
     character(len=:), allocatable :: p1, p2, detok_gen, detok_all
     type(ft_model_t) :: model
     type(ft_kv_cache_t) :: kv
     type(ft_workspace_t) :: ws
     type(ft_token_trace_t) :: trace
+    type(ft_sampler_params_t) :: sp
+    type(ft_rng_t) :: rng
+    type(ft_chat_msg_t), allocatable :: msgs(:)
     type(ft_status_t) :: st
     integer(int32), allocatable :: prompt_ids(:), gen_ids(:), all_ids(:)
 
@@ -186,34 +202,88 @@ contains
     dump_ops = .false.
     use_opt = .false.
     use_par = .false.
+    plain_mode = .false.
+    chat_fmt = 0
+    sys_msg = ""
     kv_mode = FT_KV_F32
     max_new = 16
+    seed = 42_int64
+    sp = ft_sampler_default()
     idx = 2
     do while (idx <= total_args)
       call get_arg_alloc(idx, a)
       if (a == "--no-bos") then
-        add_bos = .false.
-        idx = idx + 1
+        add_bos = .false.; idx = idx + 1
       else if (a == "--trace") then
-        show_trace = .true.
-        idx = idx + 1
+        show_trace = .true.; idx = idx + 1
       else if (a == "--dump-ops") then
-        dump_ops = .true.
-        idx = idx + 1
+        dump_ops = .true.; idx = idx + 1
       else if (a == "--kv-f16") then
-        kv_mode = FT_KV_F16
-        idx = idx + 1
+        kv_mode = FT_KV_F16; idx = idx + 1
       else if (a == "--opt") then
-        use_opt = .true.
-        idx = idx + 1
+        use_opt = .true.; idx = idx + 1
       else if (a == "--par") then
-        use_par = .true.
-        idx = idx + 1
+        use_par = .true.; idx = idx + 1
+      else if (a == "--gumbel") then
+        sp%use_gumbel = .true.; idx = idx + 1
+      else if (a == "--plain") then
+        plain_mode = .true.; idx = idx + 1
       else if (a == "--max-tokens") then
         if (idx + 1 > total_args) call print_usage_and_fail()
         call get_arg_alloc(idx + 1, val_s)
         read (val_s, *, iostat=ios) max_new
         if (ios /= 0 .or. max_new < 0) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--temp") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) sp%temperature
+        if (ios /= 0 .or. sp%temperature < 0.0_real32) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--top-k") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) sp%top_k
+        if (ios /= 0 .or. sp%top_k < 0) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--top-p") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) sp%top_p
+        if (ios /= 0) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--min-p") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) sp%min_p
+        if (ios /= 0) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--repeat-penalty") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) sp%repeat_penalty
+        if (ios /= 0) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--seed") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) seed
+        if (ios /= 0) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--chat") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        if (val_s == "chatml") then
+          chat_fmt = FT_CHAT_CHATML
+        else if (val_s == "llama3") then
+          chat_fmt = FT_CHAT_LLAMA3
+        else
+          call print_usage_and_fail()
+        end if
+        idx = idx + 2
+      else if (a == "--system") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, sys_msg)
         idx = idx + 2
       else
         exit
@@ -230,79 +300,248 @@ contains
     call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, &
                           model%hp%d_head, model%hp%n_ctx, st, kv_type=kv_mode)
     if (.not. ft_is_ok(st)) then
-      call ft_model_free(model)
-      call fail_status(st)
+      call ft_model_free(model); call fail_status(st)
     end if
 
     call ft_workspace_init(ws, model%hp, st)
     if (.not. ft_is_ok(st)) then
-      call ft_kv_cache_free(kv)
-      call ft_model_free(model)
-      call fail_status(st)
+      call ft_kv_cache_free(kv); call ft_model_free(model); call fail_status(st)
     end if
 
-    call ft_tokenizer_encode(model%tok, prompt_text, add_bos, .false., prompt_ids, st)
-    if (.not. ft_is_ok(st)) then
-      call ft_workspace_free(ws)
-      call ft_kv_cache_free(kv)
-      call ft_model_free(model)
-      call fail_status(st)
-    end if
-
-    if (dump_ops) then
-      call ft_generate_greedy_ref(model, kv, ws, prompt_ids, max_new, gen_ids, st, &
-                                  dump_unit=output_unit, first_trace=trace, &
-                                  use_opt=use_opt, use_par=use_par)
+    if (chat_fmt /= 0) then
+      if (len_trim(sys_msg) > 0) then
+        allocate (msgs(2))
+        msgs(1)%role = "system"; msgs(1)%content = sys_msg
+        msgs(2)%role = "user";   msgs(2)%content = prompt_text
+      else
+        allocate (msgs(1))
+        msgs(1)%role = "user";   msgs(1)%content = prompt_text
+      end if
+      call ft_chat_format_tokens(model%tok, chat_fmt, msgs, .true., prompt_ids, st)
+      deallocate (msgs)
     else
-      call ft_generate_greedy_ref(model, kv, ws, prompt_ids, max_new, gen_ids, st, &
-                                  first_trace=trace, use_opt=use_opt, use_par=use_par)
+      call ft_tokenizer_encode(model%tok, prompt_text, add_bos, .false., prompt_ids, st)
     end if
     if (.not. ft_is_ok(st)) then
-      call ft_workspace_free(ws)
-      call ft_kv_cache_free(kv)
-      call ft_model_free(model)
-      call fail_status(st)
+      call ft_workspace_free(ws); call ft_kv_cache_free(kv)
+      call ft_model_free(model); call fail_status(st)
+    end if
+
+    call ft_rng_seed(rng, seed)
+    if (dump_ops) then
+      call ft_generate_sampled_ref(model, kv, ws, prompt_ids, max_new, sp, rng, gen_ids, st, &
+                                   dump_unit=output_unit, first_trace=trace, &
+                                   use_opt=use_opt, use_par=use_par)
+    else
+      call ft_generate_sampled_ref(model, kv, ws, prompt_ids, max_new, sp, rng, gen_ids, st, &
+                                   first_trace=trace, use_opt=use_opt, use_par=use_par)
+    end if
+    if (.not. ft_is_ok(st)) then
+      call ft_workspace_free(ws); call ft_kv_cache_free(kv)
+      call ft_model_free(model); call fail_status(st)
     end if
 
     call ft_tokenizer_detokenize(model%tok, gen_ids, detok_gen, st)
     if (.not. ft_is_ok(st)) detok_gen = ""
-    allocate (all_ids(size(prompt_ids) + size(gen_ids)))
-    all_ids(1:size(prompt_ids)) = prompt_ids
-    if (size(gen_ids) > 0) all_ids(size(prompt_ids) + 1:) = gen_ids
-    call ft_tokenizer_detokenize(model%tok, all_ids, detok_all, st)
-    if (.not. ft_is_ok(st)) detok_all = ""
-
-    write (output_unit, '(a)') "=============================================================================="
-    if (use_par) then
-      write (output_unit, '(a)') "FORTRANSFORMER GREEDY INFERENCE (Wave 9 do concurrent path)"
-    else if (use_opt) then
-      write (output_unit, '(a)') "FORTRANSFORMER GREEDY INFERENCE (Wave 8 optimized path)"
+    if (plain_mode) then
+      write (output_unit, '(a)') detok_gen
     else
-      write (output_unit, '(a)') "FORTRANSFORMER GREEDY INFERENCE (reference path)"
-    end if
-    write (output_unit, '(a)') "=============================================================================="
-    write (output_unit, '(a,a,a,a,a,a)') "  model          ", model%hp%name, &
-      "   arch=", model%hp%arch, "   embd=", ft_ggml_type_name(model%token_embd%ggml_type)
-    write (output_unit, '(a,i0,a,i0,a,i0,a,i0,a,i0,a,i0)') "  geometry       L=", &
-      model%hp%n_layers, "  d=", model%hp%n_embd, "  H=", model%hp%n_heads, &
-      ":", model%hp%n_kv_heads, "  d_ff=", model%hp%n_ff, "  ctx=", model%hp%n_ctx
-    write (output_unit, '(a,i0,a,i0)') "  tokens         prompt=", size(prompt_ids), &
-      "   generated=", size(gen_ids)
-    write (output_unit, '(a,a)') "  prompt         ", prompt_text
-    write (output_unit, '(a,a)') "  continuation   ", detok_gen
-    write (output_unit, '(a,a)') "  full_text      ", detok_all
+      allocate (all_ids(size(prompt_ids) + size(gen_ids)))
+      all_ids(1:size(prompt_ids)) = prompt_ids
+      if (size(gen_ids) > 0) all_ids(size(prompt_ids) + 1:) = gen_ids
+      call ft_tokenizer_detokenize(model%tok, all_ids, detok_all, st)
+      if (.not. ft_is_ok(st)) detok_all = ""
 
-    if (show_trace .and. trace%valid) then
-      call ft_tokenizer_token_text(model%tok, trace%top1_id, p1, st)
-      call ft_tokenizer_token_text(model%tok, trace%top2_id, p2, st)
-      call ft_print_token_trace(trace, output_unit, p1, p2)
+      write (output_unit, '(a)') "=============================================================================="
+      if (use_par) then
+        write (output_unit, '(a)') "FORTRANSFORMER INFERENCE (Wave 9 do concurrent path)"
+      else if (use_opt) then
+        write (output_unit, '(a)') "FORTRANSFORMER INFERENCE (Wave 8 optimized path)"
+      else
+        write (output_unit, '(a)') "FORTRANSFORMER INFERENCE (reference path)"
+      end if
+      write (output_unit, '(a)') "=============================================================================="
+      write (output_unit, '(a,a,a,a,a,a)') "  model          ", model%hp%name, &
+        "   arch=", model%hp%arch, "   embd=", ft_ggml_type_name(model%token_embd%ggml_type)
+      write (output_unit, '(a,i0,a,i0,a,i0,a,i0,a,i0,a,i0)') "  geometry       L=", &
+        model%hp%n_layers, "  d=", model%hp%n_embd, "  H=", model%hp%n_heads, &
+        ":", model%hp%n_kv_heads, "  d_ff=", model%hp%n_ff, "  ctx=", model%hp%n_ctx
+      write (output_unit, '(a,f5.2,a,i0,a,f4.2,a,i0)') "  sampler        temp=", &
+        sp%temperature, "  top_k=", sp%top_k, "  top_p=", sp%top_p, "  seed=", seed
+      write (output_unit, '(a,i0,a,i0)') "  tokens         prompt=", size(prompt_ids), &
+        "   generated=", size(gen_ids)
+      write (output_unit, '(a,a)') "  prompt         ", prompt_text
+      write (output_unit, '(a,a)') "  continuation   ", detok_gen
+      write (output_unit, '(a,a)') "  full_text      ", detok_all
+
+      if (show_trace .and. trace%valid) then
+        call ft_tokenizer_token_text(model%tok, trace%top1_id, p1, st)
+        call ft_tokenizer_token_text(model%tok, trace%top2_id, p2, st)
+        call ft_print_token_trace(trace, output_unit, p1, p2)
+      end if
+      write (output_unit, '(a)') "=============================================================================="
     end if
-    write (output_unit, '(a)') "=============================================================================="
 
     call ft_workspace_free(ws)
     call ft_kv_cache_free(kv)
     call ft_model_free(model)
   end subroutine run_generate_cmd
+
+  !> Interactive offline chat REPL (plain screen-reader mode supported via --plain).
+  subroutine run_chat_cmd(total_args)
+    integer, intent(in) :: total_args
+    integer :: idx, max_new, ios, chat_fmt, n_msgs, i
+    integer(int32) :: kv_mode
+    integer(int64) :: seed
+    logical :: use_opt, use_par, plain_mode
+    character(len=:), allocatable :: a, val_s, model_path, sys_msg, detok_gen
+    character(len=2048) :: line_buf
+    type(ft_model_t) :: model
+    type(ft_kv_cache_t) :: kv
+    type(ft_workspace_t) :: ws
+    type(ft_sampler_params_t) :: sp
+    type(ft_rng_t) :: rng
+    type(ft_chat_msg_t), allocatable :: history(:), tmp_h(:)
+    type(ft_status_t) :: st
+    integer(int32), allocatable :: prompt_ids(:), gen_ids(:)
+
+    chat_fmt = FT_CHAT_CHATML
+    sys_msg = ""
+    kv_mode = FT_KV_F32
+    max_new = 64
+    seed = 42_int64
+    use_opt = .false.
+    use_par = .false.
+    plain_mode = .false.
+    sp = ft_sampler_default()
+    idx = 2
+    do while (idx <= total_args)
+      call get_arg_alloc(idx, a)
+      if (a == "--kv-f16") then
+        kv_mode = FT_KV_F16; idx = idx + 1
+      else if (a == "--opt") then
+        use_opt = .true.; idx = idx + 1
+      else if (a == "--par") then
+        use_par = .true.; idx = idx + 1
+      else if (a == "--plain") then
+        plain_mode = .true.; idx = idx + 1
+      else if (a == "--max-tokens") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) max_new
+        if (ios /= 0 .or. max_new <= 0) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--temp") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) sp%temperature
+        if (ios /= 0 .or. sp%temperature < 0.0_real32) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--seed") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) seed
+        if (ios /= 0) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--chat") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        if (val_s == "chatml") then
+          chat_fmt = FT_CHAT_CHATML
+        else if (val_s == "llama3") then
+          chat_fmt = FT_CHAT_LLAMA3
+        else
+          call print_usage_and_fail()
+        end if
+        idx = idx + 2
+      else if (a == "--system") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, sys_msg)
+        idx = idx + 2
+      else
+        exit
+      end if
+    end do
+
+    if (idx /= total_args) call print_usage_and_fail()
+    call get_arg_alloc(idx, model_path)
+
+    call ft_model_load(model_path, model, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, &
+                          model%hp%d_head, model%hp%n_ctx, st, kv_type=kv_mode)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    call ft_workspace_init(ws, model%hp, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+
+    call ft_rng_seed(rng, seed)
+    if (len_trim(sys_msg) > 0) then
+      allocate (history(1))
+      history(1)%role = "system"; history(1)%content = sys_msg
+      n_msgs = 1
+    else
+      allocate (history(0))
+      n_msgs = 0
+    end if
+
+    if (.not. plain_mode) then
+      write (output_unit, '(a,a,a)') "fortransformer chat (", model%hp%name, &
+        ") - type /quit to exit"
+    end if
+
+    do
+      if (.not. plain_mode) write (output_unit, '(a)', advance='no') "user> "
+      read (input_unit, '(a)', iostat=ios) line_buf
+      if (ios /= 0) exit
+      if (trim(line_buf) == "/quit" .or. trim(line_buf) == "/exit") exit
+      if (len_trim(line_buf) == 0) cycle
+
+      allocate (tmp_h(n_msgs + 1))
+      do i = 1, n_msgs
+        tmp_h(i) = history(i)
+      end do
+      tmp_h(n_msgs + 1)%role = "user"
+      tmp_h(n_msgs + 1)%content = trim(line_buf)
+      call move_alloc(tmp_h, history)
+      n_msgs = n_msgs + 1
+
+      call ft_chat_format_tokens(model%tok, chat_fmt, history, .true., prompt_ids, st)
+      if (.not. ft_is_ok(st)) then
+        write (error_unit, '(a,a)') "chat format error: ", st%message
+        exit
+      end if
+
+      call ft_kv_cache_reset(kv)
+      call ft_generate_sampled_ref(model, kv, ws, prompt_ids, max_new, sp, rng, gen_ids, st, &
+                                   use_opt=use_opt, use_par=use_par)
+      if (.not. ft_is_ok(st)) then
+        write (error_unit, '(a,a)') "generation error: ", st%message
+        exit
+      end if
+
+      call ft_tokenizer_detokenize(model%tok, gen_ids, detok_gen, st)
+      if (.not. ft_is_ok(st)) detok_gen = ""
+      if (plain_mode) then
+        write (output_unit, '(a)') detok_gen
+      else
+        write (output_unit, '(a,a)') "assistant> ", detok_gen
+      end if
+
+      allocate (tmp_h(n_msgs + 1))
+      do i = 1, n_msgs
+        tmp_h(i) = history(i)
+      end do
+      tmp_h(n_msgs + 1)%role = "assistant"
+      tmp_h(n_msgs + 1)%content = detok_gen
+      call move_alloc(tmp_h, history)
+      n_msgs = n_msgs + 1
+    end do
+
+    deallocate (history)
+    call ft_workspace_free(ws)
+    call ft_kv_cache_free(kv)
+    call ft_model_free(model)
+  end subroutine run_chat_cmd
 
   subroutine run_bench_cmd(total_args)
     integer, intent(in) :: total_args
@@ -487,7 +726,7 @@ contains
 
   subroutine print_usage_and_fail()
     write (error_unit, '(a)') &
-      "usage: fortransformer info [--split] <model.gguf> | tokenize <model.gguf> <text> | run <model.gguf> <prompt>"
+      "usage: fortransformer info|tokenize|run|chat|bench [options] <model.gguf> [text]"
     stop 2
   end subroutine print_usage_and_fail
 
