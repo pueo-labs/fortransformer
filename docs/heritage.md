@@ -84,4 +84,4 @@ Accessed 6 December 2026. Page numbers for Backus (1981) are those of the Academ
 - **BLAS.** J. Dongarra, "Basic Linear Algebra Subprograms" (CRC handbook chapter, 2005), <https://netlib.org/utk/people/JackDongarra/PAPERS/CRC-BLAS-2005.pdf>, whose reference list gives the three BLAS papers: Lawson, Hanson, Kincaid and Krogh, ACM TOMS 5:308-323 (1979); Dongarra, Du Croz, Hammarling and Hanson, ACM TOMS 14:1-17 (1988); Dongarra, Du Croz, Duff and Hammarling, ACM TOMS 16:1-17 (1990).
 - **Lynch 2008.** Peter Lynch, "The ENIAC Forecasts: A Re-creation", Bulletin of the American Meteorological Society 89(1), 2008, pp. 45-55. <https://maths.ucd.ie/~plynch/Publications/ENIAC-BAMS-08.pdf>
 - **WRF.** Weather Research and Forecasting model users' guide, "Compiling". <https://www2.mmm.ucar.edu/wrf/site/users_guide/compiling.html>
-- **SciPy issue 18566.** "META: FORTRAN Code inventory", SciPy project, closed May 2026. <https://github.com/scipy/scipy/issues/18566>
+- **SciPy issue 18566.** "META: FORTRAN Code inventory", SciPy project, closed 18 December 2025. <https://github.com/scipy/scipy/issues/18566>
