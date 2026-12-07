@@ -1,7 +1,7 @@
 ! Exhaustive check of the integer binary32 -> binary16 encoder over all 2**32 bit patterns.
 ! Prints checksums that a reference converter (numpy float16, round to nearest even) must reproduce.
 program check_f16
-  use iso_fortran_env, only: int32, int64, real32
+  use iso_fortran_env, only: int32, int64
   implicit none
   integer(int64) :: i, s1, s2, nnan
   integer(int32) :: b, h
