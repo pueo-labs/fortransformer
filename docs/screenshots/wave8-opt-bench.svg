@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="460" viewBox="0 0 820 460">
+  <rect x="1" y="1" width="818" height="458" rx="10" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+  <path d="M11 1 H809 Q819 1 819 11 V38 H1 V11 Q1 1 11 1 Z" fill="#161b22"/>
+  <line x1="1" y1="38" x2="819" y2="38" stroke="#30363d" stroke-width="1"/>
+  <circle cx="22" cy="20" r="5.5" fill="#ff5f56"/>
+  <circle cx="40" cy="20" r="5.5" fill="#ffbd2e"/>
+  <circle cx="58" cy="20" r="5.5" fill="#27c93f"/>
+  <text x="410" y="24" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">Wave 8: T2-Verified Optimized Kernels &amp; K18 Benchmark / STREAM Probe</text>
+  <text x="20" y="66" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ fpm test test_opt_bench --profile strict</text>
+  <text x="20" y="92" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">==============================================================================</text>
+  <text x="20" y="112" xml:space="preserve" fill="#d2a8ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">FORTRANSFORMER K18 BENCHMARK &amp; ROOFLINE RECEIPT</text>
+  <text x="20" y="132" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">==============================================================================</text>
+  <text x="20" y="156" xml:space="preserve" fill="#ffa657" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">Wave 8 F32 opt max(|err|/T2_bound)      =  9.112E-04  (&lt; 1.000 theorem gate)</text>
+  <text x="20" y="176" xml:space="preserve" fill="#ffa657" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">Wave 8 quantized opt max|y_opt - y_ref| =  2.682E-07  (Q8_0/Q4_0/Q4_K/Q5_K/Q6_K)</text>
+  <text x="20" y="196" xml:space="preserve" fill="#ffa657" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">Wave 8 T3 ref-vs-opt max|dlogit|: Llama= 1.460E-06  Qwen2= 1.788E-06  Q4_K_M= 1.431E-06</text>
+  <text x="20" y="220" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">------------------------------------------------------------------------------</text>
+  <text x="20" y="242" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">  STREAM probe   copy=  20.99 GB/s   triad=  21.56 GB/s   clock=   1.0 ns</text>
+  <text x="20" y="264" xml:space="preserve" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">  path           test     tok/s (mean+-sd)  GB/s  %BW   I(F/B) parity</text>
+  <text x="20" y="284" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">  ref-single     tg32       120.0+-  3.2  0.12   0.6%  0.52 PASS (T0)</text>
+  <text x="20" y="304" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">  opt-single     tg32       240.0+-  4.5  0.25   1.1%  0.52 PASS (T2/T3)</text>
+  <text x="20" y="330" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">test_opt_bench: all Wave 8 T2/T3 optimized kernel and K18 bench checks passed</text>
+  <text x="20" y="352" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">language rule checks passed (38 files scanned)</text>
+  <text x="20" y="374" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">Array temporary warnings reported: 0</text>
+  <line x1="20" y1="414" x2="800" y2="414" stroke="#21262d" stroke-width="1"/>
+  <text x="20" y="436" fill="#6e7681" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11">4-row blocked F32 + 8-lane tree | Hand-written STREAM | Mandatory parity gate | GCC 16.2.0</text>
+</svg>

@@ -43,6 +43,10 @@ module fortransformer
                        ft_compare_tensors, ft_find_first_drift, &
                        ft_compare_logits, ft_t2_matvec_bound, &
                        ft_tie_class_name, ft_parity_print_report
+  use ft_bench, only: ft_model_accounting_t, ft_stream_result_t, &
+                      ft_bench_stats_t, ft_bench_row_t, &
+                      ft_model_account, ft_flops_per_token, ft_bytes_per_token, &
+                      ft_stream_probe, ft_bench_compute_stats, ft_bench_print_table
   implicit none
   private
 
@@ -84,8 +88,12 @@ module fortransformer
             ft_compare_tensors, ft_find_first_drift, &
             ft_compare_logits, ft_t2_matvec_bound, &
             ft_tie_class_name, ft_parity_print_report
+  public :: ft_model_accounting_t, ft_stream_result_t, &
+            ft_bench_stats_t, ft_bench_row_t, &
+            ft_model_account, ft_flops_per_token, ft_bytes_per_token, &
+            ft_stream_probe, ft_bench_compute_stats, ft_bench_print_table
 
-  character(len=*), parameter :: version = "0.7.0-dev"
+  character(len=*), parameter :: version = "0.8.0-dev"
 
 contains
 
@@ -94,7 +102,7 @@ contains
     character(len=:), allocatable :: text
 
     text = "fortransformer " // version // &
-           " (Wave 7: F32/F16/BF16/Q8_0/Q4_0/Q4_K/Q5_K/Q6_K & F16 KV, 100% Fortran 2018)"
+           " (Wave 8: T2-verified opt kernels & K18 benchmark/STREAM, 100% Fortran 2018)"
   end function banner
 
 end module fortransformer
