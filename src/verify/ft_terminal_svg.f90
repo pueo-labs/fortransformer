@@ -77,7 +77,7 @@ contains
     write (unit, '(a,i0,a,i0,a)') &
       '  <rect x="1" y="1" width="', width - 2, '" height="', height - 2, &
       '" rx="10" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>'
-    write (unit, '(a,i0,a)') &
+    write (unit, '(a,i0,a,i0,a,i0,a)') &
       '  <path d="M11 1 H', width - 11, &
       ' Q', width - 1, ' 1 ', width - 1, ' 11 V38 H1 V11 Q1 1 11 1 Z" fill="#161b22"/>'
     write (unit, '(a,i0,a)') &
@@ -104,7 +104,7 @@ contains
     write (unit, '(a,i0,a,i0,a,i0,a)') &
       '  <line x1="20" y1="', height - 34, '" x2="', width - 20, &
       '" y2="', height - 34, '" stroke="#21262d" stroke-width="1"/>'
-    write (unit, '(a,i0,a,a,a)') &
+    write (unit, '(a,i0,a,a,a,a)') &
       '  <text x="20" y="', height - 14, '" fill="#6e7681" ', &
       'font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11">', &
       ft_xml_escape(trim(footer)), '</text>'
