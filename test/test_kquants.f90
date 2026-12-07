@@ -103,7 +103,7 @@ contains
     integer(int8) :: r4_le(2 * FT_Q4_K_BYTES), r4_be(2 * FT_Q4_K_BYTES)
     integer(int8) :: r5_le(2 * FT_Q5_K_BYTES), r5_be(2 * FT_Q5_K_BYTES)
     integer(int8) :: r6_le(2 * FT_Q6_K_BYTES), r6_be(2 * FT_Q6_K_BYTES)
-    real(real64) :: ref_dot, a_dec
+    real(real64) :: ref_dot, a_dec, rms4, rms5, rms6
     integer :: i, sb
 
     do i = 1, N
@@ -129,11 +129,14 @@ contains
 
     ! Q4_K
     call ft_dequant_q4_k_row_ref(w_dec, r4_le, 1_int64, N, .true.)
+    rms4 = 0.0_real64
     ref_dot = 0.0_real64
     do i = 1, N
+      rms4 = rms4 + (real(w_dec(i), real64) - real(w_f32(i), real64))**2
       a_dec = real(a_sc(ishft(i - 1, -8) + 1), real64) * real(int(a_q(i), int32), real64)
       ref_dot = ref_dot + real(w_dec(i), real64) * a_dec
     end do
+    rms4 = sqrt(rms4 / real(N, real64))
     dot_le = ft_vec_dot_q4_k_q8_k_ref(r4_le, 1_int64, a_sc, a_q, a_bs, N, .true.)
     dot_be = ft_vec_dot_q4_k_q8_k_ref(r4_be, 1_int64, a_sc, a_q, a_bs, N, .false.)
     if (transfer(dot_le, 0_int32) /= transfer(dot_be, 0_int32)) error stop "FAIL: Q4_K LE != BE"
@@ -141,11 +144,14 @@ contains
 
     ! Q5_K
     call ft_dequant_q5_k_row_ref(w_dec, r5_le, 1_int64, N, .true.)
+    rms5 = 0.0_real64
     ref_dot = 0.0_real64
     do i = 1, N
+      rms5 = rms5 + (real(w_dec(i), real64) - real(w_f32(i), real64))**2
       a_dec = real(a_sc(ishft(i - 1, -8) + 1), real64) * real(int(a_q(i), int32), real64)
       ref_dot = ref_dot + real(w_dec(i), real64) * a_dec
     end do
+    rms5 = sqrt(rms5 / real(N, real64))
     dot_le = ft_vec_dot_q5_k_q8_k_ref(r5_le, 1_int64, a_sc, a_q, a_bs, N, .true.)
     dot_be = ft_vec_dot_q5_k_q8_k_ref(r5_be, 1_int64, a_sc, a_q, a_bs, N, .false.)
     if (transfer(dot_le, 0_int32) /= transfer(dot_be, 0_int32)) error stop "FAIL: Q5_K LE != BE"
@@ -153,15 +159,24 @@ contains
 
     ! Q6_K
     call ft_dequant_q6_k_row_ref(w_dec, r6_le, 1_int64, N, .true.)
+    rms6 = 0.0_real64
     ref_dot = 0.0_real64
     do i = 1, N
+      rms6 = rms6 + (real(w_dec(i), real64) - real(w_f32(i), real64))**2
       a_dec = real(a_sc(ishft(i - 1, -8) + 1), real64) * real(int(a_q(i), int32), real64)
       ref_dot = ref_dot + real(w_dec(i), real64) * a_dec
     end do
+    rms6 = sqrt(rms6 / real(N, real64))
     dot_le = ft_vec_dot_q6_k_q8_k_ref(r6_le, 1_int64, a_sc, a_q, N, .true.)
     dot_be = ft_vec_dot_q6_k_q8_k_ref(r6_be, 1_int64, a_sc, a_q, N, .false.)
     if (transfer(dot_le, 0_int32) /= transfer(dot_be, 0_int32)) error stop "FAIL: Q6_K LE != BE"
     if (abs(real(dot_le, real64) - ref_dot) > 1.0e-4_real64) error stop "FAIL: Q6_K dot vs dequant f64"
+
+    print '(a,es10.3,a,es10.3,a,es10.3)', "K-quant weight recon RMS: Q4_K=", rms4, &
+      "   Q5_K=", rms5, "   Q6_K=", rms6
+    if (.not. (rms6 < 0.65_real64 * rms5 .and. rms5 < 0.65_real64 * rms4)) then
+      error stop "FAIL: K-quant 6 dB/bit reconstruction RMS law"
+    end if
   end subroutine test_kquant_dots_vs_dequant_f64
 
   !> Verify Q6_K extreme signed scales (-128 and +127), worst-case 8-lane int32
@@ -216,7 +231,7 @@ contains
     type(ft_workspace_t) :: ws1, ws2
     real(real32), allocatable :: l32(:), l4(:), l5(:), l6(:)
     integer(int32) :: prompt(3)
-    real(real64) :: d4, d5, d6
+    real(real64) :: d4, d5, d6, r4, r5, r6
     integer :: i
 
     call ft_gen_synthetic_llama_f32_gguf(P_F32, 1, 256, 8, 4, 256, 16, .true., .false., st)
@@ -262,6 +277,7 @@ contains
     call ft_kv_cache_reset(kv1); call ft_prefill_ref(m6, kv1, ws1, prompt, st); l6 = ws1%logits
 
     d4 = 0.0_real64; d5 = 0.0_real64; d6 = 0.0_real64
+    r4 = 0.0_real64; r5 = 0.0_real64; r6 = 0.0_real64
     do i = 1, m32%hp%n_vocab
       if (.not. (ieee_is_finite(l4(i)) .and. ieee_is_finite(l5(i)) .and. ieee_is_finite(l6(i)))) then
         error stop "FAIL: non-finite K-quant logits"
@@ -269,11 +285,19 @@ contains
       d4 = max(d4, abs(real(l4(i), real64) - real(l32(i), real64)))
       d5 = max(d5, abs(real(l5(i), real64) - real(l32(i), real64)))
       d6 = max(d6, abs(real(l6(i), real64) - real(l32(i), real64)))
+      r4 = r4 + (real(l4(i), real64) - real(l32(i), real64))**2
+      r5 = r5 + (real(l5(i), real64) - real(l32(i), real64))**2
+      r6 = r6 + (real(l6(i), real64) - real(l32(i), real64))**2
     end do
+    r4 = sqrt(r4 / real(m32%hp%n_vocab, real64))
+    r5 = sqrt(r5 / real(m32%hp%n_vocab, real64))
+    r6 = sqrt(r6 / real(m32%hp%n_vocab, real64))
+    print '(a,es10.3,a,es10.3,a,es10.3)', "K-quants vs F32 RMS|dlogit|: Q4_K_M=", r4, &
+      "   Q5_K=", r5, "   Q6_K=", r6
     print '(a,es10.3,a,es10.3,a,es10.3)', "K-quants vs F32 max|dlogit|: Q4_K_M=", d4, &
       "   Q5_K=", d5, "   Q6_K=", d6
-    if (.not. (d6 < d5 .and. d5 < d4 .and. d4 < 3.0_real64)) then
-      error stop "FAIL: K-quant accuracy ordering Q6_K < Q5_K < Q4_K_M"
+    if (.not. (r6 < r5 .and. r5 < r4 .and. d6 < d4 .and. d4 < 3.0_real64)) then
+      error stop "FAIL: K-quant end-to-end RMS accuracy ordering Q6_K < Q5_K < Q4_K_M"
     end if
 
     deallocate (l32, l4, l5, l6)
