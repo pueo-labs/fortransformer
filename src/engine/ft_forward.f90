@@ -29,6 +29,7 @@ module ft_forward
                             ft_matvec_q8_0_dc, ft_matvec_q4_0_dc, &
                             ft_matvec_q4_k_dc, ft_matvec_q5_k_dc, ft_matvec_q6_k_dc, &
                             ft_attention_gqa_f32_dc
+  use ft_math_portable, only: ft_swiglu_portable, ft_attention_gqa_portable
   use ft_kv_cache, only: FT_KV_F16, ft_kv_cache_t, ft_kv_cache_store
   use ft_model, only: ft_model_t, ft_weight_2d_t, ft_workspace_t
   use ft_rng, only: ft_rng_t
@@ -63,7 +64,7 @@ contains
   !> Evaluate one token at 0-based position pos0 using the reference or Wave 8 optimized path.
   !> Performs zero heap allocations in the forward loop when dump_unit is omitted.
   subroutine ft_forward_token_ref(model, kv, ws, token_id, pos0, status, dump_unit, trace, &
-                                  use_opt, use_par)
+                                  use_opt, use_par, deterministic)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
@@ -72,8 +73,8 @@ contains
     type(ft_status_t), intent(out) :: status
     integer, intent(in), optional :: dump_unit
     type(ft_token_trace_t), intent(out), optional :: trace
-    logical, intent(in), optional :: use_opt, use_par
-    logical :: do_dump, do_trace, do_opt, do_par
+    logical, intent(in), optional :: use_opt, use_par, deterministic
+    logical :: do_dump, do_trace, do_opt, do_par, do_det
     integer :: l, n_pos, d, n_ff, q_dim, kv_dim, du
 
     if (.not. model%loaded) then
@@ -111,6 +112,8 @@ contains
     if (present(use_opt)) do_opt = use_opt
     do_par = .false.
     if (present(use_par)) do_par = use_par
+    do_det = .false.
+    if (present(deterministic)) do_det = deterministic
 
     d      = model%hp%n_embd
     n_ff   = model%hp%n_ff
@@ -186,6 +189,11 @@ contains
                                         kv%k_f16(:, :, :, l), kv%v_f16(:, :, :, l), &
                                         n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
                                         model%hp%d_head, ws%att_scores, ws%att_probs)
+      else if (do_det) then
+        call ft_attention_gqa_portable(ws%att_out, ws%q, &
+                                       kv%k(:, :, :, l), kv%v(:, :, :, l), &
+                                       n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
+                                       model%hp%d_head, ws%att_scores_2d, ws%att_probs_2d)
       else if (do_par) then
         call ft_attention_gqa_f32_dc(ws%att_out, ws%q, &
                                      kv%k(:, :, :, l), kv%v(:, :, :, l), &
@@ -231,7 +239,11 @@ contains
         call dump_op(du, "ffn_up", l - 1, pos0, ws%hb2, n_ff)
       end if
 
-      call ft_swiglu_f32_ref(ws%hb_out, ws%hb, ws%hb2, n_ff)
+      if (do_det) then
+        call ft_swiglu_portable(ws%hb_out, ws%hb, ws%hb2, n_ff)
+      else
+        call ft_swiglu_f32_ref(ws%hb_out, ws%hb, ws%hb2, n_ff)
+      end if
       if (do_dump) call dump_op(du, "ffn_swiglu", l - 1, pos0, ws%hb_out, n_ff)
 
       call matvec_weight_dispatch(ws%xb2, model%layers(l)%wdown, ws%hb_out, ws%act_q8_scales, ws%act_q8_vals, &
@@ -271,7 +283,7 @@ contains
   !> Prefill prompt_ids(1:n) at positions 0..n-1 into the KV cache.
   !> Leaves ws%logits holding the logits after the final prompt token.
   subroutine ft_prefill_ref(model, kv, ws, prompt_ids, status, dump_unit, last_trace, &
-                            use_opt, use_par)
+                            use_opt, use_par, deterministic)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
@@ -279,7 +291,7 @@ contains
     type(ft_status_t), intent(out) :: status
     integer, intent(in), optional :: dump_unit
     type(ft_token_trace_t), intent(out), optional :: last_trace
-    logical, intent(in), optional :: use_opt, use_par
+    logical, intent(in), optional :: use_opt, use_par, deterministic
     integer :: i, n_prompt
 
     n_prompt = size(prompt_ids)
@@ -296,10 +308,11 @@ contains
       if (i == n_prompt .and. present(last_trace)) then
         call ft_forward_token_ref(model, kv, ws, prompt_ids(i), i - 1, status, &
                                   dump_unit=dump_unit, trace=last_trace, &
-                                  use_opt=use_opt, use_par=use_par)
+                                  use_opt=use_opt, use_par=use_par, deterministic=deterministic)
       else
         call ft_forward_token_ref(model, kv, ws, prompt_ids(i), i - 1, status, &
-                                  dump_unit=dump_unit, use_opt=use_opt, use_par=use_par)
+                                  dump_unit=dump_unit, use_opt=use_opt, use_par=use_par, &
+                                  deterministic=deterministic)
       end if
       if (.not. ft_is_ok(status)) return
     end do
@@ -311,7 +324,7 @@ contains
   !> Context overflow returns FT_ERR_LIMIT cleanly without silent shifting.
   subroutine ft_generate_greedy_ref(model, kv, ws, prompt_ids, max_new_tokens, &
                                     gen_ids, status, stop_on_eos, dump_unit, first_trace, &
-                                    use_opt, use_par)
+                                    use_opt, use_par, deterministic)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
@@ -322,7 +335,7 @@ contains
     logical, intent(in), optional :: stop_on_eos
     integer, intent(in), optional :: dump_unit
     type(ft_token_trace_t), intent(out), optional :: first_trace
-    logical, intent(in), optional :: use_opt, use_par
+    logical, intent(in), optional :: use_opt, use_par, deterministic
     logical :: do_eos
     integer :: n_prompt, step, produced, pos0
     integer(int32) :: next_id, second_id
@@ -349,7 +362,7 @@ contains
 
     call ft_prefill_ref(model, kv, ws, prompt_ids, status, &
                         dump_unit=dump_unit, last_trace=first_trace, &
-                        use_opt=use_opt, use_par=use_par)
+                        use_opt=use_opt, use_par=use_par, deterministic=deterministic)
     if (.not. ft_is_ok(status)) return
 
     if (max_new_tokens == 0) then
@@ -373,7 +386,8 @@ contains
       if (step < max_new_tokens) then
         pos0 = n_prompt + step - 1
         call ft_forward_token_ref(model, kv, ws, next_id, pos0, status, &
-                                  dump_unit=dump_unit, use_opt=use_opt, use_par=use_par)
+                                  dump_unit=dump_unit, use_opt=use_opt, use_par=use_par, &
+                                  deterministic=deterministic)
         if (.not. ft_is_ok(status)) return
       end if
     end do
@@ -388,7 +402,7 @@ contains
   !> repetition penalty, deterministic xoshiro128** RNG).
   subroutine ft_generate_sampled_ref(model, kv, ws, prompt_ids, max_new_tokens, &
                                      sampler, rng, gen_ids, status, stop_on_eos, &
-                                     dump_unit, first_trace, use_opt, use_par)
+                                     dump_unit, first_trace, use_opt, use_par, deterministic)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
@@ -401,7 +415,7 @@ contains
     logical, intent(in), optional :: stop_on_eos
     integer, intent(in), optional :: dump_unit
     type(ft_token_trace_t), intent(out), optional :: first_trace
-    logical, intent(in), optional :: use_opt, use_par
+    logical, intent(in), optional :: use_opt, use_par, deterministic
     logical :: do_eos
     integer :: n_prompt, step, produced, pos0, hist_len
     integer(int32) :: next_id
@@ -427,7 +441,7 @@ contains
 
     call ft_prefill_ref(model, kv, ws, prompt_ids, status, &
                         dump_unit=dump_unit, last_trace=first_trace, &
-                        use_opt=use_opt, use_par=use_par)
+                        use_opt=use_opt, use_par=use_par, deterministic=deterministic)
     if (.not. ft_is_ok(status)) return
 
     if (max_new_tokens == 0) then
@@ -461,7 +475,8 @@ contains
       if (step < max_new_tokens) then
         pos0 = n_prompt + step - 1
         call ft_forward_token_ref(model, kv, ws, next_id, pos0, status, &
-                                  dump_unit=dump_unit, use_opt=use_opt, use_par=use_par)
+                                  dump_unit=dump_unit, use_opt=use_opt, use_par=use_par, &
+                                  deterministic=deterministic)
         if (.not. ft_is_ok(status)) then
           deallocate (buf, history)
           return

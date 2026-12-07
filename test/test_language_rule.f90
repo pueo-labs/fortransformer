@@ -28,6 +28,7 @@ program test_language_rule
     call check_file("src/core/ft_status.f90", "src", violations, files_checked)
     call check_file("src/core/ft_bytes.f90", "src", violations, files_checked)
     call check_file("src/core/ft_f16.f90", "src", violations, files_checked)
+    call check_file("src/core/ft_math_portable.f90", "src", violations, files_checked)
     call check_file("src/format/ft_gguf.f90", "src", violations, files_checked)
     call check_file("src/format/ft_utf8.f90", "src", violations, files_checked)
     call check_file("src/format/ft_bpe.f90", "src", violations, files_checked)
@@ -63,6 +64,7 @@ program test_language_rule
     call check_file("test/test_opt_bench.f90", "src", violations, files_checked)
     call check_file("test/test_par_dc.f90", "src", violations, files_checked)
     call check_file("test/test_rng_sampler.f90", "src", violations, files_checked)
+    call check_file("test/test_repro.f90", "src", violations, files_checked)
     call check_file("test/test_language_rule.f90", "src", violations, files_checked)
   else
     idx = 1
