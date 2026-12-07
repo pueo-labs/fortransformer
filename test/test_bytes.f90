@@ -167,7 +167,7 @@ contains
     call ft_safe_add_i64(100_int64, 200_int64, res, ok)
     if (.not. ok .or. res /= 300_int64) error stop "safe_add valid sum failed"
 
-    call ft_safe_mul_i64(FT_MAX_INT64 / 2_int64 + 1_int64, 2_int64, res, ok)
+    call ft_safe_mul_i64((FT_MAX_INT64 - 1_int64) / 2_int64 + 1_int64, 2_int64, res, ok)
     if (ok) error stop "safe_mul must detect overflow"
     call ft_safe_mul_i64(0_int64, FT_MAX_INT64, res, ok)
     if (.not. ok .or. res /= 0_int64) error stop "safe_mul zero failed"
