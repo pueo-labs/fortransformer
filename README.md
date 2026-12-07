@@ -1,8 +1,8 @@
 # fortransformer
 
-A transformer inference engine in 100% Fortran, built to be the best one: correct against llama.cpp, fast on every CPU and GPU its compilers can target, and small enough to read end to end.
+A transformer inference engine written in 100% standard Fortran: a deeply crafted passion project built to honor seven decades of numerical Fortran with a modern take. Verified against llama.cpp, run on every CPU and GPU its compilers can target, and kept small enough to read end to end.
 
-**Status: the code is still a scaffold.** It builds, it prints a banner, and it loads no models yet. The aim is the line above, and the path is in [ROADMAP.md](ROADMAP.md).
+**Status: the code is still a scaffold.** It builds, it prints a banner, and it loads no models yet. The plan and waves of work are in [ROADMAP.md](ROADMAP.md).
 
 ```
 > be FORTRAN
@@ -22,11 +22,13 @@ Within a generation Fortran's numerical community had its own habits: small kern
 
 That is the spirit this project borrows. Each kernel should read like its equation and agree with a reference. The compiler gets to be clever so the source does not have to be. A run should end with a plain printed result, including whether it matches the reference. The program should stay small, standard and free of dependencies, so one person can read it end to end, and so it still builds in twenty years.
 
+Whether you punched Fortran decks in the 1950s, spent a career with BLAS, LAPACK or weather codes in the decades since, or are opening a `.f90` file for the very first time, the goal is the same: honor that lineage with creative, meticulous, modern standard Fortran.
+
 The history, with sources and its limits, is in [docs/heritage.md](docs/heritage.md).
 
 ## Pitch
 
-Fortran has had whole-array math, column-major arrays and no-alias-by-default function arguments since before anyone said "tensor". Those are the exact things an LLM forward pass is made of. So: how far can plain, modern, standard Fortran go at running current, useful open-weight models on every CPU and GPU its compilers can target, with nothing else in the product? The aim is to be the best pure-Fortran engine by a stated measure: parity with llama.cpp, and the highest tokens-per-second among pure-Fortran engines on the published compiler-matrix table, including llama.cpp and llm.f90, starting with a large-RAM CPU box and then each GPU backend. See [ROADMAP.md](ROADMAP.md).
+Fortran has had whole-array math, column-major arrays and no-alias-by-default function arguments since before anyone said "tensor". Those are the exact things an LLM forward pass is made of. So: how far can plain, modern, standard Fortran go at running current, useful open-weight models on every CPU and GPU its compilers can target, with nothing else in the product? This is a craft-first experiment: verify correctness up the parity ladder against llama.cpp, push standard Fortran 2018 as cleanly and creatively as we know how, and publish honest side-by-side numbers across compilers, CPU and GPU backends (including llama.cpp and peers such as llm.f90 where they load the same file). See [ROADMAP.md](ROADMAP.md).
 
 The plan:
 
@@ -64,7 +66,7 @@ What that means in practice:
 - **Every supported CPU and GPU, from one unchanged source.** GPU support comes only from compile-only flags that offload standard `do concurrent`: no CUDA Fortran, no OpenACC or OpenMP directives, no C, no vendor library. If a compiler cannot offload the source as written, that row of the table says so and the source is not bent for it. See the support matrix below.
 - **Zero dependencies.** No fpm dependencies in the manifest, no vendored code.
 - **Private by construction.** The program never opens a network connection and has no telemetry, crash reporting or update check. Prompts and outputs stay on the machine.
-- **Be the best pure-Fortran engine, by a published measure.** Correct against llama.cpp, then the highest tokens-per-second among pure-Fortran engines on the compiler-matrix table (versus llama.cpp and llm.f90) for current, useful open-weight models on a large-RAM CPU box (a 192 GB machine is the design point), then the same measurement on each GPU backend. The ceiling and the waves that reach it are in [ROADMAP.md](ROADMAP.md).
+- **Deep craft and honest numbers.** Build something fans of Fortran from any decade can admire: verified parity against llama.cpp first, creative and idiomatic standard Fortran 2018 kernels, and a published compiler-matrix table comparing our builds with llama.cpp and peers such as llm.f90 on real open-weight models (starting on a large-RAM CPU machine, then each GPU backend). See [ROADMAP.md](ROADMAP.md).
 - **Correct before fast.** A build gets a speed number only after its greedy output matches the reference token for token, with every divergence accounted for. See the parity ladder in [ROADMAP.md](ROADMAP.md).
 - **Honest benchmarks.** Same model file, same machine, same thread count, pinned llama.cpp build, spread reported, parity status printed next to every number. Method lives in the repo.
 - **Readable.** Each kernel states the equation it computes and the reference function it must agree with. The engine lives in `src/` as an fpm library and the command line is one thin client of it.
@@ -79,7 +81,7 @@ What that means in practice:
 - Supporting every architecture or every quantization format.
 - A server, an HTTP API or a plugin system.
 - Telemetry of any kind.
-- Chasing a public LLM leaderboard, or every new model on release day. "Best" is defined in [ROADMAP.md](ROADMAP.md): parity plus the published compiler-matrix table versus llama.cpp and llm.f90. Learning where the language is strong is part of that measurement, not a substitute for it.
+- Winning on a public LLM leaderboard, or chasing every new model on release day. Learning where modern Fortran shines (and where it hits real compiler or language limits) through rigorous parity checks and honest benchmarks is the point.
 
 ## Support matrix
 
@@ -92,13 +94,13 @@ Nothing below is implemented or measured yet. The flags come from each vendor's 
 | Multi-core CPU | gfortran, ifx, nvfortran, Flang | per compiler, see the Wave 9 spike: for example ifx `-parallel`, nvfortran `-stdpar=multicore`, Flang `-fopenmp -fdo-concurrent-to-openmp=host` | planned |
 | NVIDIA GPU (including DGX Spark GB10) | nvfortran | `-stdpar=gpu`, optional `-gpu=ccXY`, `-gpu=mem:managed` or `-gpu=mem:unified` | planned |
 | AMD GPU (Instinct, and Strix Halo gfx1151 if it works) | amdflang (AMD pre-production Flang drops) | `-fopenmp -fdo-concurrent-to-openmp=device --offload-arch=<gfx>`, `HSA_XNACK=1` at run time for unified memory | planned, unverified |
-| Intel GPU | ifx | `-fiopenmp -fopenmp-targets=spir64 -fopenmp-target-do-concurrent` | planned, unverified |
+| Intel GPU | ifx (2026.2) | `-fiopenmp -fopenmp-targets=spir64 -fopenmp-target-do-concurrent` | planned, unverified |
 | gfortran GPU offload of `do concurrent` | gfortran | none in GCC 16; a patch series proposing one was posted in November 2026 | not available |
 | Apple GPU | none supported; LFortran has an experimental `--gpu=metal` | not a goal until a supported compiler can build the engine | not planned |
 
 ## Build
 
-You need a Fortran compiler and fpm. The scaffold builds with gfortran 14. The parallel waves will need gfortran 15 or newer for `do concurrent` locality specifiers; the exact floor is an open item in [ROADMAP.md](ROADMAP.md).
+You need a Fortran compiler and [fpm](https://fpm.fortran-lang.org/) (v0.14.0 or newer recommended for parallel builds and manifest profiles). Development and CI target Linux with GCC 16.2 (`gfortran`) and fpm 0.14.0; the scaffold also builds with gfortran 14, while the parallel waves require gfortran 15 or newer for `do concurrent` locality specifiers (and gfortran 16 for native single-node coarrays). Windows builds work through standard Fortran stream I/O with LF line endings preserved in Git.
 
 ```
 fpm build
@@ -106,13 +108,15 @@ fpm test
 fpm run
 ```
 
-## Prior art
+## Documentation
 
-Other people have already put LLM inference into Fortran. What exists, and how this project is meant to differ, is written up with sources in [docs/research.md](docs/research.md).
-
-## Heritage
-
-The Fortran history this project borrows from, with sources, and what each part means for the code, is in [docs/heritage.md](docs/heritage.md).
+- [ROADMAP.md](ROADMAP.md): waves of work from GGUF inspection through multi-core CPU, GPU offload and useful models.
+- [docs/architecture.md](docs/architecture.md): module graph, library API, memory and error-handling contracts, fpm profiles, language-rule enforcement and coding standards.
+- [docs/gguf.md](docs/gguf.md): GGUF v3 binary wire specification, big-endian detection rule, allocation bounds and Wave 1 inspector contract.
+- [docs/parity.md](docs/parity.md): pinned llama.cpp oracle, fixture registry, parity ladder, tolerance classes and tie rule.
+- [docs/math.md](docs/math.md): kernel-by-kernel equations, error bounds, reference semantics and standalone Fortran check programs.
+- [docs/research.md](docs/research.md): prior art, December 2026 compiler status, verified llama.cpp numerics and backend flag table.
+- [docs/heritage.md](docs/heritage.md): Fortran history and the engineering habits borrowed from it.
 
 ## License
 

@@ -1,0 +1,16 @@
+* text=auto
+
+*.f90 text eol=lf
+*.F90 text eol=lf
+*.f95 text eol=lf
+*.f03 text eol=lf
+*.f08 text eol=lf
+*.toml text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.sh text eol=lf
+*.txt text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf
+LICENSE text eol=lf

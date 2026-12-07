@@ -2,19 +2,21 @@
 
 Waves of work, in order. Each wave has an exit criterion: something you can run or measure. A wave is not done until its criterion is met and written down in the repo. Everything here is a plan, not a promise.
 
-Every kernel the waves need, with its reference semantics, precision, tests and GPU fit, is planned in [docs/math.md](docs/math.md), which also maps each kernel to its wave and issue.
+Every kernel the waves need, with its reference semantics, precision, tests and GPU fit, is planned in [docs/math.md](docs/math.md), which also maps each kernel to its wave and issue. Module layout, library boundaries, error handling and coding standards live in [docs/architecture.md](docs/architecture.md); the GGUF v3 binary contract is in [docs/gguf.md](docs/gguf.md); the parity protocol and fixture registry are in [docs/parity.md](docs/parity.md).
 
 All waves follow the language rule in the [README](README.md): standard Fortran 2018, no C, no OpenMP in the source, no libraries, optional extras in one module that is off by default. Model files are never committed.
 
-## The ceiling
+**Branch and merge discipline:** Work happens on focused branches, and after each wave of work all changes land cleanly on one CI-passing `main` with open PRs resolved and merged branches deleted.
 
-The aim is to be the best transformer inference engine written in 100% Fortran.
+## North star
 
-**What "best" means, measurably.** A build counts only if it passes the parity ladder against llama.cpp. Among those builds, "best" is the highest tokens-per-second on the published compiler-matrix table, for the same GGUF, on the same machine, with columns for this engine (each compiler measured), llama.cpp, and llm.f90 where llm.f90 can load the file. If llm.f90 cannot load a given file, that is recorded, and a file that both engines can load is also reported so the comparison is fair. The table is the claim; the README quotes only numbers it supports.
+This is a passion project built with obsessive attention to craft: honor seven decades of Fortran by exploring how clean, creative, modern standard Fortran 2018 can run real open-weight transformer models from scratch.
 
-**Where it has to run.** Current, useful open-weight models, chosen at the time of the work (licenses checked; names are not fixed here, because the field moves). The first design point is a large-RAM CPU box, such as a machine with 192 GB, where weights plus the KV cache must fit in host memory. The same source must then run on every supported GPU backend (NVIDIA, AMD and Intel, each through its own compiler's compile-only flags), with the published table gaining GPU rows. The default build has no `mmap`, no C, and no GPU flags; GPU builds differ from it only in the flags passed to the compiler. There is no training.
+**How progress is judged.** A build counts only if it passes the parity ladder against llama.cpp. Once parity is proven, we publish an honest compiler-matrix table for the same GGUF on the same machine, with columns for this engine across each compiler tested, llama.cpp, and peers such as llm.f90 where they can load the same file. If a peer engine cannot load a given file, that is noted neutrally and a shared comparison file is also reported so every comparison stays fair. The README quotes only numbers the published table supports.
 
-**How the waves reach that.** Fixture models stay small, so parity can run on every commit. K-quant weights (Wave 7), single-core speed (Wave 8) and multi-core (Wave 9) are what make a useful model fast enough to report. The GPU spikes (Wave 10) find out which backends work at all. Wave 13 is the capstone: the same measurement on a large-RAM CPU box and on every supported GPU backend, on a current useful model, published as the table that defines "best."
+**Where it has to run.** Current, useful open-weight models, chosen at the time of the work (licenses checked; names are not fixed here, because the field moves). The first design point is a large-RAM CPU box, such as a machine with 192 GB, where weights plus the KV cache must fit in host memory. The same source is then tested on every supported GPU backend (NVIDIA, AMD and Intel, each through its own compiler's compile-only flags), with the published table gaining GPU rows. The default build has no `mmap`, no C, and no GPU flags; GPU builds differ from it only in the flags passed to the compiler. There is no training.
+
+**How the waves get there.** Fixture models stay small, so parity can run on every commit. K-quant weights (Wave 7), single-core speed (Wave 8) and multi-core (Wave 9) make useful models practical to measure. The GPU spikes (Wave 10) find out which backends offload unchanged standard Fortran at all. Wave 13 brings everything together: a current useful model measured honestly across a large-RAM CPU box and every passing GPU backend.
 
 ## How correctness is measured (the parity ladder)
 
@@ -37,6 +39,15 @@ Every wave from 3 onward is checked up the same ladder, in this order. Comparing
 
 **Exit:** `fpm build` and `fpm test` pass in CI.
 
+## Pre-Wave 1 gate: guardrails and architecture (before Wave 1 code lands)
+
+- Adopt `AGENTS.md` and one-line `CLAUDE.md` ([#1](https://github.com/pueo-labs/fortransformer/issues/1)).
+- Enforce the language rule in CI ([#10](https://github.com/pueo-labs/fortransformer/issues/10)): strict `-std=f2018 -Wall -Wextra`, `-Warray-temporaries` warning report on kernel modules, and an automated check (written in Fortran) that rejects `iso_c_binding`, `bind(c)`, `!$omp`, `!$acc`, `omp_lib`, library-routed `matmul` flags, and `matmul`/`dot_product`/`sum` in reference-path modules.
+- Pin the parity oracle and document the reference build and fixture registry ([#7](https://github.com/pueo-labs/fortransformer/issues/7), [docs/parity.md](docs/parity.md)).
+- Stand up the pure-Fortran synthetic fixture generator foundation ([#12](https://github.com/pueo-labs/fortransformer/issues/12)) so `fpm test` stays 100% offline with zero Python or network dependencies.
+
+**Exit:** CI rejects deliberate language-rule violations, passes on `main`, and builds cleanly under strict Fortran 2018 flags.
+
 ## Wave 1: read the file (GGUF inspector)
 
 - Parse the GGUF header, metadata key/value pairs and tensor table with standard unformatted stream reads into memory. No `mmap`.
@@ -55,31 +66,33 @@ Every wave from 3 onward is checked up the same ladder, in this order. Comparing
 
 ## Wave 3: F32 forward pass, greedy decoding
 
-- RMSNorm, RoPE, attention with a KV cache, SwiGLU feed-forward, output projection, F32 weights, greedy sampling only.
-- Whole-array Fortran written to read like the equations. Each kernel's header comment states the equation and the reference function it must agree with.
-- Declare weight arrays in file/ggml order: `ne[0]` is the first Fortran index and is contiguous, so a matvec is a sequence of column dot products and no transpose is applied on load. The mapping and source cites are in `docs/research.md`.
-- Each kernel lives in a small module with one stated contract and its own test against the reference.
+- RMSNorm, RoPE (normal adjacent-pair layout), attention with minimal grouped-query attention (GQA) mapping (`H` query heads, `H_kv` KV heads) and an F32 KV cache, SwiGLU feed-forward, residual adds, final norm, and output projection, F32 weights, greedy sampling only. Minimal GQA lands here rather than Wave 5 because `stories260K` already has 8 query heads and 4 KV heads.
+- Plain, equation-readable sequential loops in the reference path with explicit parentheses and `real64` accumulation where the reference requires it ([docs/math.md](docs/math.md)). `matmul`, `dot_product` and `sum` are absent from the reference path and are measured only as labeled benchmark rows in Wave 8. Each kernel's header comment states the equation and the reference function it must agree with.
+- Declare weight arrays in file/ggml order: `ne[0]` is the first Fortran index and is contiguous, so each matvec output walks contiguous column memory and no transpose is applied on load. The mapping and source cites are in `docs/research.md`.
+- Each kernel lives in a clean module contract ([docs/architecture.md](docs/architecture.md)) with its own unit test against the reference, while keeping hot-path `pure` inner procedures in the same module as their `do concurrent` drivers so Wave 10 offload compilers do not require directives.
 - A slow, obviously correct forward pass is kept as the test oracle for every later optimized path.
-- Checked-in tokenizations, per-layer checksums and top-k logits are the `fpm test` fixtures, so a clean checkout needs no copy of llama.cpp. llama.cpp remains a development-time source of those files only.
+- Opt-in `--dump-ops` and one-token trace diagnostics allow inspecting token IDs, an intermediate checkpoint, and winning vs. runner-up logits from the same run while keeping default CLI output simple.
+- Checked-in synthetic fixtures and small permitted goldens keep `fpm test` 100% offline with no copy of llama.cpp. llama.cpp remains a development-time source of reference goldens only.
 - Every run ends with a plain-text summary: model file and hash, compiler version and rounding-relevant flags, token counts, parity status and timing (format sketched in [docs/heritage.md](docs/heritage.md)).
 
-**Exit:** on stories260K and stories15M, per-op dumps and final logits meet stated tolerances, and greedy output for 20 prompts of 256 tokens is identical to llama.cpp in the reference configuration, with any ties listed.
+**Exit:** on `stories260K` (8:4 GQA, context 2048) and `stories15M` (6:6 MHA, context 128), per-op dumps and final logits meet stated T0/T1/T3 tolerances, an 8:4 GQA vs. explicitly duplicated KV property test passes, and greedy output over a fixed prompt/generation corpus within each fixture's declared context (no silent context shifting) is identical to llama.cpp in the reference configuration, with any ties classified and listed.
 
 ## Wave 4: Q8_0 and Q4_0
 
-- Comes next because stories15M already has Q8_0 and Q4_0 variants and uses the SentencePiece tokenizer from Wave 2, so quantized models become usable without waiting for BPE, GQA or a full F16 weight path.
-- F16-to-F32 elemental decode of block scales, using `ibits`, `ishft` and `transfer`, with an exhaustive or boundary-complete test. This is only the scale decoder, not an F16 weight or KV-cache path.
-- Fused dequantize-and-dot kernels. Activations are quantized to Q8_0 the way llama.cpp does it, because "dequantize to float and multiply" does not compute what llama.cpp computes on quantized weights.
-- Unpack blocks with `ibits`, `ishft`, `iand` and `transfer`. There are no unsigned types in standard Fortran: widen bytes before shifting, and do not use `-funsigned`.
+- Comes next because `stories15M` already has Q8_0 and Q4_0 variants and uses the SentencePiece tokenizer from Wave 2, so quantized models become usable without waiting for BPE or a full F16 weight path.
+- F16-to-F32 elemental decode of block scales, using `ibits`, `ishft` and `transfer`, tested exhaustively across all 65,536 binary16 inputs (and boundary-complete Fortran encode coverage). This is only the scale codec, not an F16 weight or KV-cache path.
+- Fused dequantize-and-dot kernels. Activations are quantized to Q8_0 the way llama.cpp does it (`nint` / round-half-away-from-zero), because "dequantize to float and multiply" does not compute what llama.cpp computes on quantized weights.
+- Unpack blocks with `ibits`, `ishft`, `iand` and `transfer` over raw byte arrays using offset arithmetic (no `sequence` derived types). There are no unsigned types in standard Fortran: widen bytes before shifting, and do not use `-funsigned`.
 
-**Exit:** greedy parity on stories15M Q8_0 and Q4_0 against llama.cpp in the F32-KV reference configuration, with the parity ladder and tie rule applied.
+**Exit:** greedy parity on `stories15M` Q8_0 and Q4_0 against llama.cpp in the F32-KV reference configuration, with the parity ladder and tie rule applied.
 
-## Wave 5: byte-level BPE and grouped-query attention
+## Wave 5: byte-level BPE, NEOX RoPE and instruct-model features
 
 - Byte-level BPE with hand-written pre-tokenizer scanners (no regex engine) and a generated Unicode category table pinned to the version llama.cpp uses.
-- Grouped-query attention, tied embeddings, and a hard-coded chat template for one instruct model.
+- NEOX (split-half) RoPE variant, bias adds, tied embeddings (detected from the tensor table when `output.weight` is absent), and a hard-coded chat template for one instruct model.
+- Exercises the Wave 3 GQA path on a BPE instruct model with non-2:1 head ratios (such as 15:5 on `SmolLM2-360M-Instruct` or `SmolLM2-135M`).
 
-**Exit:** the paired vocabulary tests for each BPE family supported pass, and the Wave 3 parity table is published for one small GQA fixture model.
+**Exit:** the paired vocabulary tests for each BPE family supported pass, and the Wave 3 parity table is published for one small BPE GQA fixture model.
 
 ## Wave 6: half-precision weights and KV cache
 
@@ -154,7 +167,7 @@ Design decisions, each stated up front so a spike can disprove it:
 - Run it in a supported K-quant, multi-core, on a CPU machine with large RAM (192 GB is the design point), and on every GPU backend that passed its Wave 10 spike. Weights and the KV cache must fit in host memory (or GPU-visible memory).
 - Apply the full parity ladder against llama.cpp. Publish the compiler-matrix table versus llama.cpp (CPU, and its CUDA, HIP and SYCL or Vulkan builds for the GPU rows) and, where it can run the same or a fair comparison file, llm.f90.
 
-**Exit:** `docs/benchmarks.md` has that table, with parity status on every row, enough information to reproduce the run, and a clear statement of which pure-Fortran build was fastest on each backend. The README quotes only those numbers.
+**Exit:** `docs/benchmarks.md` has that table, with parity status on every row, enough detail to reproduce every run, and honest side-by-side numbers across every compiler and backend tested. The README quotes only those numbers.
 
 ## Open items
 
