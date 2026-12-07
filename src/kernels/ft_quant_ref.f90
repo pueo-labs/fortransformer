@@ -10,14 +10,17 @@
 !>   - Q4_0 x Q8_0 float step: quants.c:230-263, sumf += (real(isum) * d_w) * d_a.
 module ft_quant_ref
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
-  use ft_kinds, only: int8, int32, int64, real32
+  use ft_kinds, only: int8, int32, int64, real32, real64
   use ft_bytes, only: ft_i8_from_u8
   use ft_f16, only: ft_f16_bits_to_f32, ft_f32_to_f16_bits, &
-                    ft_f16_decode_bytes, ft_f16_encode_bytes
+                    ft_f16_decode_bytes, ft_f16_encode_bytes, &
+                    ft_bf16_decode_bytes
   implicit none
   private
 
   public :: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES
+  public :: ft_dequant_f16_row_ref, ft_dequant_bf16_row_ref
+  public :: ft_matvec_f16_ref, ft_matvec_bf16_ref
   public :: ft_dequant_q8_0_row_ref, ft_dequant_q4_0_row_ref
   public :: ft_quantize_q8_0_ref, ft_quantize_q8_0_bytes_ref, &
             ft_quantize_q4_0_bytes_ref
@@ -329,5 +332,92 @@ contains
       y(j) = ft_vec_dot_q4_0_q8_0_ref(w_raw, row_off, act_scales, act_q, n_in, is_le)
     end do
   end subroutine ft_matvec_q4_0_ref
+
+  !> Wave 6: Decode one F16 row of n_elem elements from raw bytes at 1-based row_off.
+  pure subroutine ft_dequant_f16_row_ref(out, raw, row_off, n_elem, is_le)
+    real(real32), contiguous, intent(out) :: out(:)
+    integer(int8), contiguous, intent(in) :: raw(:)
+    integer(int64), intent(in) :: row_off
+    integer, intent(in) :: n_elem
+    logical, intent(in) :: is_le
+    integer :: i
+    integer(int64) :: off
+
+    do i = 1, n_elem
+      off = row_off + int(i - 1, int64) * 2_int64
+      out(i) = ft_f16_decode_bytes(raw, off, is_le)
+    end do
+  end subroutine ft_dequant_f16_row_ref
+
+  !> Wave 6: Decode one BF16 row of n_elem elements from raw bytes at 1-based row_off.
+  pure subroutine ft_dequant_bf16_row_ref(out, raw, row_off, n_elem, is_le)
+    real(real32), contiguous, intent(out) :: out(:)
+    integer(int8), contiguous, intent(in) :: raw(:)
+    integer(int64), intent(in) :: row_off
+    integer, intent(in) :: n_elem
+    logical, intent(in) :: is_le
+    integer :: i
+    integer(int64) :: off
+
+    do i = 1, n_elem
+      off = row_off + int(i - 1, int64) * 2_int64
+      out(i) = ft_bf16_decode_bytes(raw, off, is_le)
+    end do
+  end subroutine ft_dequant_bf16_row_ref
+
+  !> Wave 6: F16 weight matrix-vector product y(1:n_out) = W^T x.
+  !> Widens each F16 weight to real32, rounds product to real32, accumulates in real64
+  !> (matching llama.cpp non-SIMD R2 vec_dot_f16, vec.cpp:380-458).
+  pure subroutine ft_matvec_f16_ref(y, w_raw, n_in, n_out, is_le, x)
+    real(real32), contiguous, intent(out) :: y(:)
+    integer(int8), contiguous, intent(in) :: w_raw(:)
+    real(real32), contiguous, intent(in) :: x(:)
+    integer, intent(in) :: n_in, n_out
+    logical, intent(in) :: is_le
+    integer :: i, j
+    integer(int64) :: row_bytes, off
+    real(real32) :: wv, prod
+    real(real64) :: acc
+
+    row_bytes = int(n_in, int64) * 2_int64
+    do j = 1, n_out
+      acc = 0.0_real64
+      off = int(j - 1, int64) * row_bytes + 1_int64
+      do i = 1, n_in
+        wv = ft_f16_decode_bytes(w_raw, off, is_le)
+        prod = wv * x(i)
+        acc = acc + real(prod, real64)
+        off = off + 2_int64
+      end do
+      y(j) = real(acc, real32)
+    end do
+  end subroutine ft_matvec_f16_ref
+
+  !> Wave 6: BF16 weight matrix-vector product y(1:n_out) = W^T x.
+  !> Widens each BF16 weight to real32, rounds product to real32, accumulates in real64.
+  pure subroutine ft_matvec_bf16_ref(y, w_raw, n_in, n_out, is_le, x)
+    real(real32), contiguous, intent(out) :: y(:)
+    integer(int8), contiguous, intent(in) :: w_raw(:)
+    real(real32), contiguous, intent(in) :: x(:)
+    integer, intent(in) :: n_in, n_out
+    logical, intent(in) :: is_le
+    integer :: i, j
+    integer(int64) :: row_bytes, off
+    real(real32) :: wv, prod
+    real(real64) :: acc
+
+    row_bytes = int(n_in, int64) * 2_int64
+    do j = 1, n_out
+      acc = 0.0_real64
+      off = int(j - 1, int64) * row_bytes + 1_int64
+      do i = 1, n_in
+        wv = ft_bf16_decode_bytes(w_raw, off, is_le)
+        prod = wv * x(i)
+        acc = acc + real(prod, real64)
+        off = off + 2_int64
+      end do
+      y(j) = real(acc, real32)
+    end do
+  end subroutine ft_matvec_bf16_ref
 
 end module ft_quant_ref

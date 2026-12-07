@@ -11,7 +11,8 @@
 !>
 !> All procedures are pure, operate on contiguous arrays, and allocate no heap memory.
 module ft_kernels_ref
-  use ft_kinds, only: int32, int64, real32, real64
+  use ft_kinds, only: int16, int32, int64, real32, real64
+  use ft_f16, only: ft_f16_bits_to_f32
   implicit none
   private
 
@@ -26,6 +27,7 @@ module ft_kernels_ref
   public :: ft_softmax_f32_ref
   public :: ft_attention_head_f32_ref
   public :: ft_attention_gqa_f32_ref
+  public :: ft_attention_gqa_f16kv_ref
   public :: ft_silu_f32_ref
   public :: ft_swiglu_f32_ref
   public :: ft_residual_add_f32_ref
@@ -407,6 +409,57 @@ contains
       end do
     end do
   end subroutine ft_attention_gqa_f32_ref
+
+  !> Wave 6 K9/K10: Multi-head GQA attention reading binary16 KV cache slabs
+  !> k_layer_f16(d_h, n_kv_heads, n_ctx), v_layer_f16(d_h, n_kv_heads, n_ctx)
+  !> stored as raw 16-bit bit patterns in int16. Zero array temporaries.
+  pure subroutine ft_attention_gqa_f16kv_ref(out_vec, q_vec, k_layer_f16, v_layer_f16, &
+                                             n_pos, n_heads, n_kv_heads, d_h, &
+                                             scores, probs)
+    integer, intent(in) :: n_pos, n_heads, n_kv_heads, d_h
+    real(real32), contiguous, intent(out) :: out_vec(:)
+    real(real32), contiguous, intent(in) :: q_vec(:)
+    integer(int16), contiguous, intent(in) :: k_layer_f16(:, :, :)
+    integer(int16), contiguous, intent(in) :: v_layer_f16(:, :, :)
+    real(real32), contiguous, intent(inout) :: scores(:), probs(:)
+    real(real64) :: acc
+    real(real32) :: scale_val, prod, kv_val
+    integer :: h, kv_h, g_ratio, t, c, base
+    integer(int32) :: bits16
+
+    if (n_pos <= 0 .or. n_heads <= 0 .or. n_kv_heads <= 0 .or. d_h <= 0) return
+    g_ratio = n_heads / n_kv_heads
+    scale_val = 1.0_real32 / sqrt(real(d_h, real32))
+
+    do h = 1, n_heads
+      kv_h = (h - 1) / g_ratio + 1
+      base = (h - 1) * d_h
+
+      do t = 1, n_pos
+        acc = 0.0_real64
+        do c = 1, d_h
+          bits16 = iand(int(k_layer_f16(c, kv_h, t), int32), 65535_int32)
+          kv_val = ft_f16_bits_to_f32(bits16)
+          prod = q_vec(base + c) * kv_val
+          acc = acc + real(prod, real64)
+        end do
+        scores(t) = real(acc, real32) * scale_val
+      end do
+
+      call ft_softmax_f32_ref(probs, scores, n_pos)
+
+      do c = 1, d_h
+        acc = 0.0_real64
+        do t = 1, n_pos
+          bits16 = iand(int(v_layer_f16(c, kv_h, t), int32), 65535_int32)
+          kv_val = ft_f16_bits_to_f32(bits16)
+          prod = kv_val * probs(t)
+          acc = acc + real(prod, real64)
+        end do
+        out_vec(base + c) = real(acc, real32)
+      end do
+    end do
+  end subroutine ft_attention_gqa_f16kv_ref
 
   !> K11: SiLU matching x86-64 R2 ggml_vec_silu_f32 (vec.cpp:469-472):
   !> blocks of 4 use ft_v_expf_sse2_ref(-x), tail uses libm exp(-x).

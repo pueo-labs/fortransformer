@@ -12,8 +12,9 @@ module ft_fixture_gen
                      GGUF_TYPE_INT16, GGUF_TYPE_UINT32, GGUF_TYPE_INT32, &
                      GGUF_TYPE_FLOAT32, GGUF_TYPE_BOOL, GGUF_TYPE_STRING, &
                      GGUF_TYPE_ARRAY, GGUF_TYPE_UINT64, GGUF_TYPE_INT64, &
-                     GGUF_TYPE_FLOAT64, GGML_TYPE_F32, GGML_TYPE_Q8_0, &
-                     GGML_TYPE_Q4_0
+                     GGUF_TYPE_FLOAT64, GGML_TYPE_F32, GGML_TYPE_F16, &
+                     GGML_TYPE_BF16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0
+  use ft_f16, only: ft_f16_encode_bytes, ft_bf16_encode_bytes
   use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES, &
                           ft_quantize_q8_0_bytes_ref, ft_quantize_q4_0_bytes_ref
   use ft_bpe, only: ft_bpe_encode_bytes
@@ -883,6 +884,8 @@ contains
     dims(2) = int(n1, int64)
     call append_tensor_header(b, name, dims, gtype, rel_off, is_le)
     select case (gtype)
+    case (GGML_TYPE_F16, GGML_TYPE_BF16)
+      nb = 2_int64 * dims(1) * dims(2)
     case (GGML_TYPE_Q8_0)
       nb = int(n0 / FT_QK8_0, int64) * int(FT_Q8_0_BYTES, int64) * dims(2)
     case (GGML_TYPE_Q4_0)
@@ -905,6 +908,22 @@ contains
     integer :: i
 
     select case (gtype)
+    case (GGML_TYPE_F16)
+      nb = 2_int64 * int(n0, int64)
+      allocate (qbuf(nb))
+      do i = 1, n0
+        call ft_f16_encode_bytes(col_f32(i), qbuf, 2_int64 * int(i - 1, int64) + 1_int64, is_le)
+      end do
+      call ft_buf_append_bytes(b, qbuf)
+      deallocate (qbuf)
+    case (GGML_TYPE_BF16)
+      nb = 2_int64 * int(n0, int64)
+      allocate (qbuf(nb))
+      do i = 1, n0
+        call ft_bf16_encode_bytes(col_f32(i), qbuf, 2_int64 * int(i - 1, int64) + 1_int64, is_le)
+      end do
+      call ft_buf_append_bytes(b, qbuf)
+      deallocate (qbuf)
     case (GGML_TYPE_Q8_0)
       nb = int(n0 / FT_QK8_0, int64) * int(FT_Q8_0_BYTES, int64)
       allocate (qbuf(nb))

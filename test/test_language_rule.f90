@@ -45,6 +45,7 @@ program test_language_rule
     call check_file("test/check.f90", "src", violations, files_checked)
     call check_file("test/test_bytes.f90", "src", violations, files_checked)
     call check_file("test/test_f16.f90", "src", violations, files_checked)
+    call check_file("test/test_f16_bf16_kv.f90", "src", violations, files_checked)
     call check_file("test/test_gguf.f90", "src", violations, files_checked)
     call check_file("test/test_tokenizer.f90", "src", violations, files_checked)
     call check_file("test/test_bpe_chat.f90", "src", violations, files_checked)

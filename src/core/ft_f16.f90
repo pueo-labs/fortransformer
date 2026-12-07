@@ -16,13 +16,19 @@ module ft_f16
   implicit none
   private
 
-  public :: FT_F16_POS_INF, FT_F16_NEG_INF, FT_F16_QNAN
+  public :: FT_F16_POS_INF, FT_F16_NEG_INF, FT_F16_QNAN, &
+            FT_BF16_POS_INF, FT_BF16_NEG_INF, FT_BF16_QNAN
   public :: ft_f16_bits_to_f32, ft_f32_bits_to_f16_bits, ft_f32_to_f16_bits, &
             ft_f16_decode_bytes, ft_f16_encode_bytes
+  public :: ft_bf16_bits_to_f32, ft_f32_bits_to_bf16_bits, ft_f32_to_bf16_bits, &
+            ft_bf16_decode_bytes, ft_bf16_encode_bytes
 
-  integer(int32), parameter :: FT_F16_POS_INF = 31744_int32 ! 0x7c00
-  integer(int32), parameter :: FT_F16_NEG_INF = 64512_int32 ! 0xfc00
-  integer(int32), parameter :: FT_F16_QNAN    = 32256_int32 ! 0x7e00
+  integer(int32), parameter :: FT_F16_POS_INF  = 31744_int32 ! 0x7c00
+  integer(int32), parameter :: FT_F16_NEG_INF  = 64512_int32 ! 0xfc00
+  integer(int32), parameter :: FT_F16_QNAN     = 32256_int32 ! 0x7e00
+  integer(int32), parameter :: FT_BF16_POS_INF = 32640_int32 ! 0x7f80
+  integer(int32), parameter :: FT_BF16_NEG_INF = 65408_int32 ! 0xff80
+  integer(int32), parameter :: FT_BF16_QNAN    = 32704_int32 ! 0x7fc0
 
   integer(int32), parameter :: F32_INF_BITS   = 2139095040_int32 ! 0x7f800000
   integer(int32), parameter :: F32_QNAN_BITS  = 2143289344_int32 ! 0x7fc00000
@@ -133,5 +139,61 @@ contains
     h = ft_f32_to_f16_bits(val)
     call ft_encode_u16(h, buf, offset1, is_le)
   end subroutine ft_f16_encode_bytes
+
+  !> Decode a 16-bit bfloat16 pattern (low 16 bits of int32) to exact real32.
+  elemental pure function ft_bf16_bits_to_f32(h) result(val)
+    integer(int32), intent(in) :: h
+    real(real32) :: val
+
+    val = transfer(ishft(iand(h, 65535_int32), 16), 0.0_real32)
+  end function ft_bf16_bits_to_f32
+
+  !> Encode a binary32 bit image to bfloat16 [0, 65535] (round-to-nearest-even,
+  !> matching ggml_compute_fp32_to_bf16, ggml-impl.h:726-740, docs/math/01-numbers.md).
+  elemental pure function ft_f32_bits_to_bf16_bits(b) result(h)
+    integer(int32), intent(in) :: b
+    integer(int32) :: h, sign_bit, a
+
+    sign_bit = iand(ishft(b, -16), 32768_int32)
+    a = iand(b, F32_ABS_MASK)
+    if (a > F32_INF_BITS) then
+      h = FT_BF16_QNAN
+    else
+      h = ishft(a + 32767_int32 + iand(ishft(a, -16), 1_int32), -16)
+    end if
+    h = ior(h, sign_bit)
+  end function ft_f32_bits_to_bf16_bits
+
+  !> Encode a real32 value to its 16-bit bfloat16 pattern [0, 65535].
+  elemental pure function ft_f32_to_bf16_bits(x) result(h)
+    real(real32), intent(in) :: x
+    integer(int32) :: h
+
+    h = ft_f32_bits_to_bf16_bits(transfer(x, 0_int32))
+  end function ft_f32_to_bf16_bits
+
+  !> Decode a bfloat16 scalar from two raw bytes at 1-based offset1.
+  pure function ft_bf16_decode_bytes(buf, offset1, is_le) result(val)
+    integer(int8), contiguous, intent(in) :: buf(:)
+    integer(int64), intent(in) :: offset1
+    logical, intent(in) :: is_le
+    real(real32) :: val
+    integer(int32) :: h
+
+    h = ft_decode_u16(buf, offset1, is_le)
+    val = ft_bf16_bits_to_f32(h)
+  end function ft_bf16_decode_bytes
+
+  !> Encode a binary32 scalar as two bfloat16 raw bytes at 1-based offset1.
+  pure subroutine ft_bf16_encode_bytes(val, buf, offset1, is_le)
+    real(real32), intent(in) :: val
+    integer(int8), contiguous, intent(inout) :: buf(:)
+    integer(int64), intent(in) :: offset1
+    logical, intent(in) :: is_le
+    integer(int32) :: h
+
+    h = ft_f32_to_bf16_bits(val)
+    call ft_encode_u16(h, buf, offset1, is_le)
+  end subroutine ft_bf16_encode_bytes
 
 end module ft_f16

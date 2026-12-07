@@ -1,23 +1,29 @@
-!> Wave 3 F32 KV cache (Kernel K10).
-!> Layout: K(d_h, n_kv_heads, n_ctx, n_layers) and V(d_h, n_kv_heads, n_ctx, n_layers).
-!> Position is the slowest index inside each layer so appending a token writes
-!> contiguous head slabs and attention reads K(:, kv_h, t, layer) contiguously.
-!> Allocated once at init; context overflow returns FT_ERR_LIMIT (never shifts).
+!> Wave 3/6 KV cache supporting F32 and binary16 (F16) storage (Kernel K10).
+!> Layout: (d_h, n_kv_heads, n_ctx, n_layers), position slowest inside each layer.
+!> F16 KV cache stores raw 16-bit IEEE-754 binary16 patterns in int16 for exact
+!> 2x memory savings. Allocated once at init; overflow returns FT_ERR_LIMIT.
 module ft_kv_cache
-  use ft_kinds, only: int32, int64, real32
+  use ft_kinds, only: int16, int32, int64, real32
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, &
                        FT_ERR_INVALID_ARG, FT_ERR_LIMIT
   use ft_bytes, only: ft_safe_mul_i64
+  use ft_f16, only: ft_f32_to_f16_bits
   implicit none
   private
 
+  public :: FT_KV_F32, FT_KV_F16
   public :: ft_kv_cache_t
-  public :: ft_kv_cache_init, ft_kv_cache_reset, ft_kv_cache_free, ft_kv_cache_store
+  public :: ft_kv_cache_init, ft_kv_cache_reset, ft_kv_cache_free, &
+            ft_kv_cache_store, ft_kv_cache_bytes
 
-  ! Safety cap: 8 GiB for a single F32 KV cache allocation
+  integer(int32), parameter :: FT_KV_F32 = 0_int32
+  integer(int32), parameter :: FT_KV_F16 = 1_int32
+
+  ! Safety cap: 8 GiB for a single KV cache allocation
   integer(int64), parameter :: FT_KV_MAX_BYTES = 8589934592_int64
 
   type :: ft_kv_cache_t
+    integer(int32) :: kv_type = FT_KV_F32
     integer :: n_layers = 0
     integer :: n_kv_heads = 0
     integer :: d_h = 0
@@ -25,17 +31,56 @@ module ft_kv_cache
     integer :: n_used = 0
     real(real32), allocatable :: k(:, :, :, :)
     real(real32), allocatable :: v(:, :, :, :)
+    integer(int16), allocatable :: k_f16(:, :, :, :)
+    integer(int16), allocatable :: v_f16(:, :, :, :)
   end type ft_kv_cache_t
 
 contains
 
-  subroutine ft_kv_cache_init(cache, n_layers, n_kv_heads, d_h, n_ctx, status)
+  pure integer(int16) function u16_to_i16(u) result(res)
+    integer(int32), intent(in) :: u
+
+    if (u >= 32768_int32) then
+      res = int(u - 65536_int32, int16)
+    else
+      res = int(u, int16)
+    end if
+  end function u16_to_i16
+
+  !> Return allocated KV cache payload size in bytes (both K and V).
+  pure integer(int64) function ft_kv_cache_bytes(cache) result(nbytes)
+    type(ft_kv_cache_t), intent(in) :: cache
+    integer(int64) :: bpe
+
+    if (cache%n_layers <= 0 .or. cache%n_kv_heads <= 0 .or. &
+        cache%d_h <= 0 .or. cache%n_ctx <= 0) then
+      nbytes = 0_int64
+      return
+    end if
+    if (cache%kv_type == FT_KV_F16) then
+      bpe = 2_int64
+    else
+      bpe = 4_int64
+    end if
+    nbytes = 2_int64 * bpe * int(cache%d_h, int64) * int(cache%n_kv_heads, int64) * &
+             int(cache%n_ctx, int64) * int(cache%n_layers, int64)
+  end function ft_kv_cache_bytes
+
+  subroutine ft_kv_cache_init(cache, n_layers, n_kv_heads, d_h, n_ctx, status, kv_type)
     type(ft_kv_cache_t), intent(out) :: cache
     integer, intent(in) :: n_layers, n_kv_heads, d_h, n_ctx
     type(ft_status_t), intent(out) :: status
-    integer(int64) :: elems, next_elems, total_bytes
+    integer(int32), intent(in), optional :: kv_type
+    integer(int32) :: ktype
+    integer(int64) :: elems, next_elems, total_bytes, pair_bytes
     logical :: ok
 
+    ktype = FT_KV_F32
+    if (present(kv_type)) ktype = kv_type
+    if (ktype /= FT_KV_F32 .and. ktype /= FT_KV_F16) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "KV cache type must be FT_KV_F32 or FT_KV_F16")
+      return
+    end if
     if (n_layers <= 0 .or. n_kv_heads <= 0 .or. d_h <= 0 .or. n_ctx <= 0) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "KV cache dimensions must be positive")
       return
@@ -57,16 +102,31 @@ contains
       status = ft_status_err(FT_ERR_LIMIT, "KV cache size overflow")
       return
     end if
-    call ft_safe_mul_i64(next_elems, 8_int64, total_bytes, ok)
+
+    if (ktype == FT_KV_F16) then
+      pair_bytes = 4_int64 ! 2 bytes K + 2 bytes V
+    else
+      pair_bytes = 8_int64 ! 4 bytes K + 4 bytes V
+    end if
+    call ft_safe_mul_i64(next_elems, pair_bytes, total_bytes, ok)
     if (.not. ok .or. total_bytes > FT_KV_MAX_BYTES) then
       status = ft_status_err(FT_ERR_LIMIT, "KV cache exceeds safety byte limit")
       return
     end if
 
-    allocate (cache%k(d_h, n_kv_heads, n_ctx, n_layers))
-    allocate (cache%v(d_h, n_kv_heads, n_ctx, n_layers))
-    cache%k = 0.0_real32
-    cache%v = 0.0_real32
+    if (ktype == FT_KV_F16) then
+      allocate (cache%k_f16(d_h, n_kv_heads, n_ctx, n_layers))
+      allocate (cache%v_f16(d_h, n_kv_heads, n_ctx, n_layers))
+      cache%k_f16 = 0_int16
+      cache%v_f16 = 0_int16
+    else
+      allocate (cache%k(d_h, n_kv_heads, n_ctx, n_layers))
+      allocate (cache%v(d_h, n_kv_heads, n_ctx, n_layers))
+      cache%k = 0.0_real32
+      cache%v = 0.0_real32
+    end if
+
+    cache%kv_type = ktype
     cache%n_layers = n_layers
     cache%n_kv_heads = n_kv_heads
     cache%d_h = d_h
@@ -81,6 +141,8 @@ contains
     cache%n_used = 0
     if (allocated(cache%k)) cache%k = 0.0_real32
     if (allocated(cache%v)) cache%v = 0.0_real32
+    if (allocated(cache%k_f16)) cache%k_f16 = 0_int16
+    if (allocated(cache%v_f16)) cache%v_f16 = 0_int16
   end subroutine ft_kv_cache_reset
 
   subroutine ft_kv_cache_free(cache)
@@ -88,6 +150,9 @@ contains
 
     if (allocated(cache%k)) deallocate (cache%k)
     if (allocated(cache%v)) deallocate (cache%v)
+    if (allocated(cache%k_f16)) deallocate (cache%k_f16)
+    if (allocated(cache%v_f16)) deallocate (cache%v_f16)
+    cache%kv_type = FT_KV_F32
     cache%n_layers = 0
     cache%n_kv_heads = 0
     cache%d_h = 0
@@ -104,10 +169,18 @@ contains
     type(ft_status_t), intent(out) :: status
     integer :: kv_h, c, base, pos1, kv_dim
 
-    if (.not. allocated(cache%k) .or. .not. allocated(cache%v)) then
-      status = ft_status_err(FT_ERR_INVALID_ARG, "KV cache is not initialized")
-      return
+    if (cache%kv_type == FT_KV_F16) then
+      if (.not. allocated(cache%k_f16) .or. .not. allocated(cache%v_f16)) then
+        status = ft_status_err(FT_ERR_INVALID_ARG, "F16 KV cache is not initialized")
+        return
+      end if
+    else
+      if (.not. allocated(cache%k) .or. .not. allocated(cache%v)) then
+        status = ft_status_err(FT_ERR_INVALID_ARG, "F32 KV cache is not initialized")
+        return
+      end if
     end if
+
     if (layer < 1 .or. layer > cache%n_layers) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "KV cache layer index out of range")
       return
@@ -124,13 +197,23 @@ contains
     end if
 
     pos1 = pos0 + 1
-    do kv_h = 1, cache%n_kv_heads
-      base = (kv_h - 1) * cache%d_h
-      do c = 1, cache%d_h
-        cache%k(c, kv_h, pos1, layer) = k_vec(base + c)
-        cache%v(c, kv_h, pos1, layer) = v_vec(base + c)
+    if (cache%kv_type == FT_KV_F16) then
+      do kv_h = 1, cache%n_kv_heads
+        base = (kv_h - 1) * cache%d_h
+        do c = 1, cache%d_h
+          cache%k_f16(c, kv_h, pos1, layer) = u16_to_i16(ft_f32_to_f16_bits(k_vec(base + c)))
+          cache%v_f16(c, kv_h, pos1, layer) = u16_to_i16(ft_f32_to_f16_bits(v_vec(base + c)))
+        end do
       end do
-    end do
+    else
+      do kv_h = 1, cache%n_kv_heads
+        base = (kv_h - 1) * cache%d_h
+        do c = 1, cache%d_h
+          cache%k(c, kv_h, pos1, layer) = k_vec(base + c)
+          cache%v(c, kv_h, pos1, layer) = v_vec(base + c)
+        end do
+      end do
+    end if
 
     if (pos1 > cache%n_used) cache%n_used = pos1
     status = ft_status_ok()

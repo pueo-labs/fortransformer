@@ -4,16 +4,19 @@ module ft_forward
   use ft_kinds, only: int8, int32, int64, real32, real64
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
                        FT_ERR_INVALID_ARG, FT_ERR_LIMIT
-  use ft_gguf, only: GGML_TYPE_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0
+  use ft_gguf, only: GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16, &
+                     GGML_TYPE_Q8_0, GGML_TYPE_Q4_0
   use ft_kernels_ref, only: ft_embed_f32_ref, ft_matvec_f32_ref, ft_rmsnorm_f32_ref, &
                             ft_rope_table_ref, ft_rope_apply_normal_ref, &
                             ft_rope_apply_neox_ref, ft_attention_gqa_f32_ref, &
-                            ft_swiglu_f32_ref, ft_residual_add_f32_ref, &
-                            ft_bias_add_f32_ref, ft_argmax_f32_ref
+                            ft_attention_gqa_f16kv_ref, ft_swiglu_f32_ref, &
+                            ft_residual_add_f32_ref, ft_bias_add_f32_ref, ft_argmax_f32_ref
   use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES, &
+                          ft_dequant_f16_row_ref, ft_dequant_bf16_row_ref, &
+                          ft_matvec_f16_ref, ft_matvec_bf16_ref, &
                           ft_dequant_q8_0_row_ref, ft_dequant_q4_0_row_ref, &
                           ft_quantize_q8_0_ref, ft_matvec_q8_0_ref, ft_matvec_q4_0_ref
-  use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_store
+  use ft_kv_cache, only: FT_KV_F16, ft_kv_cache_t, ft_kv_cache_store
   use ft_model, only: ft_model_t, ft_weight_2d_t, ft_workspace_t
   implicit none
   private
@@ -145,11 +148,18 @@ contains
       call ft_kv_cache_store(kv, l, pos0, ws%k, ws%v, status)
       if (.not. ft_is_ok(status)) return
 
-      ! K9: causal grouped-query attention over positions 1..n_pos
-      call ft_attention_gqa_f32_ref(ws%att_out, ws%q, &
-                                    kv%k(:, :, :, l), kv%v(:, :, :, l), &
-                                    n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
-                                    model%hp%d_head, ws%att_scores, ws%att_probs)
+      ! K9: causal grouped-query attention over positions 1..n_pos (F32 or F16 KV cache)
+      if (kv%kv_type == FT_KV_F16) then
+        call ft_attention_gqa_f16kv_ref(ws%att_out, ws%q, &
+                                        kv%k_f16(:, :, :, l), kv%v_f16(:, :, :, l), &
+                                        n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
+                                        model%hp%d_head, ws%att_scores, ws%att_probs)
+      else
+        call ft_attention_gqa_f32_ref(ws%att_out, ws%q, &
+                                      kv%k(:, :, :, l), kv%v(:, :, :, l), &
+                                      n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
+                                      model%hp%d_head, ws%att_scores, ws%att_probs)
+      end if
       if (do_dump) call dump_op(du, "kqv", l - 1, pos0, ws%att_out, q_dim)
 
       ! K4/K6: output projection + optional bias + K12 residual
@@ -361,6 +371,14 @@ contains
     select case (emb%ggml_type)
     case (GGML_TYPE_F32)
       call ft_embed_f32_ref(out, emb%f32, token_id)
+    case (GGML_TYPE_F16)
+      row_bytes = int(emb%n_in, int64) * 2_int64
+      row_off = int(token_id, int64) * row_bytes + 1_int64
+      call ft_dequant_f16_row_ref(out, emb%raw, row_off, emb%n_in, emb%is_le)
+    case (GGML_TYPE_BF16)
+      row_bytes = int(emb%n_in, int64) * 2_int64
+      row_off = int(token_id, int64) * row_bytes + 1_int64
+      call ft_dequant_bf16_row_ref(out, emb%raw, row_off, emb%n_in, emb%is_le)
     case (GGML_TYPE_Q8_0)
       row_bytes = int(emb%n_in / FT_QK8_0, int64) * int(FT_Q8_0_BYTES, int64)
       row_off = int(token_id, int64) * row_bytes + 1_int64
@@ -382,6 +400,10 @@ contains
     select case (w%ggml_type)
     case (GGML_TYPE_F32)
       call ft_matvec_f32_ref(y, w%f32, x)
+    case (GGML_TYPE_F16)
+      call ft_matvec_f16_ref(y, w%raw, w%n_in, w%n_out, w%is_le, x)
+    case (GGML_TYPE_BF16)
+      call ft_matvec_bf16_ref(y, w%raw, w%n_in, w%n_out, w%is_le, x)
     case (GGML_TYPE_Q8_0)
       call ft_quantize_q8_0_ref(x, w%n_in, act_scales, act_q)
       call ft_matvec_q8_0_ref(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
