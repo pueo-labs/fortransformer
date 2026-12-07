@@ -147,7 +147,8 @@ contains
     end if
 
     ! Apply repetition penalty on distinct tokens within recent window
-    if (params%repeat_penalty /= 1.0_real32 .and. present(recent_ids) .and. present(n_recent)) then
+    if (abs(params%repeat_penalty - 1.0_real32) > 0.0_real32 .and. &
+        present(recent_ids) .and. present(n_recent)) then
       n_rec = min(n_recent, size(recent_ids))
       if (n_rec > 0 .and. params%repeat_last_n > 0) then
         start_rec = max(1, n_rec - params%repeat_last_n + 1)
@@ -262,7 +263,7 @@ contains
           sc = -huge(1.0_real32) * 0.5_real32
         end if
         if (k == 1 .or. sc > best_score .or. &
-            (sc == best_score .and. (idx(k) - 1_int32) < best_id)) then
+            ((.not. (sc < best_score)) .and. (idx(k) - 1_int32) < best_id)) then
           best_score = sc
           best_id = idx(k) - 1_int32
         end if

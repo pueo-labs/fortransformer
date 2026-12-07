@@ -88,7 +88,7 @@ contains
 
     ! Standard 24-bit uniform [0, 1)
     u_std = ft_rng_uniform_from_u32(0_int64)
-    if (u_std /= 0.0_real32) error stop "FAIL: uniform(0) must be 0.0"
+    if (transfer(u_std, 0_int32) /= transfer(0.0_real32, 0_int32)) error stop "FAIL: uniform(0) must be 0.0"
     u_std = ft_rng_uniform_from_u32(FT_RNG_MASK32)
     if (.not. (u_std >= 0.0_real32 .and. u_std < 1.0_real32)) error stop "FAIL: uniform < 1.0"
 
