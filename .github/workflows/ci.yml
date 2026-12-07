@@ -52,3 +52,32 @@ jobs:
 
       - name: fpm run
         run: fpm run
+
+      - name: Strict Fortran 2018 build and test
+        run: |
+          fpm test --profile strict
+          fpm build --profile reference
+
+      - name: Enforce language rule
+        shell: bash
+        run: |
+          args=()
+          for f in $(find src app test -type f -name '*.f90' | sort); do
+            case "$f" in
+              src/kernels/*ref*.f90) args+=(--ref "$f") ;;
+              *) args+=(--src "$f") ;;
+            esac
+          done
+          args+=(--manifest fpm.toml)
+          for w in $(find .github/workflows -type f \( -name '*.yml' -o -name '*.yaml' \) | sort); do
+            args+=(--ci "$w")
+          done
+          fpm test test_language_rule -- "${args[@]}"
+
+      - name: Report array-temporary warnings
+        shell: bash
+        run: |
+          out=$(fpm build --flag "-std=f2018 -Wall -Wextra -Warray-temporaries" 2>&1)
+          echo "$out"
+          count=$(printf '%s\n' "$out" | grep -ci 'array temporary' || true)
+          echo "Array temporary warnings reported: $count"

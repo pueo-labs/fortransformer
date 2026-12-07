@@ -12,3 +12,13 @@ source-form = "free"
 auto-executables = true
 auto-tests = true
 auto-examples = false
+
+[features]
+strict.gfortran.flags = "-std=f2018 -Wall -Wextra -Wimplicit-interface -Wunused -Werror"
+reference.gfortran.flags = "-std=f2018 -O2 -ffp-contract=off -Wall -Wextra -Wimplicit-interface -Wunused -Werror"
+release.gfortran.flags = "-std=f2018 -O3 -Wall -Wextra"
+
+[profiles]
+strict = ["strict"]
+reference = ["reference"]
+release = ["release"]

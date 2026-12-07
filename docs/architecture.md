@@ -138,7 +138,8 @@ Every file in `src/`, `app/` and `test/` follows these rules:
 - **`pure` and `elemental` by default:** mark numerical helpers `pure` or `elemental`. Never add I/O inside a kernel; diagnostics flow out through optional buffers or caller-level callbacks.
 - **No unsigned compiler extensions:** widen signed bytes with `iand(int(b, int32), 255_int32)` and mask 32-bit unsigned arithmetic in `int64` with `iand(x, z"FFFFFFFF"_int64)`. Never use `-funsigned`.
 - **Explicit parentheses on reference sums and products:** preserve rounding order explicitly as specified in [docs/math.md](math.md).
-- **Zero compiler warnings:** default CI builds must be clean under `gfortran -std=f2018 -Wall -Wextra -Wimplicit-interface -Wunused -Wconversion`. Kernel modules are also audited with `-Warray-temporaries` to catch hidden array copies.
+- **Zero compiler warnings:** default CI builds must be clean under `gfortran -std=f2018 -Wall -Wextra -Wimplicit-interface -Wunused -Werror` (`--profile strict`). Kernel modules are also audited with `-Warray-temporaries` to catch hidden array copies.
+- **Per-wave bug-hunt and security review rounds:** every wave undergoes an explicit adversarial bug-hunt pass (edge cases, rounding/tie boundaries, index conversions, memory ownership) and a security hardening pass (untrusted binary/text inputs, integer overflow, allocation caps, out-of-bounds offsets, strict error propagation) with regression tests committed before merging to `main`.
 - **Documentation headers:** every module and kernel procedure starts with `!>` doc comments stating its contract, equation (for kernels), index convention (1-based Fortran vs. 0-based GGUF/llama.cpp), and pinned reference citation where applicable.
 - **Clean attribution and typography:** no AI or tool attribution anywhere in source, comments, docs, commits, PRs or issues; no em dashes, en dashes or emoji in repository text.
 
@@ -150,16 +151,28 @@ With `fpm` v0.13.0+ and v0.14.0 (`[features]` and `[profiles]`), compiler flags 
 - **Reference profile (`--profile reference`):** `-std=f2018 -O2 -ffp-contract=off -Wall -Wextra -Warray-temporaries` (for gfortran; equivalent strict flags per compiler). Used to generate and verify bit-exact/T0-T1 parity runs.
 - **Release CPU profile (`--profile release`):** `-O3 -march=native` (x86-64) or `-O3 -mcpu=native` (ARM64), still without `-ffast-math`.
 - **Labeled fast / multicore / GPU profiles:** opt-in profiles added in Waves 8, 9 and 10 carrying explicit compiler-only parallelization or offload flags (such as Flang's `-fopenmp -fdo-concurrent-to-openmp=host`, `ifx -parallel`, `nvfortran -stdpar=multicore` or `-stdpar=gpu`), each documented in [docs/research.md](research.md) section 8.
-- **Optional extras module (off by default):** if an optional extras feature is ever added later, it lives in a single clearly isolated module enabled only by an opt-in `fpm` feature that is never part of the default build.
+- **Optional extras module (off by default):** if an optional extras feature is ever added later, it lives in a single clearly isolated module (`src/extras/ft_extras.f90`) enabled only by an opt-in `fpm` feature that is never part of the default build.
+
+### Optional extras module policy (Issue #10)
+
+No extras module exists in the tree today. If one is ever introduced later, every addition follows these strict boundaries:
+
+- **Single location and opt-in build:** All optional code lives in one module (`src/extras/ft_extras.f90`) excluded from the default `fpm build`, `fpm test` and `fpm run` targets via an off-by-default `fpm` feature. CI must build and test both without it (default) and with it enabled.
+- **How to add to it:** Open an issue or PR stating why standard Fortran 2018 cannot express the capability, prove that the default build does not reference or link it, and document the opt-in build flag in `README.md`.
+- **What must never go in it:** Anything required to load GGUF files, tokenize text, run the forward pass, verify parity, or pass `fpm test`; any network access, telemetry, or update check; any OpenMP/OpenACC directives; or any external BLAS, vendor linear-algebra library, or replacement compute kernel.
+
+### Standards-flag note across compilers
+
+The `-std=f2018` spelling in `fpm.toml` and CI is currently `gfortran`-specific (`[features.<name>.gfortran]`). When LLVM Flang and LFortran join the CI matrix in later waves, compiler-specific strictness flags will be added under their respective `fpm` feature subtables (or documented explicitly if a compiler has no Fortran 2018-only mode).
 
 ### Automated 100% Fortran language-rule auditor (Issue #10)
 
-Instead of relying only on shell scripts, `test/test_language_rule.f90` (run automatically by `fpm test` and CI) reads every `.f90` file under `src/`, `app/`, `test/` and `fpm.toml` using standard Fortran I/O and fails with a non-zero exit if any rule is broken:
+Instead of relying on shell regexes alone, `test/test_language_rule.f90` (standard Fortran 2018, zero dependencies, run automatically by `fpm test` and fed the full source tree in CI) audits `src/`, `app/`, `test/`, `fpm.toml` and `.github/workflows/*.yml` and exits non-zero on any violation:
 
-1. **Banned in default source (outside any opt-in extras module):** `iso_c_binding`, `bind(c)`, `!$omp`, `!$acc`, `omp_lib`, `cutensorex`, vendor `convert=` in `open(...)`.
-2. **Banned in `fpm.toml` and CI workflows:** `[dependencies]` table entries, `-fexternal-blas`, `-fexternal-blas64`, `-qmkl`, `-mkl`, `-cudalib`, `-funsigned`, `-qopt-matmul` (unless explicitly disabled).
-3. **Banned in reference-path modules (`ft_kernels_ref`):** calls to `matmul(`, `dot_product(`, `sum(`.
-4. **Compiler strictness gate in CI:** run `gfortran -std=f2018 -Wall -Wextra -Warray-temporaries` across all `src/`, `app/` and `test/` files.
+1. **Banned in default source (outside any opt-in extras module):** `iso_c_binding`, `bind(c)`, `!$omp` / `!$acc` / `!$ ` directives, `omp_lib`, `cutensorex`, and vendor `convert=` in `open(...)`.
+2. **Banned in `fpm.toml` and CI workflows:** `[dependencies]` table entries, `-fexternal-blas`, `-fexternal-blas64`, `-qmkl`, `-cudalib`, `-qopt-matmul`, `-funsigned`, and `cutensorex`. Documented compile-only `do concurrent` parallelization flags are permitted and explicitly logged when present.
+3. **Banned in reference-path modules (`*ref*.f90` under `src/kernels/`):** calls to `matmul(`, `dot_product(`, `sum(`.
+4. **Compiler strictness gate in CI:** CI runs `fpm test --profile strict`, `fpm build --profile reference`, and reports `-Warray-temporaries` warning counts on `src/` modules without blocking on temporaries initially.
 
 ## 8. 100% Fortran synthetic fixture generator (Issue #12)
 

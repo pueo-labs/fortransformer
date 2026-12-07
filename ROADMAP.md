@@ -8,6 +8,8 @@ All waves follow the language rule in the [README](README.md): standard Fortran 
 
 **Branch and merge discipline:** Work happens on focused branches, and after each wave of work all changes land cleanly on one CI-passing `main` with open PRs resolved and merged branches deleted.
 
+**Quality, bug-hunt and security review gate (every wave):** No wave merges to `main` on "first working build." Before closing any wave, run a dedicated adversarial bug-hunt round (numerical corners, 0-based vs. 1-based boundaries, uninitialized state, compiler warnings under `--profile strict` and `-Warray-temporaries`) and a dedicated security review round (untrusted file/text bounds, `int64` overflow guards, allocation caps, truncation at every boundary, malformed UTF-8, zero network/telemetry, language-rule audit), fix every finding, add regression tests, and confirm CI passes green.
+
 ## North star
 
 This is a passion project built with obsessive attention to craft: honor seven decades of Fortran by exploring how clean, creative, modern standard Fortran 2018 can run real open-weight transformer models from scratch.
