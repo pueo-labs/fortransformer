@@ -100,23 +100,15 @@ Nothing below is implemented or measured yet. The flags come from each vendor's 
 
 ## Latest validation screenshots
 
-Captured from CI runs on GCC 16.2.0 and fpm 0.14.0 (rendered as crisp vector terminal cards, zero external dependencies):
+Highlights captured from CI runs on GCC 16.2.0 and fpm 0.14.0 (vector terminal cards; see [docs/screenshots.md](docs/screenshots.md) for the complete wave-by-wave gallery):
 
 ![fortransformer Wave 1 GGUF v3 inspector output](docs/screenshots/wave1-gguf-info.svg)
 
-![fortransformer Wave 2 SentencePiece tokenizer output](docs/screenshots/wave2-tokenizer.svg)
-
 ![fortransformer Wave 3 F32 forward pass, GQA and parity checks](docs/screenshots/wave3-forward-parity.svg)
-
-![fortransformer Wave 4 binary16 codec and Q8_0/Q4_0 quantized inference](docs/screenshots/wave4-quantized.svg)
-
-![fortransformer Wave 5 Byte-level BPE, NEOX RoPE, Qwen2 biases and ChatML](docs/screenshots/wave5-bpe-qwen2.svg)
 
 ![fortransformer Wave 6 and 7 F16/BF16 weights, F16 KV cache and K-quants](docs/screenshots/wave7-kquants.svg)
 
 ![fortransformer Wave 8 T2-verified optimized kernels and K18 benchmark receipt](docs/screenshots/wave8-opt-bench.svg)
-
-![fortransformer Wave 1 offline tests and strict Fortran 2018 CI checks](docs/screenshots/wave1-ci-checks.svg)
 
 ## Build
 
@@ -137,6 +129,7 @@ fpm run
 - [docs/math.md](docs/math.md): kernel-by-kernel equations, error bounds, reference semantics and standalone Fortran check programs.
 - [docs/research.md](docs/research.md): prior art, December 2026 compiler status, verified llama.cpp numerics and backend flag table.
 - [docs/heritage.md](docs/heritage.md): Fortran history and the engineering habits borrowed from it.
+- [docs/screenshots.md](docs/screenshots.md): complete wave-by-wave CI validation screenshot gallery.
 
 ## License
 

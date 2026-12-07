@@ -1,0 +1,33 @@
+# Validation screenshots
+
+Verified terminal output cards captured directly from CI runs on GCC 16.2.0 and fpm 0.14.0 (100% vector SVG, zero external dependencies).
+
+## Wave 1: GGUF v3 binary inspector and offline CI checks
+
+![fortransformer Wave 1 GGUF v3 inspector output](screenshots/wave1-gguf-info.svg)
+
+![fortransformer Wave 1 offline tests and strict Fortran 2018 CI checks](screenshots/wave1-ci-checks.svg)
+
+## Wave 2: UTF-8 and SentencePiece tokenizer
+
+![fortransformer Wave 2 SentencePiece tokenizer output](screenshots/wave2-tokenizer.svg)
+
+## Wave 3: F32 reference forward pass, GQA and parity report
+
+![fortransformer Wave 3 F32 forward pass, GQA and parity checks](screenshots/wave3-forward-parity.svg)
+
+## Wave 4: Binary16 codec and Q8_0 / Q4_0 quantized inference
+
+![fortransformer Wave 4 binary16 codec and Q8_0/Q4_0 quantized inference](screenshots/wave4-quantized.svg)
+
+## Wave 5: Byte-level BPE, NEOX RoPE, Qwen2 biases and ChatML / Llama-3
+
+![fortransformer Wave 5 Byte-level BPE, NEOX RoPE, Qwen2 biases and ChatML](screenshots/wave5-bpe-qwen2.svg)
+
+## Waves 6 and 7: F16/BF16 weights, F16 KV cache and K-quants (Q4_K, Q5_K, Q6_K, Q8_K)
+
+![fortransformer Wave 6 and 7 F16/BF16 weights, F16 KV cache and K-quants](screenshots/wave7-kquants.svg)
+
+## Wave 8: T2-verified optimized kernels and K18 benchmark / STREAM probe
+
+![fortransformer Wave 8 T2-verified optimized kernels and K18 benchmark receipt](screenshots/wave8-opt-bench.svg)
