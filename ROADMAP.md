@@ -10,9 +10,9 @@ The aim is to be the best transformer inference engine written in 100% Fortran.
 
 **What "best" means, measurably.** A build counts only if it passes the parity ladder against llama.cpp. Among those builds, "best" is the highest tokens-per-second on the published compiler-matrix table, for the same GGUF, on the same machine, with columns for this engine (each compiler measured), llama.cpp, and llm.f90 where llm.f90 can load the file. If llm.f90 cannot load a given file, that is recorded, and a file that both engines can load is also reported so the comparison is fair. The table is the claim; the README quotes only numbers it supports.
 
-**Where it has to run.** Current, useful open-weight models, chosen at the time of the work (licenses checked; names are not fixed here, because the field moves). The design point is a large-RAM CPU box, such as a machine with 192 GB. Weights plus the KV cache must fit in host memory: the default build has no `mmap` and no GPU. There is no training, no GPU path, and no C in the default build.
+**Where it has to run.** Current, useful open-weight models, chosen at the time of the work (licenses checked; names are not fixed here, because the field moves). The first design point is a large-RAM CPU box, such as a machine with 192 GB, where weights plus the KV cache must fit in host memory. The same source must then run on every supported GPU backend (NVIDIA, AMD and Intel, each through its own compiler's compile-only flags), with the published table gaining GPU rows. The default build has no `mmap`, no C, and no GPU flags; GPU builds differ from it only in the flags passed to the compiler. There is no training.
 
-**How the waves reach that.** Fixture models stay small, so parity can run on every commit. K-quant weights (Wave 7), single-core speed (Wave 8) and multi-core (Wave 9) are what make a useful model fast enough to report. Wave 12 is the capstone: the same measurement on a large-RAM CPU box, on a current useful model, published as the table that defines "best."
+**How the waves reach that.** Fixture models stay small, so parity can run on every commit. K-quant weights (Wave 7), single-core speed (Wave 8) and multi-core (Wave 9) are what make a useful model fast enough to report. The GPU spikes (Wave 10) find out which backends work at all. Wave 13 is the capstone: the same measurement on a large-RAM CPU box and on every supported GPU backend, on a current useful model, published as the table that defines "best."
 
 ## How correctness is measured (the parity ladder)
 
@@ -108,16 +108,37 @@ Every wave from 3 onward is checked up the same ladder, in this order. Comparing
 
 **Exit:** the Wave 8 table is extended with threads-versus-tokens-per-second curves for both variants and for llama.cpp, with the share of llama.cpp shown at every thread count, and parity re-verified for each variant and compiler. The same write-up includes a fixed-size and a growing-size series, a single-thread baseline in absolute time, and spread.
 
-## Wave 10: sampling and chat
+## Wave 10: GPU backends from the same source
+
+The language rule does not change. The source stays standard Fortran 2018 with `do concurrent` and coarrays. GPU support comes only from compile-only flags that make a compiler offload standard `do concurrent`: no CUDA Fortran, no OpenACC or OpenMP directives, no C, no vendor library. The flags and their sources, with what is verified and what is not, are in [docs/research.md](docs/research.md), section 8. One spike per vendor, each its own issue:
+
+- **NVIDIA:** nvfortran `-stdpar=gpu`. Includes a DGX Spark (GB10) run, where CPU and GPU share one memory.
+- **AMD:** amdflang with `-fopenmp -fdo-concurrent-to-openmp=device`. The compiler is a pre-production drop and unified memory is documented for data-center parts only, so record per GPU what works, including whether a Strix Halo (gfx1151) machine does.
+- **Intel:** ifx with `-fiopenmp -fopenmp-targets=spir64 -fopenmp-target-do-concurrent`, on whichever Intel GPU is available.
+- **gfortran and Apple GPUs:** no supported path today (see research). Re-check each release; do not write code for either.
+
+Design decisions, each stated up front so a spike can disprove it:
+
+- **Kernels stay in the module that calls them.** Offload compilers constrain `do concurrent` bodies that call external procedures, and the usual fix is a directive, which the rule forbids. Hot-path kernels are `pure` procedures in the same module as the loop, with no polymorphism or pointers in the loop body. Unverified per vendor; the spikes decide.
+- **Avoid host-device copies by using unified or managed memory** where the hardware has it: nvfortran `-gpu=mem:managed` or `-gpu=mem:unified`, AMD `HSA_XNACK=1` on parts that support it. Where the hardware has no shared memory, per-loop implicit copies are likely to dominate decode, and the table says so rather than hiding it.
+- **Stream-I/O loader.** The loader reads into ordinary allocatable arrays, never `mmap`, so on unified-memory machines the weights are already visible to the GPU after a plain read, and on separate-memory machines the first offloaded loop pays the copy. The loader is the same code for every backend. Whether weights need to be allocated in a compiler-specific way to be GPU-visible is an open question for the spikes.
+- **GPU parity is tolerance-based, not bit-for-bit.** Reduction order differs from the CPU reference, so the bit-identical rule stops at the CPU. The same ladder applies (per-op, then logits and KL divergence, then greedy), with tolerances derived from measured numbers and fixed before the GPU rows are published: first measure the CPU engine's per-op and logit error against llama.cpp at the pinned commit, then set the GPU tolerance as a stated multiple of that, and record the multiple. The tie rule is kept. The reference stays F32 KV, `-fa off`.
+- **The published table gains GPU rows.** Columns for this engine per compiler and backend, and for llama.cpp's CUDA, HIP and SYCL or Vulkan builds on the same GGUF and machine, with parity status on every row. A backend whose spike fails gets a row that says why.
+
+**Exit:** for each of NVIDIA, AMD and Intel, either a published row (same unchanged source, parity within the stated tolerance on stories15M, tokens per second next to llama.cpp's matching GPU build) or a written finding that the compiler cannot offload the source as written. Nothing in the default build changes.
+
+## Wave 11: sampling and chat
 
 - Own seeded random number generator (the standard's `random_number` is processor dependent, so streams differ by compiler), temperature, top-k, top-p, min-p, repetition penalty, optionally Gumbel-max so that sampled runs reuse the greedy parity machinery.
 - Interactive terminal chat for one instruct model.
+- A plain output mode for screen readers: no cursor movement, no redraws, no spinners, no escape codes, and whole sentences printed at a time. It is selected by a flag, because standard Fortran cannot tell whether output is a terminal.
+- Honest first run: when no model file is given, print one sentence saying which GGUF file to fetch and that the program never uses the network. A chat session starts with one line saying the model is small, makes things up, and should not be relied on for facts.
 
 **Exit:** the same seed gives byte-identical output across two runs and two compilers, sampler unit tests check filtered distributions against exact expected values. Parity with llama.cpp's sampler chain is explicitly not a goal.
 
-## Wave 11: reproducibility contract
+## Wave 12: reproducibility contract
 
-- State exactly what is claimed: for a given model file, compiler and instruction set, output does not depend on thread count or batch composition.
+- State exactly what is claimed: for a given model file, compiler and instruction set, output does not depend on thread count or batch composition. The claim covers CPU builds only; GPU builds are tolerance-based (Wave 10) and are never listed as bit-identical.
 - Two labeled modes: a reproducible mode with fixed reduction order, which is the default for parity, and a labeled fast mode with documented tolerances. No speed number is published without its mode and its parity status.
 - Fixed reduction order for dot products and sums, no fast-math, no uncontrolled fused multiply-add, own `exp` where the system math library differs.
 - Every flag that affects rounding is recorded in the run summary.
@@ -125,19 +146,20 @@ Every wave from 3 onward is checked up the same ladder, in this order. Comparing
 
 **Exit:** a CI matrix of thread counts and compilers with bitwise-identical outputs. No determinism claim is made for any configuration that is not in that matrix.
 
-## Wave 12: useful models on a large CPU box
+## Wave 13: useful models on every supported backend
 
 - Choose at least one current, useful open-weight model at the time of the wave (license checked, file hash recorded). Do not rely on a model name written down earlier.
-- Run it in a supported K-quant, multi-core, on a CPU machine with large RAM (192 GB is the design point). Weights and the KV cache must fit in host memory.
-- Apply the full parity ladder against llama.cpp. Publish the compiler-matrix table versus llama.cpp and, where it can run the same or a fair comparison file, llm.f90.
+- Run it in a supported K-quant, multi-core, on a CPU machine with large RAM (192 GB is the design point), and on every GPU backend that passed its Wave 10 spike. Weights and the KV cache must fit in host memory (or GPU-visible memory).
+- Apply the full parity ladder against llama.cpp. Publish the compiler-matrix table versus llama.cpp (CPU, and its CUDA, HIP and SYCL or Vulkan builds for the GPU rows) and, where it can run the same or a fair comparison file, llm.f90.
 
-**Exit:** `docs/benchmarks.md` has that table, with parity status on every row, enough information to reproduce the run, and a clear statement of which pure-Fortran build was fastest. The README quotes only those numbers.
+**Exit:** `docs/benchmarks.md` has that table, with parity status on every row, enough information to reproduce the run, and a clear statement of which pure-Fortran build was fastest on each backend. The README quotes only those numbers.
 
 ## Open items
 
 - **Compiler floor for parallel work.** The scaffold builds with gfortran 14, but `do concurrent` locality specifiers need gfortran 15 or newer. Decide the minimum version when Wave 9 starts.
-- **Flags that parallelize `do concurrent`.** Decided: compile-only flags that parallelize standard `do concurrent` are allowed. Known host flags, each of which is required (none of these compilers does it with no flag): gfortran `-ftree-parallelize-loops` (observed on 14.2; 15 and 16 unverified), ifx `-parallel` with `-O2` or `-O3`, nvfortran `-stdpar=multicore` (bare `-stdpar` targets a GPU and is a non-goal), Flang `-fopenmp -fdo-concurrent-to-openmp=host`. The Wave 9 spike records every flag actually used.
+- **Flags that parallelize `do concurrent`.** Decided: compile-only flags that parallelize standard `do concurrent` are allowed. Known host flags, each of which is required (none of these compilers does it with no flag): gfortran `-ftree-parallelize-loops` (observed on 14.2; 15 and 16 unverified), ifx `-parallel` with `-O2` or `-O3`, nvfortran `-stdpar=multicore` (bare `-stdpar` means `-stdpar=gpu`, which belongs to Wave 10), Flang `-fopenmp -fdo-concurrent-to-openmp=host`. The Wave 9 spike records every flag actually used.
 - **Language rule enforcement.** Make the build check the rule instead of trusting it.
+- **GPU compiler and driver floor.** Record, per vendor, the minimum compiler version and driver that offloads the Wave 10 kernel, once a spike has run. Nothing is assumed from documentation alone.
 - **Parity configuration.** Pin the llama.cpp commit when Wave 1 starts.
 
 ## Later, maybe

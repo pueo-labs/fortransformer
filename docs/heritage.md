@@ -32,7 +32,7 @@ The project is at an early stage. The entries below describe the intended practi
 | Trust the compiler | The plain intrinsic version is the baseline. A hand-tuned kernel is kept only if it beats the baseline by a margin stated in advance, on every supported compiler, with parity unchanged (ROADMAP wave 8). The project does not link an external BLAS. |
 | A person owns the whole program | The engine is one fpm library with a thin command line on top and no dependencies, so a reader can follow one token from the model file to the printed text. |
 | Tested numerical kernels | Each kernel lives in a small module with one stated contract and its own test against the reference. The parity ladder is how contracts are checked. |
-| Portable, reproducible numbers | The reproducibility contract (wave 11) already names its scope: model file, compiler and instruction set. Every flag that changes rounding is recorded. The project's own random number generator, planned for wave 10, exists for the same reason: the standard's `random_number` differs across compilers. |
+| Portable, reproducible numbers | The reproducibility contract (wave 12) already names its scope: model file, compiler and instruction set. Every flag that changes rounding is recorded. The project's own random number generator, planned for wave 10, exists for the same reason: the standard's `random_number` differs across compilers. |
 | Programs that outlive their machines | GGUF files are read with standard stream I/O. Test files are pinned by hash and the reference llama.cpp commit is pinned in the repository. No dependencies, no C. |
 | A run that ends in a printed result | Every run ends with a plain-text summary that includes the parity status, in the spirit of a line-printer listing. A sketch follows. |
 | Built to last decades | Standard Fortran 2018 only, a checked language rule (issue #10), and fixtures that do not depend on any network service. |
@@ -74,7 +74,7 @@ These are intended practice. The ROADMAP says in which wave each one lands. None
 
 1. **Per-kernel, per-compiler numbers against the machine.** End-to-end times sit beside tokens per second as a fraction of measured memory bandwidth, for each kernel and each compiler.
 2. **Tests with known answers and stored reference data.** `fpm test` on a clean checkout needs no other program. Checked-in tokenizations, per-layer checksums and top-k logits are the fixtures. llama.cpp is a development-time source of those files, never a test or run dependency.
-3. **A written reproducibility contract.** It states which results are bit-identical across runs, thread counts and compilers, and which are not (ROADMAP wave 11). Stored checksums in CI enforce what is claimed. The cost of fixed reduction order is measured and published.
+3. **A written reproducibility contract.** It states which results are bit-identical across runs, thread counts and compilers, and which are not (ROADMAP wave 12). Stored checksums in CI enforce what is claimed. The cost of fixed reduction order is measured and published.
 4. **A compiler matrix with the strict standard.** gfortran is first; Flang and others follow as they allow. Builds used for published parity numbers use strict standard flags and do not use `-ffast-math`.
 5. **Named precision and rounding.** Real kinds are named. Error bounds on the key reductions are recorded, and near-tie greedy steps are logged.
 6. **A readable reference path kept for good.** A slow, obviously correct forward pass is kept as the test oracle for every later optimized path, and as the text a new reader starts with.
@@ -82,7 +82,7 @@ These are intended practice. The ROADMAP says in which wave each one lands. None
 8. **Honest scaling.** For `do concurrent` and coarrays, report both a fixed-size (strong) and a growing-size (weak) series, with a single-thread or single-image baseline in absolute time, and with spread. Speedup is never published without that baseline (Hoefler and Belli, SC 2015).
 9. **A short users' guide.** A plain document that states what the program computes, how it was tested, and its limits. It sits under the README, not in place of it.
 10. **Composability.** The engine is an fpm library; the command line is a thin client of it.
-11. **GPU offload is a non-goal,** including `do concurrent` offload. The language rule is not relaxed to reach a GPU.
+11. **GPU offload only by compile-only flags.** `do concurrent` is offloaded by compiler flags (ROADMAP wave 10); the language rule is not relaxed to reach a GPU, so no directives, CUDA Fortran or C.
 
 ### What the language rule buys and costs
 

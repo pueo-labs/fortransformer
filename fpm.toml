@@ -1,6 +1,6 @@
 name = "fortransformer"
 version = "0.0.1"
-description = "A transformer inference engine in 100% Fortran, built to be the best one: correct against llama.cpp, fast on CPU, and small enough to read end to end."
+description = "A transformer inference engine in 100% Fortran, built to be the best one: correct against llama.cpp, fast on every CPU and GPU its compilers can target, and small enough to read end to end."
 keywords = ["llm", "inference", "transformer", "fortran"]
 
 [fortran]
