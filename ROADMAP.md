@@ -45,6 +45,7 @@ Every wave from 3 onward is checked up the same ladder, in this order. Comparing
 
 - RMSNorm, RoPE, attention with a KV cache, SwiGLU feed-forward, output projection, F32 weights, greedy sampling only.
 - Whole-array Fortran written to read like the equations. Each kernel's header comment states the equation and the reference function it must agree with.
+- Declare weight arrays in file/ggml order: `ne[0]` is the first Fortran index and is contiguous, so a matvec is a sequence of column dot products and no transpose is applied on load. The mapping and source cites are in `docs/research.md`.
 - Each kernel lives in a small module with one stated contract and its own test against the reference.
 - Every run ends with a plain-text summary: model file and hash, compiler version and rounding-relevant flags, token counts, parity status and timing (format sketched in [docs/heritage.md](docs/heritage.md)).
 
@@ -67,13 +68,15 @@ Every wave from 3 onward is checked up the same ladder, in this order. Comparing
 
 - Q8_0 and Q4_0 first, then Q4_K together with Q6_K, because a `Q4_K_M` file contains several tensor types.
 - Fused dequantize-and-dot kernels. Activations are quantized to the dot-product type llama.cpp uses for each weight type, because "dequantize to float and multiply" does not compute what llama.cpp computes on quantized weights.
+- Unpack blocks with `ibits`, `ishft`, `iand` and `transfer`. There are no unsigned types in standard Fortran: widen bytes before shifting, and do not use `-funsigned`.
 
 **Exit:** greedy parity on the quantized stories15M variants and one K-quant model, and KL divergence against llama.cpp's own run of the same file reported.
 
 ## Wave 7: single-core speed
 
-- Vectorizable loops (compiler vectorization reports read each time), load-time repacking, cache blocking for prefill.
-- The plain intrinsic version of each kernel is the baseline. A hand-tuned kernel is kept only if it beats the baseline by a margin stated in advance, on every supported compiler, with parity unchanged. Otherwise it is deleted and the result is reported.
+- Vectorizable loops (compiler vectorization reports read each time), load-time repacking, cache blocking for prefill. Those standard-Fortran steps come before any compiler-specific flags or later extras.
+- The reference and parity build does not use `-ffast-math`. `-O3` and `-march=native` may be used in speed measurements. A labeled speed-only row may add `-ffast-math` (or similar contraction flags) only if that row still prints its parity status; it is never the published default.
+- The plain intrinsic version of each kernel is the baseline. A hand-tuned kernel is kept only if it beats the baseline by a margin stated in advance, on every supported compiler, with parity unchanged. Otherwise it is deleted and the result is reported. llama.cpp's hand-written SIMD is expected to stay ahead of naive loops; that is not a reason to relax the language rule or the parity gate.
 - `fortransformer bench` prints prompt-processing and token-generation columns like `llama-bench`, plus the fraction of measured memory bandwidth achieved.
 
 **Exit:** `docs/benchmarks.md` reports one-thread numbers as a share of llama.cpp on the same CPU, with the full method (CPU, memory, compiler and flags, llama.cpp commit and build, file hash, five or more runs with spread) and the parity status of the build.

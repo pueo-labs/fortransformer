@@ -81,8 +81,20 @@ Rules adopted from these, as of the scaffold: `implicit none` everywhere with im
 ## 3. Formats and the reference to measure against
 
 - **GGUF** is the file format: https://github.com/ggml-org/ggml/blob/master/docs/gguf.md. It is a single binary file with a header, metadata key/value pairs and a tensor table, followed by aligned tensor data. This is the first input format because it carries the vocabulary and hyperparameters in the same file.
-- **Safetensors**, a possible second format: https://huggingface.co/docs/safetensors/index.
+- **Safetensors**, a possible second format only: https://huggingface.co/docs/safetensors/index. Do not assume it has the same axis order as GGUF (see below).
 - **llama.cpp as the speed and correctness reference.** For method ideas, its `llama-bench` tool is documented at https://github.com/ggml-org/llama.cpp/blob/master/tools/llama-bench/README.md, and its community performance thread for Apple silicon is https://github.com/ggml-org/llama.cpp/discussions/4167. Those community numbers are not comparable to a run on other hardware; this project will only publish ratios from runs it makes itself on one machine, never copy numbers from other people's machines.
+
+### GGUF tensor layout, and why a transpose is not needed
+
+Verified at llama.cpp commit `6606b17dd38199a6320ea788536ab14007ebe60c` (tag `b13043`). A common mistake is to treat GGUF weights as row-major matrices that must be transposed into Fortran's column-major order. That is not how GGUF is laid out.
+
+- In ggml, `ne[0]` is the contiguous dimension: `nb[0]` is the element (or block) size, and `nb[i] = nb[i-1] * ne[i-1]` (`ggml/include/ggml.h` lines 526 to 529).
+- The GGUF loader writes the file's `dimensions` array straight into `ne[j]`, first dimension first (`ggml/src/gguf.cpp` lines 668 to 679). Strides are then rebuilt from those `ne` values (same file, lines 754 to 756). When writing, the C code emits `ne[j]` in the same order (lines 1543 to 1547).
+- The Python writer does the opposite of a NumPy shape: it stores `ti.shape[n_dims - 1 - j]` (`gguf-py/gguf/gguf_writer.py` lines 269 to 272), so the file lists the C-contiguous (last) NumPy axis first. The Python reader reverses the file dimensions again to rebuild a NumPy array (`gguf-py/gguf/gguf_reader.py` line 359).
+- So a weight used as `y = W x` with PyTorch shape `[n_out, n_in]` is stored in GGUF as `dimensions = [n_in, n_out]`. In Fortran, declare it `W(n_in, n_out)` and compute `y(j) = dot_product(W(:, j), x)`. The inner product walks contiguous memory. Do not transpose the bytes on load.
+- This matches `ggml_mul_mat`: "A: k columns, n rows => [..., n, k]" with `ne[0] = k` (`ggml/include/ggml.h` lines 1318 to 1324).
+
+Safetensors is a possible later format only. Typical framework tensors in that format are C-contiguous (last index fastest). If it is ever added, it needs its own mapping; that must not be applied to GGUF.
 
 ## 4. Open questions to test early
 
@@ -90,10 +102,10 @@ Rules adopted from these, as of the scaffold: `implicit none` everywhere with im
 2. Does the compiler's `matmul` intrinsic get close to a hand-written blocked matvec for the shapes a decoder needs?
 3. Does `do concurrent` run on several threads at all under gfortran 15 and 16 and Flang, with which flags, and how does it scale on decode, where the work per thread is small?
 4. Do native coarrays in gfortran 16 beat `do concurrent` on one machine, or is it a wash?
-5. Which `-O` and `-march` flags are safe for bit-identical greedy output? `-ffast-math` may change results.
+5. Which `-O` and `-march` flags are safe for bit-identical greedy output? `-ffast-math` changes results and belongs only in a labeled speed-only row, never in the reference or parity build.
 6. What does the single-file quantized-block layout look like as Fortran derived types, without storing weights in a form llama.cpp could not read?
 
-## 4. The language rule and what it costs
+## 5. The language rule and what it costs
 
 The rule (see the README): standard Fortran 2018 only, no C, no OpenMP in the source, no libraries, optional extras in one module that is off by default. Checked against the tree on 6 December 2026:
 
@@ -108,7 +120,7 @@ The rule (see the README): standard Fortran 2018 only, no C, no OpenMP in the so
   - **Fortran 2023 `reduce` on `do concurrent`.** Not used. Row-partitioned loops need no reduction clause.
 - `ieee_fma` is in the 2023 draft's `ieee_arithmetic` module and is not listed among its new features (so it predates 2023). Whether each compiler implements it, and whether contraction can be controlled without vendor flags, is untested (Wave 10).
 
-## 5. llama.cpp numerics, verified at a pinned commit
+## 6. llama.cpp numerics, verified at a pinned commit
 
 Read on 6 December 2026 in a checkout of https://github.com/ggml-org/llama.cpp at commit `6606b17dd38199a6320ea788536ab14007ebe60c` (tag `b13043`, committed 7 December 2026 05:05 +0100). llama.cpp changes weekly, so these are facts about that commit only, and the parity work pins its own commit. File paths below are for that commit.
 
@@ -130,7 +142,9 @@ Read on 6 December 2026 in a checkout of https://github.com/ggml-org/llama.cpp a
 
 GGUF specification points confirmed in https://github.com/ggml-org/ggml/blob/master/docs/gguf.md: little-endian by default; big-endian files exist and "there is no way to determine if a model is big-endian"; tensor names are at most 64 bytes; at most 4 dimensions currently; tensor offsets are relative to the start of the tensor data section and must be multiples of the alignment; `general.alignment` defaults to 32 when absent.
 
-## 6. Test fixtures
+Quantized blocks are unpacked with the standard bit intrinsics (`ibits`, `ishft`, `iand`) and `transfer` for F16 and integer reinterpretation. There are no unsigned types in standard Fortran: widen a byte with `iand(int(b, int32), 255)` before shifting, and do not use gfortran's `-funsigned` extension.
+
+## 7. Test fixtures
 
 Models are named here only as test fixtures, each for a stated reason. None is a recommendation to run.
 
@@ -142,7 +156,7 @@ Models are named here only as test fixtures, each for a stated reason. None is a
 
 Licensing of the stories GGUFs is not stated on the Hugging Face model card (its license field is empty); they derive from the MIT-licensed llama2.c training release (https://github.com/karpathy/llama2.c). **Check before committing any fixture to the repository.** The default plan is to fetch fixtures in CI by hash, never to commit them. The roadmap does not name a larger flagship model: that is chosen when Wave 4 finishes, from models that are current at that time.
 
-## 7. Further reading
+## 8. Further reading
 
 - Thinking Machines, "Defeating Nondeterminism in LLM Inference" (10 September 2025), for batch invariance: https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/
 - LLM-42, "Enabling Determinism in LLM Inference with Verified Speculation": https://arxiv.org/abs/2601.17768
