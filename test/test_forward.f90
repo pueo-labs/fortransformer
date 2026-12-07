@@ -3,7 +3,7 @@
 program test_forward
   use, intrinsic :: iso_fortran_env, only: output_unit
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
-  use ft_kinds, only: int8, int32, int64, real32
+  use ft_kinds, only: int8, int32, int64, real32, real64
   use ft_status, only: ft_status_t, ft_is_ok, FT_ERR_LIMIT, FT_ERR_INVALID_ARG, &
                        FT_ERR_FORMAT, FT_ERR_UNSUPPORTED
   use ft_gguf, only: GGUF_TYPE_STRING, GGUF_TYPE_UINT32, GGML_TYPE_F32
