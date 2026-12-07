@@ -2,7 +2,7 @@
 
 A transformer inference engine written in 100% standard Fortran: a deeply crafted passion project built to honor seven decades of numerical Fortran with a modern take. Verified against llama.cpp, run on every CPU and GPU its compilers can target, and kept small enough to read end to end.
 
-**Status: the code is still a scaffold.** It builds, it prints a banner, and it loads no models yet. The plan and waves of work are in [ROADMAP.md](ROADMAP.md).
+**Status: Wave 1 offline slice complete.** The 100% Fortran 2018 GGUF v3 inspector (`fortransformer info`), K0 unsigned-safe byte/endian primitives, split-shard validator, synthetic GGUF fixture generator, and static language-rule auditor are built and verified in strict CI (`-std=f2018 -Wall -Wextra -Werror`). Next up: Wave 2 SentencePiece tokenizer and Wave 3 F32 forward pass. See [ROADMAP.md](ROADMAP.md).
 
 ```
 > be FORTRAN
@@ -97,6 +97,14 @@ Nothing below is implemented or measured yet. The flags come from each vendor's 
 | Intel GPU | ifx (2026.2) | `-fiopenmp -fopenmp-targets=spir64 -fopenmp-target-do-concurrent` | planned, unverified |
 | gfortran GPU offload of `do concurrent` | gfortran | none in GCC 16; a patch series proposing one was posted in November 2026 | not available |
 | Apple GPU | none supported; LFortran has an experimental `--gpu=metal` | not a goal until a supported compiler can build the engine | not planned |
+
+## Latest validation screenshots
+
+Captured from CI runs on GCC 16.2.0 and fpm 0.14.0 (rendered as crisp vector terminal cards, zero external dependencies):
+
+![fortransformer Wave 1 GGUF v3 inspector output](docs/screenshots/wave1-gguf-info.svg)
+
+![fortransformer Wave 1 offline tests and strict Fortran 2018 CI checks](docs/screenshots/wave1-ci-checks.svg)
 
 ## Build
 

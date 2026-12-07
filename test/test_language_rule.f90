@@ -24,8 +24,16 @@ program test_language_rule
     call check_file("fpm.toml", "manifest", violations, files_checked)
     call check_file(".github/workflows/ci.yml", "ci", violations, files_checked)
     call check_file("src/fortransformer.f90", "src", violations, files_checked)
+    call check_file("src/core/ft_kinds.f90", "src", violations, files_checked)
+    call check_file("src/core/ft_status.f90", "src", violations, files_checked)
+    call check_file("src/core/ft_bytes.f90", "src", violations, files_checked)
+    call check_file("src/format/ft_gguf.f90", "src", violations, files_checked)
+    call check_file("src/verify/ft_fixture_gen.f90", "src", violations, files_checked)
+    call check_file("src/verify/ft_terminal_svg.f90", "src", violations, files_checked)
     call check_file("app/main.f90", "src", violations, files_checked)
     call check_file("test/check.f90", "src", violations, files_checked)
+    call check_file("test/test_bytes.f90", "src", violations, files_checked)
+    call check_file("test/test_gguf.f90", "src", violations, files_checked)
     call check_file("test/test_language_rule.f90", "src", violations, files_checked)
   else
     idx = 1
