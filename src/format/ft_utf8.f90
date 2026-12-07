@@ -1,0 +1,156 @@
+!> Hand-written UTF-8 utilities in standard Fortran 2018 (no compiler-specific
+!> character kinds, no external libraries).
+!> Reference: llama.cpp b13043 src/unicode.cpp:17-21 (lead-byte table) and :31-.
+module ft_utf8
+  use ft_kinds, only: int32
+  implicit none
+  private
+
+  public :: ft_utf8_len_nibble, ft_utf8_symbol_step
+  public :: ft_utf8_decode_strict, ft_utf8_incomplete_tail
+
+  ! High-nibble lookup table matching llama.cpp src/unicode.cpp:17-21 verbatim:
+  ! index = (unsigned_byte >> 4) + 1 in 1..16.
+  integer(int32), parameter :: UTF8_NIBBLE_LEN(16) = [ &
+    1_int32, 1_int32, 1_int32, 1_int32, 1_int32, 1_int32, 1_int32, 1_int32, &
+    1_int32, 1_int32, 1_int32, 1_int32, 2_int32, 2_int32, 3_int32, 4_int32 ]
+
+contains
+
+  !> Return the UTF-8 sequence length from the lead byte's high nibble with no
+  !> validation (exact llama.cpp tokenizer symbol-splitting semantics).
+  pure integer(int32) function ft_utf8_len_nibble(ch)
+    character(len=1), intent(in) :: ch
+    integer(int32) :: b, hi
+
+    b = iand(iachar(ch), 255_int32)
+    hi = ishft(b, -4)
+    ft_utf8_len_nibble = UTF8_NIBBLE_LEN(hi + 1_int32)
+  end function ft_utf8_len_nibble
+
+  !> Reference tokenizer symbol step at 1-based position pos in text, clamped
+  !> to remaining bytes so truncated trailing bytes never overrun the buffer.
+  pure integer(int32) function ft_utf8_symbol_step(text, pos)
+    character(len=*), intent(in) :: text
+    integer, intent(in) :: pos
+    integer :: rem, raw_len
+
+    rem = len(text) - pos + 1
+    if (rem <= 0) then
+      ft_utf8_symbol_step = 0_int32
+      return
+    end if
+    raw_len = int(ft_utf8_len_nibble(text(pos:pos)))
+    ft_utf8_symbol_step = int(min(raw_len, rem), int32)
+  end function ft_utf8_symbol_step
+
+  !> Strict UTF-8 decoder: validates continuation bytes, rejects overlong
+  !> encodings, UTF-16 surrogates (U+D800..U+DFFF), and code points > U+10FFFF.
+  !> On invalid input sets valid = .false., cp = -1, step = 1.
+  pure subroutine ft_utf8_decode_strict(text, pos, cp, step, valid)
+    character(len=*), intent(in) :: text
+    integer, intent(in) :: pos
+    integer(int32), intent(out) :: cp, step
+    logical, intent(out) :: valid
+    integer :: n
+    integer(int32) :: b0, b1, b2, b3
+
+    cp = -1_int32
+    step = 1_int32
+    valid = .false.
+    n = len(text)
+    if (pos < 1 .or. pos > n) then
+      step = 0_int32
+      return
+    end if
+
+    b0 = iand(iachar(text(pos:pos)), 255_int32)
+
+    if (b0 < 128_int32) then
+      cp = b0
+      step = 1_int32
+      valid = .true.
+      return
+    end if
+
+    if (b0 >= 194_int32 .and. b0 <= 223_int32) then
+      if (pos + 1 > n) return
+      b1 = iand(iachar(text(pos + 1:pos + 1)), 255_int32)
+      if (iand(b1, 192_int32) /= 128_int32) return
+      cp = ior(ishft(iand(b0, 31_int32), 6), iand(b1, 63_int32))
+      step = 2_int32
+      valid = .true.
+      return
+    end if
+
+    if (b0 >= 224_int32 .and. b0 <= 239_int32) then
+      if (pos + 2 > n) return
+      b1 = iand(iachar(text(pos + 1:pos + 1)), 255_int32)
+      b2 = iand(iachar(text(pos + 2:pos + 2)), 255_int32)
+      if (iand(b1, 192_int32) /= 128_int32 .or. &
+          iand(b2, 192_int32) /= 128_int32) return
+      cp = ior(ior(ishft(iand(b0, 15_int32), 12), ishft(iand(b1, 63_int32), 6)), &
+               iand(b2, 63_int32))
+      if (cp < 2048_int32) return
+      if (cp >= 55296_int32 .and. cp <= 57343_int32) return
+      step = 3_int32
+      valid = .true.
+      return
+    end if
+
+    if (b0 >= 240_int32 .and. b0 <= 244_int32) then
+      if (pos + 3 > n) return
+      b1 = iand(iachar(text(pos + 1:pos + 1)), 255_int32)
+      b2 = iand(iachar(text(pos + 2:pos + 2)), 255_int32)
+      b3 = iand(iachar(text(pos + 3:pos + 3)), 255_int32)
+      if (iand(b1, 192_int32) /= 128_int32 .or. &
+          iand(b2, 192_int32) /= 128_int32 .or. &
+          iand(b3, 192_int32) /= 128_int32) return
+      cp = ior(ior(ishft(iand(b0, 7_int32), 18), ishft(iand(b1, 63_int32), 12)), &
+               ior(ishft(iand(b2, 63_int32), 6), iand(b3, 63_int32)))
+      if (cp < 65536_int32 .or. cp > 1114111_int32) return
+      step = 4_int32
+      valid = .true.
+      return
+    end if
+  end subroutine ft_utf8_decode_strict
+
+  !> Return the number of trailing bytes (0..3) in text that form a valid
+  !> incomplete UTF-8 prefix (for buffering streaming detokenization output).
+  pure integer(int32) function ft_utf8_incomplete_tail(text) result(tail)
+    character(len=*), intent(in) :: text
+    integer :: n, back, start, k
+    integer(int32) :: b0, bk, expected
+
+    tail = 0_int32
+    n = len(text)
+    if (n == 0) return
+
+    do back = 1, min(3, n)
+      start = n - back + 1
+      b0 = iand(iachar(text(start:start)), 255_int32)
+      if (b0 < 128_int32) then
+        return
+      else if (b0 >= 194_int32 .and. b0 <= 223_int32) then
+        expected = 2_int32
+      else if (b0 >= 224_int32 .and. b0 <= 239_int32) then
+        expected = 3_int32
+      else if (b0 >= 240_int32 .and. b0 <= 244_int32) then
+        expected = 4_int32
+      else
+        cycle
+      end if
+
+      if (back < expected) then
+        ! Verify bytes after b0 are valid continuation bytes (10xxxxxx)
+        do k = start + 1, n
+          bk = iand(iachar(text(k:k)), 255_int32)
+          if (iand(bk, 192_int32) /= 128_int32) return
+        end do
+        tail = int(back, int32)
+      end if
+      return
+    end do
+  end function ft_utf8_incomplete_tail
+
+end module ft_utf8

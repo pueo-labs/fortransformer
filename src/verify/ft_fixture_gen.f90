@@ -24,8 +24,8 @@ module ft_fixture_gen
             ft_buf_append_f64, ft_buf_append_string, ft_buf_pad_to, &
             ft_buf_write_file
   public :: ft_gen_synthetic_gguf_all_types, ft_gen_synthetic_gguf_tight, &
-            ft_gen_synthetic_split_pair, ft_fixture_truncate_file, &
-            ft_fixture_patch_file
+            ft_gen_synthetic_split_pair, ft_gen_synthetic_spm_gguf, &
+            ft_fixture_truncate_file, ft_fixture_patch_file
 
   type :: ft_byte_builder_t
     integer(int8), allocatable :: data(:)
@@ -477,6 +477,128 @@ contains
     call ft_buf_write_file(b, trim(prefix) // "-00002-of-00002.gguf", status)
     call ft_buf_free(b)
   end subroutine ft_gen_synthetic_split_pair
+
+  !> Build a valid miniature GGUF v3 file with a complete SentencePiece vocab:
+  !>   0=<unk>, 1=<s>, 2=</s>, 3..258=<0x00>..<0xFF> byte fallbacks,
+  !>   259..286=subword pieces (hello/world, tie pair ab/bc, UTF-8, <|sys|>).
+  subroutine ft_gen_synthetic_spm_gguf(path, is_le, status)
+    character(len=*), intent(in) :: path
+    logical, intent(in) :: is_le
+    type(ft_status_t), intent(out) :: status
+    character(len=3), parameter :: SP = char(226) // char(150) // char(129)
+    character(len=2), parameter :: E_ACUTE = char(195) // char(169)
+    integer(int32), parameter :: N_EXTRA = 28_int32
+    integer(int64), parameter :: N_VOCAB = 259_int64 + int(N_EXTRA, int64)
+    character(len=16), parameter :: HEX = "0123456789ABCDEF"
+    type(ft_byte_builder_t) :: b
+    character(len=6) :: hex_tok
+    integer(int32) :: byte_i, hi, lo
+    real(real32) :: extra_scores(N_EXTRA)
+    integer(int32) :: extra_types(N_EXTRA)
+    integer :: i
+
+    call ft_buf_init(b, 16384_int64)
+    ! 0 tensors, 9 metadata KVs (vocab-only GGUF, like ggml-vocab-llama-spm.gguf)
+    call append_gguf_header(b, 3_int64, 0_int64, 9_int64, is_le)
+
+    call append_kv_header(b, "general.architecture", GGUF_TYPE_STRING, is_le)
+    call ft_buf_append_string(b, "llama", is_le)
+    call append_kv_header(b, "tokenizer.ggml.model", GGUF_TYPE_STRING, is_le)
+    call ft_buf_append_string(b, "llama", is_le)
+    call append_kv_header(b, "tokenizer.ggml.unknown_token_id", GGUF_TYPE_UINT32, is_le)
+    call ft_buf_append_u32(b, 0_int64, is_le)
+    call append_kv_header(b, "tokenizer.ggml.bos_token_id", GGUF_TYPE_UINT32, is_le)
+    call ft_buf_append_u32(b, 1_int64, is_le)
+    call append_kv_header(b, "tokenizer.ggml.eos_token_id", GGUF_TYPE_UINT32, is_le)
+    call ft_buf_append_u32(b, 2_int64, is_le)
+    call append_kv_header(b, "tokenizer.ggml.add_bos_token", GGUF_TYPE_BOOL, is_le)
+    call ft_buf_append_byte(b, 1_int8)
+
+    ! tokenizer.ggml.tokens (287 strings)
+    call append_kv_header(b, "tokenizer.ggml.tokens", GGUF_TYPE_ARRAY, is_le)
+    call ft_buf_append_u32(b, int(GGUF_TYPE_STRING, int64), is_le)
+    call ft_buf_append_i64(b, N_VOCAB, is_le)
+    call ft_buf_append_string(b, "<unk>", is_le)
+    call ft_buf_append_string(b, "<s>", is_le)
+    call ft_buf_append_string(b, "</s>", is_le)
+    do byte_i = 0_int32, 255_int32
+      hi = ishft(byte_i, -4) + 1_int32
+      lo = iand(byte_i, 15_int32) + 1_int32
+      hex_tok = "<0x" // HEX(hi:hi) // HEX(lo:lo) // ">"
+      call ft_buf_append_string(b, hex_tok, is_le)
+    end do
+    ! Extra tokens 259..286 (0-based IDs)
+    call ft_buf_append_string(b, SP, is_le)                ! 259: "▁"
+    call ft_buf_append_string(b, "h", is_le)               ! 260
+    call ft_buf_append_string(b, "e", is_le)               ! 261
+    call ft_buf_append_string(b, "l", is_le)               ! 262
+    call ft_buf_append_string(b, "o", is_le)               ! 263
+    call ft_buf_append_string(b, "w", is_le)               ! 264
+    call ft_buf_append_string(b, "r", is_le)               ! 265
+    call ft_buf_append_string(b, "d", is_le)               ! 266
+    call ft_buf_append_string(b, SP // "h", is_le)         ! 267
+    call ft_buf_append_string(b, SP // "he", is_le)        ! 268
+    call ft_buf_append_string(b, SP // "hel", is_le)       ! 269
+    call ft_buf_append_string(b, SP // "hell", is_le)      ! 270
+    call ft_buf_append_string(b, SP // "hello", is_le)     ! 271
+    call ft_buf_append_string(b, SP // "w", is_le)         ! 272
+    call ft_buf_append_string(b, SP // "wo", is_le)        ! 273
+    call ft_buf_append_string(b, SP // "wor", is_le)       ! 274
+    call ft_buf_append_string(b, SP // "worl", is_le)      ! 275
+    call ft_buf_append_string(b, SP // "world", is_le)     ! 276
+    call ft_buf_append_string(b, "a", is_le)               ! 277
+    call ft_buf_append_string(b, "b", is_le)               ! 278
+    call ft_buf_append_string(b, "c", is_le)               ! 279
+    call ft_buf_append_string(b, "ab", is_le)              ! 280 (tie score -1.0)
+    call ft_buf_append_string(b, "bc", is_le)              ! 281 (tie score -1.0)
+    call ft_buf_append_string(b, SP // "a", is_le)         ! 282 (lower score -5.0)
+    call ft_buf_append_string(b, E_ACUTE, is_le)           ! 283: UTF-8 U+00E9
+    call ft_buf_append_string(b, SP // E_ACUTE, is_le)     ! 284: "▁" + U+00E9
+    call ft_buf_append_string(b, "<|sys|>", is_le)         ! 285: CONTROL special
+    call ft_buf_append_string(b, "!", is_le)               ! 286
+
+    ! tokenizer.ggml.scores (287 f32s)
+    call append_kv_header(b, "tokenizer.ggml.scores", GGUF_TYPE_ARRAY, is_le)
+    call ft_buf_append_u32(b, int(GGUF_TYPE_FLOAT32, int64), is_le)
+    call ft_buf_append_i64(b, N_VOCAB, is_le)
+    call ft_buf_append_f32(b, 0.0_real32, is_le)
+    call ft_buf_append_f32(b, 0.0_real32, is_le)
+    call ft_buf_append_f32(b, 0.0_real32, is_le)
+    do byte_i = 0_int32, 255_int32
+      call ft_buf_append_f32(b, 0.0_real32, is_le)
+    end do
+    extra_scores = [ &
+      -10.0_real32, -10.0_real32, -10.0_real32, -10.0_real32, -10.0_real32, &
+      -10.0_real32, -10.0_real32, -10.0_real32, &
+      -4.0_real32, -3.0_real32, -2.0_real32, -1.5_real32, -0.5_real32, &
+      -4.0_real32, -3.0_real32, -2.0_real32, -1.5_real32, -0.5_real32, &
+      -10.0_real32, -10.0_real32, -10.0_real32, &
+      -1.0_real32, -1.0_real32, -5.0_real32, &
+      -8.0_real32, -2.0_real32, 0.0_real32, -10.0_real32 ]
+    do i = 1, N_EXTRA
+      call ft_buf_append_f32(b, extra_scores(i), is_le)
+    end do
+
+    ! tokenizer.ggml.token_type (287 i32s)
+    call append_kv_header(b, "tokenizer.ggml.token_type", GGUF_TYPE_ARRAY, is_le)
+    call ft_buf_append_u32(b, int(GGUF_TYPE_INT32, int64), is_le)
+    call ft_buf_append_i64(b, N_VOCAB, is_le)
+    call ft_buf_append_i32(b, 2_int32, is_le) ! UNKNOWN
+    call ft_buf_append_i32(b, 3_int32, is_le) ! CONTROL <s>
+    call ft_buf_append_i32(b, 3_int32, is_le) ! CONTROL </s>
+    do byte_i = 0_int32, 255_int32
+      call ft_buf_append_i32(b, 6_int32, is_le) ! BYTE
+    end do
+    extra_types = 1_int32 ! NORMAL
+    extra_types(27) = 3_int32 ! <|sys|> CONTROL
+    do i = 1, N_EXTRA
+      call ft_buf_append_i32(b, extra_types(i), is_le)
+    end do
+
+    call ft_buf_pad_to(b, 32_int64)
+    call ft_buf_write_file(b, path, status)
+    call ft_buf_free(b)
+  end subroutine ft_gen_synthetic_spm_gguf
 
   !> Write a truncated copy of src_path containing exactly new_len bytes.
   subroutine ft_fixture_truncate_file(src_path, dst_path, new_len, status)
