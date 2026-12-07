@@ -13,10 +13,14 @@ module ft_fixture_gen
                      GGUF_TYPE_FLOAT32, GGUF_TYPE_BOOL, GGUF_TYPE_STRING, &
                      GGUF_TYPE_ARRAY, GGUF_TYPE_UINT64, GGUF_TYPE_INT64, &
                      GGUF_TYPE_FLOAT64, GGML_TYPE_F32, GGML_TYPE_F16, &
-                     GGML_TYPE_BF16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0
+                     GGML_TYPE_BF16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, &
+                     GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K
   use ft_f16, only: ft_f16_encode_bytes, ft_bf16_encode_bytes
   use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES, &
                           ft_quantize_q8_0_bytes_ref, ft_quantize_q4_0_bytes_ref
+  use ft_kquants_ref, only: FT_QK_K, FT_Q4_K_BYTES, FT_Q5_K_BYTES, FT_Q6_K_BYTES, &
+                            ft_pack_q4_k_block_ref, ft_pack_q5_k_block_ref, &
+                            ft_pack_q6_k_block_ref
   use ft_bpe, only: ft_bpe_encode_bytes
   implicit none
   private
@@ -890,6 +894,12 @@ contains
       nb = int(n0 / FT_QK8_0, int64) * int(FT_Q8_0_BYTES, int64) * dims(2)
     case (GGML_TYPE_Q4_0)
       nb = int(n0 / FT_QK4_0, int64) * int(FT_Q4_0_BYTES, int64) * dims(2)
+    case (GGML_TYPE_Q4_K)
+      nb = int(n0 / FT_QK_K, int64) * int(FT_Q4_K_BYTES, int64) * dims(2)
+    case (GGML_TYPE_Q5_K)
+      nb = int(n0 / FT_QK_K, int64) * int(FT_Q5_K_BYTES, int64) * dims(2)
+    case (GGML_TYPE_Q6_K)
+      nb = int(n0 / FT_QK_K, int64) * int(FT_Q6_K_BYTES, int64) * dims(2)
     case default
       nb = 4_int64 * dims(1) * dims(2)
     end select
@@ -936,6 +946,33 @@ contains
       call ft_quantize_q4_0_bytes_ref(col_f32, n0, qbuf, 1_int64, is_le)
       call ft_buf_append_bytes(b, qbuf)
       deallocate (qbuf)
+    case (GGML_TYPE_Q4_K)
+      nb = int(n0 / FT_QK_K, int64) * int(FT_Q4_K_BYTES, int64)
+      allocate (qbuf(nb))
+      do i = 0, n0 / FT_QK_K - 1
+        call ft_pack_q4_k_block_ref(col_f32(i * FT_QK_K + 1:(i + 1) * FT_QK_K), &
+                                    qbuf, int(i, int64) * int(FT_Q4_K_BYTES, int64) + 1_int64, is_le)
+      end do
+      call ft_buf_append_bytes(b, qbuf)
+      deallocate (qbuf)
+    case (GGML_TYPE_Q5_K)
+      nb = int(n0 / FT_QK_K, int64) * int(FT_Q5_K_BYTES, int64)
+      allocate (qbuf(nb))
+      do i = 0, n0 / FT_QK_K - 1
+        call ft_pack_q5_k_block_ref(col_f32(i * FT_QK_K + 1:(i + 1) * FT_QK_K), &
+                                    qbuf, int(i, int64) * int(FT_Q5_K_BYTES, int64) + 1_int64, is_le)
+      end do
+      call ft_buf_append_bytes(b, qbuf)
+      deallocate (qbuf)
+    case (GGML_TYPE_Q6_K)
+      nb = int(n0 / FT_QK_K, int64) * int(FT_Q6_K_BYTES, int64)
+      allocate (qbuf(nb))
+      do i = 0, n0 / FT_QK_K - 1
+        call ft_pack_q6_k_block_ref(col_f32(i * FT_QK_K + 1:(i + 1) * FT_QK_K), &
+                                    qbuf, int(i, int64) * int(FT_Q6_K_BYTES, int64) + 1_int64, is_le)
+      end do
+      call ft_buf_append_bytes(b, qbuf)
+      deallocate (qbuf)
     case default
       do i = 1, n0
         call ft_buf_append_f32(b, col_f32(i), is_le)
@@ -972,6 +1009,13 @@ contains
         mod(n_heads, n_kv_heads) /= 0 .or. mod(n_embd, 32) /= 0 .or. mod(n_ff, 32) /= 0) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "invalid quantized synthetic Llama dimensions")
       return
+    end if
+    if (w_type == GGML_TYPE_Q4_K .or. w_type == GGML_TYPE_Q5_K .or. w_type == GGML_TYPE_Q6_K .or. &
+        out_type == GGML_TYPE_Q4_K .or. out_type == GGML_TYPE_Q5_K .or. out_type == GGML_TYPE_Q6_K) then
+      if (mod(n_embd, FT_QK_K) /= 0 .or. mod(n_ff, FT_QK_K) /= 0) then
+        status = ft_status_err(FT_ERR_INVALID_ARG, "K-quant synthetic dims must be multiples of 256")
+        return
+      end if
     end if
 
     kv_file = n_kv_heads * g_exp

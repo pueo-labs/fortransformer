@@ -10,11 +10,13 @@ module ft_model
                        FT_ERR_LIMIT
   use ft_gguf, only: ft_gguf_info_t, GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16, &
                      GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, &
+                     GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, &
                      ft_ggml_type_name, ft_gguf_inspect, ft_gguf_free, &
                      ft_gguf_get_string, ft_gguf_get_int64, ft_gguf_get_real64, &
                      ft_gguf_find_tensor, ft_gguf_read_tensor_f32, &
                      ft_gguf_read_tensor_bytes
   use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES
+  use ft_kquants_ref, only: FT_QK_K, FT_Q4_K_BYTES, FT_Q5_K_BYTES, FT_Q6_K_BYTES
   use ft_tokenizer, only: ft_tokenizer_t, ft_tokenizer_load_gguf, ft_tokenizer_free
   implicit none
   private
@@ -111,6 +113,9 @@ module ft_model
     real(real32), allocatable :: att_probs(:)
     real(real32), allocatable :: act_q8_scales(:)
     integer(int8), allocatable :: act_q8_vals(:)
+    real(real32), allocatable :: act_qk_scales(:)
+    integer(int8), allocatable :: act_qk_vals(:)
+    integer(int32), allocatable :: act_qk_bsums(:)
   end type ft_workspace_t
 
 contains
@@ -378,7 +383,7 @@ contains
     type(ft_workspace_t), intent(out) :: ws
     type(ft_hparams_t), intent(in) :: hp
     type(ft_status_t), intent(out) :: status
-    integer :: q_dim, kv_dim, n_pairs, max_in, max_q8_blocks
+    integer :: q_dim, kv_dim, n_pairs, max_in, max_q8_blocks, max_qk_blocks
 
     if (hp%n_embd <= 0 .or. hp%n_ff <= 0 .or. hp%n_vocab <= 0 .or. &
         hp%n_ctx <= 0 .or. hp%n_heads <= 0 .or. hp%n_kv_heads <= 0 .or. &
@@ -392,6 +397,7 @@ contains
     n_pairs = hp%n_rot / 2
     max_in  = max(hp%n_embd, max(hp%n_ff, q_dim))
     max_q8_blocks = max(1, (max_in + FT_QK8_0 - 1) / FT_QK8_0)
+    max_qk_blocks = max(1, (max_in + FT_QK_K - 1) / FT_QK_K)
 
     allocate (ws%x(hp%n_embd))
     allocate (ws%xb(hp%n_embd))
@@ -410,6 +416,9 @@ contains
     allocate (ws%att_probs(hp%n_ctx))
     allocate (ws%act_q8_scales(max_q8_blocks))
     allocate (ws%act_q8_vals(max_q8_blocks * FT_QK8_0))
+    allocate (ws%act_qk_scales(max_qk_blocks))
+    allocate (ws%act_qk_vals(max_qk_blocks * FT_QK_K))
+    allocate (ws%act_qk_bsums(max_qk_blocks * 16))
 
     ws%n_embd  = hp%n_embd
     ws%n_ff    = hp%n_ff
@@ -443,6 +452,9 @@ contains
     if (allocated(ws%att_probs)) deallocate (ws%att_probs)
     if (allocated(ws%act_q8_scales)) deallocate (ws%act_q8_scales)
     if (allocated(ws%act_q8_vals)) deallocate (ws%act_q8_vals)
+    if (allocated(ws%act_qk_scales)) deallocate (ws%act_qk_scales)
+    if (allocated(ws%act_qk_vals)) deallocate (ws%act_qk_vals)
+    if (allocated(ws%act_qk_bsums)) deallocate (ws%act_qk_bsums)
   end subroutine ft_workspace_free
 
   subroutine read_required_pos_i64(info, key, max_val, val, status)
@@ -571,6 +583,26 @@ contains
       exp_bytes = int(n0 / FT_QK4_0, int64) * blk_bytes * int(n1, int64)
       if (info%tensors(tidx)%n_bytes /= exp_bytes) then
         status = ft_status_err(FT_ERR_FORMAT, "unexpected byte size for quantized tensor: " // name)
+        return
+      end if
+      call ft_gguf_read_tensor_bytes(info, tidx, w%raw, status)
+    case (GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K)
+      if (mod(n0, FT_QK_K) /= 0) then
+        status = ft_status_err(FT_ERR_FORMAT, &
+          "K-quant tensor inner dim is not a multiple of 256: " // name)
+        return
+      end if
+      select case (gtype)
+      case (GGML_TYPE_Q4_K)
+        blk_bytes = int(FT_Q4_K_BYTES, int64)
+      case (GGML_TYPE_Q5_K)
+        blk_bytes = int(FT_Q5_K_BYTES, int64)
+      case default
+        blk_bytes = int(FT_Q6_K_BYTES, int64)
+      end select
+      exp_bytes = int(n0 / FT_QK_K, int64) * blk_bytes * int(n1, int64)
+      if (info%tensors(tidx)%n_bytes /= exp_bytes) then
+        status = ft_status_err(FT_ERR_FORMAT, "unexpected byte size for K-quant tensor: " // name)
         return
       end if
       call ft_gguf_read_tensor_bytes(info, tidx, w%raw, status)

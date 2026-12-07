@@ -85,7 +85,7 @@ module fortransformer
             ft_compare_logits, ft_t2_matvec_bound, &
             ft_tie_class_name, ft_parity_print_report
 
-  character(len=*), parameter :: version = "0.6.0-dev"
+  character(len=*), parameter :: version = "0.7.0-dev"
 
 contains
 
@@ -94,7 +94,7 @@ contains
     character(len=:), allocatable :: text
 
     text = "fortransformer " // version // &
-           " (Wave 6: F32/F16/BF16/Q8_0/Q4_0 weights & F16 KV cache, 100% Fortran 2018)"
+           " (Wave 7: F32/F16/BF16/Q8_0/Q4_0/Q4_K/Q5_K/Q6_K & F16 KV, 100% Fortran 2018)"
   end function banner
 
 end module fortransformer
