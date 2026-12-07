@@ -51,52 +51,59 @@ Every wave from 3 onward is checked up the same ladder, in this order. Comparing
 
 **Exit:** on stories260K and stories15M, per-op dumps and final logits meet stated tolerances, and greedy output for 20 prompts of 256 tokens is identical to llama.cpp in the reference configuration, with any ties listed.
 
-## Wave 4: byte-level BPE and grouped-query attention
+## Wave 4: Q8_0 and Q4_0
+
+- Comes next because stories15M already has Q8_0 and Q4_0 variants and uses the SentencePiece tokenizer from Wave 2, so quantized models become usable without waiting for BPE, GQA or a full F16 weight path.
+- F16-to-F32 elemental decode of block scales, using `ibits`, `ishft` and `transfer`, with an exhaustive or boundary-complete test. This is only the scale decoder, not an F16 weight or KV-cache path.
+- Fused dequantize-and-dot kernels. Activations are quantized to Q8_0 the way llama.cpp does it, because "dequantize to float and multiply" does not compute what llama.cpp computes on quantized weights.
+- Unpack blocks with `ibits`, `ishft`, `iand` and `transfer`. There are no unsigned types in standard Fortran: widen bytes before shifting, and do not use `-funsigned`.
+
+**Exit:** greedy parity on stories15M Q8_0 and Q4_0 against llama.cpp in the F32-KV reference configuration, with the parity ladder and tie rule applied.
+
+## Wave 5: byte-level BPE and grouped-query attention
 
 - Byte-level BPE with hand-written pre-tokenizer scanners (no regex engine) and a generated Unicode category table pinned to the version llama.cpp uses.
 - Grouped-query attention, tied embeddings, and a hard-coded chat template for one instruct model.
 
 **Exit:** the paired vocabulary tests for each BPE family supported pass, and the Wave 3 parity table is published for one small GQA fixture model.
 
-## Wave 5: half-precision weights and KV cache
+## Wave 6: half-precision weights and KV cache
 
-- F16 and BF16 weights, F16 KV cache with round-to-nearest-even conversion, tested exhaustively.
+- F16 and BF16 weights, F16 KV cache with round-to-nearest-even conversion, tested exhaustively. Reuses the Wave 4 scale decoder.
 
 **Exit:** parity against llama.cpp's default configuration (F16 KV cache).
 
-## Wave 6: quantization
+## Wave 7: K-quant weights
 
-- Q8_0 and Q4_0 first, then Q4_K together with Q6_K, because a `Q4_K_M` file contains several tensor types.
-- Fused dequantize-and-dot kernels. Activations are quantized to the dot-product type llama.cpp uses for each weight type, because "dequantize to float and multiply" does not compute what llama.cpp computes on quantized weights.
-- Unpack blocks with `ibits`, `ishft`, `iand` and `transfer`. There are no unsigned types in standard Fortran: widen bytes before shifting, and do not use `-funsigned`.
+- Q4_K together with Q6_K, because a `Q4_K_M` file contains several tensor types. Activations quantized to Q8_K for the K-quant dot-product type.
 
-**Exit:** greedy parity on the quantized stories15M variants and one K-quant model, and KL divergence against llama.cpp's own run of the same file reported.
+**Exit:** greedy parity on one K-quant model, and KL divergence against llama.cpp's own run of the same file reported.
 
-## Wave 7: single-core speed
+## Wave 8: single-core speed
 
 - Vectorizable loops (compiler vectorization reports read each time), load-time repacking, cache blocking for prefill. Those standard-Fortran steps come before any compiler-specific flags or later extras.
 - The reference and parity build does not use `-ffast-math`. `-O3` and `-march=native` may be used in speed measurements. A labeled speed-only row may add `-ffast-math` (or similar contraction flags) only if that row still prints its parity status; it is never the published default.
 - The plain intrinsic version of each kernel is the baseline. A hand-tuned kernel is kept only if it beats the baseline by a margin stated in advance, on every supported compiler, with parity unchanged. Otherwise it is deleted and the result is reported. llama.cpp's hand-written SIMD is expected to stay ahead of naive loops; that is not a reason to relax the language rule or the parity gate.
 - `fortransformer bench` prints prompt-processing and token-generation columns like `llama-bench`, plus the fraction of measured memory bandwidth achieved.
 
-**Exit:** `docs/benchmarks.md` reports one-thread numbers as a share of llama.cpp on the same CPU, with the full method (CPU, memory, compiler and flags, llama.cpp commit and build, file hash, five or more runs with spread) and the parity status of the build.
+**Exit:** `docs/benchmarks.md` publishes a reproducible one-thread table: the same GGUF and the same machine, with a column for llama.cpp and a column for each of gfortran, Flang, and ifx or nvfortran when they are available. Every row carries its compiler, flags, file hash, llama.cpp commit, run-to-run spread and parity status. The README quotes only numbers that table supports.
 
-## Wave 8: multi-core with standard Fortran only
+## Wave 9: multi-core with standard Fortran only
 
 - A spike comes first (see the open item below): does `do concurrent` actually run on several threads under each compiler, with which flags, and what does a coarray version cost?
 - Then threads partition output rows and never an inner reduction, so no `reduce` is needed.
 - `do concurrent` and single-machine coarrays compared against each other.
 
-**Exit:** threads-versus-tokens-per-second curves for both variants and for llama.cpp, with the share of llama.cpp shown at every thread count, and parity re-verified for each variant.
+**Exit:** the Wave 8 table is extended with threads-versus-tokens-per-second curves for both variants and for llama.cpp, with the share of llama.cpp shown at every thread count, and parity re-verified for each variant and compiler.
 
-## Wave 9: sampling and chat
+## Wave 10: sampling and chat
 
 - Own seeded random number generator (the standard's `random_number` is processor dependent, so streams differ by compiler), temperature, top-k, top-p, min-p, repetition penalty, optionally Gumbel-max so that sampled runs reuse the greedy parity machinery.
 - Interactive terminal chat for one instruct model.
 
 **Exit:** the same seed gives byte-identical output across two runs and two compilers, sampler unit tests check filtered distributions against exact expected values. Parity with llama.cpp's sampler chain is explicitly not a goal.
 
-## Wave 10: reproducibility contract
+## Wave 11: reproducibility contract
 
 - State exactly what is claimed: for a given model file, compiler and instruction set, output does not depend on thread count or batch composition.
 - Fixed reduction order for dot products and sums, no fast-math, no uncontrolled fused multiply-add, own `exp` where the system math library differs.
@@ -107,13 +114,16 @@ Every wave from 3 onward is checked up the same ladder, in this order. Comparing
 
 ## Open items
 
-- **Compiler floor for parallel work.** The scaffold builds with gfortran 14, but `do concurrent` locality specifiers need gfortran 15 or newer. Decide the minimum version when Wave 8 starts.
-- **Flang and `do concurrent`.** Decided: compile-only flags that parallelize standard `do concurrent`, such as Flang's `-fopenmp -fdo-concurrent-to-openmp=host`, are allowed under the language rule, because no OpenMP appears in the source. The Wave 8 spike records every such flag and where it is used, so builds stay reproducible.
+- **Compiler floor for parallel work.** The scaffold builds with gfortran 14, but `do concurrent` locality specifiers need gfortran 15 or newer. Decide the minimum version when Wave 9 starts.
+- **Flags that parallelize `do concurrent`.** Decided: compile-only flags that parallelize standard `do concurrent` are allowed. Known host flags, each of which is required (none of these compilers does it with no flag): gfortran `-ftree-parallelize-loops` (observed on 14.2; 15 and 16 unverified), ifx `-parallel` with `-O2` or `-O3`, nvfortran `-stdpar=multicore` (bare `-stdpar` targets a GPU and is a non-goal), Flang `-fopenmp -fdo-concurrent-to-openmp=host`. The Wave 9 spike records every flag actually used.
 - **Language rule enforcement.** Make the build check the rule instead of trusting it.
 - **Parity configuration.** Pin the llama.cpp commit when Wave 1 starts.
 
 ## Later, maybe
 
+- Release binaries from a tagged GitHub Actions build, for Linux x86_64 and macOS arm64, on the hosted runners the public repository already uses. A fully static binary is a quality goal, not a requirement, if a compiler cannot link libgfortran statically in a clean way.
+- A Homebrew tap, if someone wants to maintain one. It is not required to finish any wave.
+- Once greedy parity exists, a short README recording of token streaming next to llama.cpp on the same model, with tokens per second shown and the parity status noted.
 - Per-layer introspection hooks (residual stream at each layer through the output head) as an extension of `--dump-ops`.
 - A short guided tour in `docs/` of how each kernel maps to its equation.
 - Safetensors as a second input format.

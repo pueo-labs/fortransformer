@@ -50,6 +50,12 @@ What that means in practice:
 - **No libraries.** No fpm dependencies, no BLAS, no vendored code.
 - **The standard version is checked, not assumed.** Everything in the tree today (`newunit=`, `error stop`, `access="stream"`, BOZ constants as arguments of `int`) is Fortran 2008 or earlier and compiles with `gfortran -std=f2018`. Two things to know: `do concurrent` locality specifiers (`local`, `local_init`, `shared`, `default(none)`) are Fortran 2018 but need gfortran 15 or newer, and the `reduce` locality specifier is **Fortran 2023**, so it is not used. If a feature ever genuinely needs Fortran 2023, this rule gets amended in the open instead of quietly bent. Sources are in [docs/research.md](docs/research.md).
 
+## Coding rules for hot paths
+
+- Prefer `pure` and `elemental` procedures where the work allows it.
+- Dummy arrays on tight loops are `contiguous`, with explicit `intent(in)`, `intent(out)` or `intent(inout)`, so the compiler can assume the arguments do not alias and can vectorize.
+- Explicit kinds from `iso_fortran_env`. `implicit none` is already required by the manifest.
+
 ## Goals
 
 - **100% Fortran in the product.** No C, C++, Rust, Python or CUDA source in `src/`, `app/` or `test/`. Reference tools used to check results may be anything, but they are never shipped or required to build or run.
