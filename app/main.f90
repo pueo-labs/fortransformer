@@ -186,7 +186,7 @@ contains
     integer :: idx, max_new, ios, chat_fmt
     integer(int32) :: kv_mode
     integer(int64) :: seed
-    logical :: add_bos, show_trace, dump_ops, use_opt, use_par, plain_mode, has_sys
+    logical :: add_bos, show_trace, dump_ops, use_opt, use_par, plain_mode, has_sys, det_mode
     character(len=:), allocatable :: a, val_s, model_path, prompt_text, sys_msg
     character(len=:), allocatable :: p1, p2, detok_gen, detok_all
     type(ft_model_t) :: model
@@ -206,6 +206,7 @@ contains
     use_par = .false.
     plain_mode = .false.
     has_sys = .false.
+    det_mode = .false.
     chat_fmt = 0
     kv_mode = FT_KV_F32
     max_new = 16
@@ -230,6 +231,8 @@ contains
         sp%use_gumbel = .true.; idx = idx + 1
       else if (a == "--plain") then
         plain_mode = .true.; idx = idx + 1
+      else if (a == "--deterministic") then
+        det_mode = .true.; idx = idx + 1
       else if (a == "--max-tokens") then
         if (idx + 1 > total_args) call print_usage_and_fail()
         call get_arg_alloc(idx + 1, val_s)
@@ -334,10 +337,11 @@ contains
     if (dump_ops) then
       call ft_generate_sampled_ref(model, kv, ws, prompt_ids, max_new, sp, rng, gen_ids, st, &
                                    dump_unit=output_unit, first_trace=trace, &
-                                   use_opt=use_opt, use_par=use_par)
+                                   use_opt=use_opt, use_par=use_par, deterministic=det_mode)
     else
       call ft_generate_sampled_ref(model, kv, ws, prompt_ids, max_new, sp, rng, gen_ids, st, &
-                                   first_trace=trace, use_opt=use_opt, use_par=use_par)
+                                   first_trace=trace, use_opt=use_opt, use_par=use_par, &
+                                   deterministic=det_mode)
     end if
     if (.not. ft_is_ok(st)) then
       call ft_workspace_free(ws); call ft_kv_cache_free(kv)
@@ -428,6 +432,8 @@ contains
         use_par = .true.; idx = idx + 1
       else if (a == "--plain") then
         plain_mode = .true.; idx = idx + 1
+      else if (a == "--deterministic") then
+        det_mode = .true.; idx = idx + 1
       else if (a == "--max-tokens") then
         if (idx + 1 > total_args) call print_usage_and_fail()
         call get_arg_alloc(idx + 1, val_s)

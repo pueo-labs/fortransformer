@@ -12,6 +12,8 @@ module fortransformer
                     ft_f32_to_f16_bits, ft_f16_decode_bytes, ft_f16_encode_bytes, &
                     ft_bf16_bits_to_f32, ft_f32_bits_to_bf16_bits, &
                     ft_f32_to_bf16_bits, ft_bf16_decode_bytes, ft_bf16_encode_bytes
+  use ft_math_portable, only: ft_exp_portable, ft_silu_portable, &
+                              ft_swiglu_portable, ft_softmax_portable
   use ft_gguf, only: ft_gguf_kv_t, ft_gguf_tensor_t, ft_gguf_info_t, &
                      ft_gguf_split_t, ft_ggml_type_info, ft_ggml_type_name, &
                      ft_gguf_inspect, ft_gguf_inspect_split, ft_gguf_free, &
@@ -67,6 +69,7 @@ module fortransformer
             ft_f32_to_f16_bits, ft_f16_decode_bytes, ft_f16_encode_bytes, &
             ft_bf16_bits_to_f32, ft_f32_bits_to_bf16_bits, &
             ft_f32_to_bf16_bits, ft_bf16_decode_bytes, ft_bf16_encode_bytes
+  public :: ft_exp_portable, ft_silu_portable, ft_swiglu_portable, ft_softmax_portable
   public :: ft_gguf_kv_t, ft_gguf_tensor_t, ft_gguf_info_t, ft_gguf_split_t
   public :: ft_ggml_type_info, ft_ggml_type_name, ft_gguf_inspect, &
             ft_gguf_inspect_split, ft_gguf_free, ft_gguf_split_free, &
@@ -104,7 +107,7 @@ module fortransformer
             ft_stream_probe, ft_bench_compute_stats, ft_bench_print_table
   public :: ft_repack_w_gpu_f32, ft_matvec_f32_gpu_dc
 
-  character(len=*), parameter :: version = "0.11.0-dev"
+  character(len=*), parameter :: version = "0.12.0-dev"
 
 contains
 
@@ -113,7 +116,7 @@ contains
     character(len=:), allocatable :: text
 
     text = "fortransformer " // version // &
-           " (Wave 11: xoshiro128** RNG, K14 sampler & chat CLI, 100% Fortran 2018)"
+           " (Wave 12: portable exp & bitwise reproducibility, 100% Fortran 2018)"
   end function banner
 
 end module fortransformer
