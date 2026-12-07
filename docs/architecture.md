@@ -1,0 +1,179 @@
+# Architecture and engineering standards
+
+This document defines how `fortransformer` is structured as a 100% standard Fortran 2018 library and CLI: the module dependency graph, public library contract, error handling, memory and workspace ownership, GPU-safe kernel placement, `fpm.toml` profiles, automated language-rule enforcement, and cross-platform rules for Linux and Windows.
+
+Mathematical specifications live in [docs/math.md](math.md). Binary GGUF parsing rules live in [docs/gguf.md](gguf.md). Parity measurement and fixtures live in [docs/parity.md](parity.md).
+
+## 1. Design principles
+
+1. **100% Fortran across product, tests, fixture generation and rule auditing.** Everything under `src/`, `app/` and `test/` is standard Fortran 2018 (`-std=f2018`). Even the synthetic GGUF fixture generator (Issue [#12](https://github.com/pueo-labs/fortransformer/issues/12)) and the source-level language-rule checker (Issue [#10](https://github.com/pueo-labs/fortransformer/issues/10)) are written in standard Fortran and built by `fpm`. External reference tools (`llama.cpp`, `gguf_dump.py`) exist only as development-time oracles and are never required to build, test or run.
+2. **Library first, thin CLI on top.** The inference engine is a reusable `fpm` library under `src/`. `app/main.f90` only parses CLI arguments, calls public library procedures, prints formatted summaries, and maps library status codes to process exit codes.
+3. **Zero heap allocations in the token decode loop.** All activation buffers, attention scratch arrays and KV caches are allocated once when a session or workspace is initialized and reused across every decode step.
+4. **No `error stop` in library code.** Library procedures under `src/` never abort the host process. Every fallible operation returns a structured `type(ft_status_t)` containing an integer status code and an actionable diagnostic message. Only `app/` and `test/` call `error stop` or exit non-zero.
+5. **Two explicit compute paths, one oracle.** The slow, parenthesized sequential reference path (`ft_kernels_ref`) is kept permanently as the correctness oracle. Optimized CPU paths (`do concurrent`, blocked, multi-accumulator, coarrays) and GPU offload builds are verified against the reference path under class T2 before any throughput number is reported.
+6. **Same-module `pure` kernels for directive-free GPU offload.** Offload compilers (`nvfortran`, `amdflang`, `ifx`) restrict or require directives for external procedure calls inside `do concurrent` loops. Hot-path inner routines stay `pure` inside the same module as their `do concurrent` driver, with no polymorphism (`class(*)`) or `pointer` variables in any kernel loop body.
+
+## 2. Repository layout
+
+```text
+fortransformer/
+  fpm.toml                     # Package manifest, zero dependencies, compiler profiles
+  src/
+    fortransformer.f90         # Public library facade (re-exports public API only)
+    core/
+      ft_kinds.f90             # Named iso_fortran_env kinds and numeric constants
+      ft_status.f90            # Structured error codes and status_t helpers
+      ft_bytes.f90             # K0: unsigned-safe byte/word/endian/stream primitives
+      ft_f16.f90               # K1: binary16 and bfloat16 codecs
+    format/
+      ft_gguf.f90              # GGUF v3 header, metadata, tensor table, split loader
+      ft_utf8.f90              # Reference lead-byte UTF-8 table + strict decoder
+      ft_tokenizer.f90         # K16: SentencePiece heap/hash table; later BPE scanners
+      ft_chat.f90              # K17: hard-coded chat templates
+    kernels/
+      ft_kernels_ref.f90       # K3, K4, K7-K13: slow exact reference path (zero intrinsics)
+      ft_kernels_opt.f90       # Optimized CPU/GPU kernels (do concurrent, blocked, repack)
+      ft_quant.f90             # K2, K5, K6: block decoders, activation quant, fused dots
+    engine/
+      ft_kv_cache.f90          # K10: F32 / F16 KV cache (position-last contiguous layout)
+      ft_model.f90             # Model weights, config, pre-allocated workspace ownership
+      ft_forward.f90           # Prefill/decode forward pass + opt-in dump/trace hooks
+      ft_sampler.f90           # K14, K15: xoshiro128** RNG and sampling pipeline
+    verify/
+      ft_parity.f90            # T0-T3 metrics, flip-lemma tie classifier, parity summary
+      ft_bench.f90             # K18: system_clock harness, STREAM bandwidth probe, pp/tg
+      ft_fixture_gen.f90       # 100% Fortran synthetic GGUF and workload fixture builder
+  app/
+    main.f90                   # Thin CLI: info, tokenize, run, bench, verify
+  test/
+    check.f90                  # Offline smoke and unit test driver (zero dependencies)
+    test_language_rule.f90     # 100% Fortran static checker enforcing the language rule
+    test_*.f90                 # Per-module unit tests added wave by wave
+  bench/                       # Standalone spikes (Wave 9 CPU parallel, Wave 10 GPU)
+  docs/                        # Design, math, research, parity, heritage, benchmarks
+```
+
+Modules are introduced only in the wave that needs them; no empty stub modules are committed ahead of their wave.
+
+## 3. Module dependency DAG
+
+Dependencies flow strictly downward from Layer 5 to Layer 0. No circular dependencies are permitted.
+
+```mermaid
+flowchart TD
+  CLI["app/main.f90 (CLI)"] --> FACADE["fortransformer (Public API)"]
+  FACADE --> ENGINE["Layer 3: ft_model, ft_kv_cache, ft_forward, ft_sampler"]
+  FACADE --> FORMAT["Layer 1: ft_gguf, ft_tokenizer, ft_chat"]
+  FACADE --> VERIFY["Layer 4: ft_parity, ft_bench, ft_fixture_gen"]
+  ENGINE --> KERNELS["Layer 2: ft_kernels_ref, ft_kernels_opt, ft_quant"]
+  ENGINE --> FORMAT
+  VERIFY --> FORMAT
+  VERIFY --> ENGINE
+  KERNELS --> CORE["Layer 0: ft_kinds, ft_status, ft_bytes, ft_f16"]
+  FORMAT --> CORE
+```
+
+### Resolving the small-module vs. GPU-offload tension
+
+`ROADMAP.md` calls for small, readable kernel contracts while Wave 10 requires `do concurrent` loops to call only `pure` procedures visible in the same module (avoiding `!$omp declare target`). Both constraints are satisfied together by organizing Layer 2 as follows:
+
+- `ft_kernels_ref` holds the complete slow, sequential reference kernels (K3, K4, K7 through K13) with zero calls to `matmul`, `dot_product` or `sum`. Each kernel is a self-contained `pure` procedure with its equation and llama.cpp reference line in its header comment.
+- `ft_kernels_opt` holds the `do concurrent` and blocked kernel drivers together with any `pure` helper routines they invoke, all in the same module (or separated into Fortran 2008/2018 `submodule` files only if verified not to break offload compilers in Wave 10 spikes; default is a single cohesive module so every compiler sees the full body without directives).
+- `ft_quant` similarly places each quantized block unpacker (`pure`) in the same module as its fused `do concurrent` quantized matvec driver.
+- `ft_forward` selects the reference path or optimized path explicitly via a configuration flag, never by silent compile-time substitution.
+
+## 4. Public fpm library API contract
+
+To satisfy Issue [#12](https://github.com/pueo-labs/fortransformer/issues/12) (an embeddable Fortran library tested by an out-of-tree `fpm` consumer), `src/fortransformer.f90` exports a compact, stable public surface:
+
+- **Lifecycle:**
+  - `ft_model_load(path, model, status, max_bytes)`: bounded stream-I/O load of a local GGUF (or split sequence); rejects unsupported architectures, tensor types or oversized allocations cleanly.
+  - `ft_model_free(model)`: deterministic release of all allocatable buffers.
+  - `ft_session_init(model, max_context, session, status)` and `ft_session_free(session)`: allocates KV cache and scratch workspace once for a declared context cap.
+- **Inspection and tokenization:**
+  - `ft_gguf_inspect(path, summary, status)`: parses header, metadata and tensor table without loading tensor weights.
+  - `ft_tokenize(model, text, add_bos, parse_special, token_ids, status)`
+  - `ft_detokenize(model, token_ids, text, status)`
+- **Execution and generation:**
+  - `ft_forward_step(model, session, token_id, pos, logits, status, trace)`
+  - `ft_generate(model, session, prompt_ids, opts, on_token, stats, status)`: explicit `max_new_tokens`, `max_context`, `seed`, optional per-token callback `on_token(token_id, piece, cancel)` supporting clean cancellation between steps without aborting.
+- **Diagnostics (opt-in):**
+  - Default runs emit no per-op dumps. Passing an opt-in trace/callback structure enables `--dump-ops` (per-op tensor summaries for llama.cpp parity) or the one-token inspector (token IDs, one chosen intermediate checkpoint, winning vs. runner-up logits).
+
+## 5. Error handling and safety boundaries
+
+Untrusted or malformed GGUF files must never crash, hang or trigger an out-of-bounds read or absurd allocation.
+
+```fortran
+type, public :: ft_status_t
+  integer(int32) :: code = FT_OK
+  character(len=:), allocatable :: message
+end type ft_status_t
+```
+
+Standard error codes (in `ft_status`):
+- `FT_OK = 0`
+- `FT_ERR_IO`: file open/read failure or unexpected EOF
+- `FT_ERR_TRUNCATED`: file ended before the declared field or tensor span
+- `FT_ERR_FORMAT`: bad magic, corrupt UTF-8 where strict decoding is required, misaligned offset, overlapping or out-of-bounds tensor span
+- `FT_ERR_UNSUPPORTED`: unsupported GGUF version (e.g. v2), nested metadata array, unknown architecture, unsupported tensor type, or unsupported tokenizer pre-tokenizer
+- `FT_ERR_LIMIT`: allocation cap exceeded, integer overflow in size calculation, or prompt plus generation exceeds declared context
+- `FT_ERR_INVALID_ARG`: null/unloaded model, negative position, invalid sampler parameter
+- `FT_ERR_CANCELLED`: caller requested clean stop between generation steps
+
+Mandatory safety rules on all untrusted input:
+1. Check `file_size` once via `inquire(unit=u, size=file_size)` in `int64` before allocating buffers.
+2. Perform all element-count and byte-offset arithmetic in `int64` with explicit overflow guards before multiplying dimensions.
+3. Verify `pos + needed_bytes <= file_size` before reading or allocating any string, metadata array or tensor buffer.
+4. Reject any `uint64` field with bit 63 set (`val < 0_int64`) cleanly with `FT_ERR_LIMIT`.
+
+## 6. Fortran 2018 coding standards
+
+Every file in `src/`, `app/` and `test/` follows these rules:
+
+- **Strict typing and visibility:** `implicit none` in every module and program; `fpm.toml` enforces `implicit-typing = false` and `implicit-external = false`. Modules declare `private` at the top and list every exported symbol in `public :: ...`.
+- **Explicit kinds:** all numeric declarations use `int8`, `int16`, `int32`, `int64`, `real32`, `real64` from `use, intrinsic :: iso_fortran_env`. Never use `real*4`, `double precision`, or bare `real`/`integer` for binary or numerical data.
+- **Explicit `only:` imports:** every `use` statement uses an `only:` list so symbol origins are obvious at a glance.
+- **Explicit `intent` and `contiguous`:** every dummy argument declares `intent(in)`, `intent(out)` or `intent(inout)`. Every hot-path array dummy argument uses assumed-shape `(:)` / `(:,:)` with `contiguous` so the compiler knows stride-1 layout and avoids copy-in/copy-out temporaries.
+- **`pure` and `elemental` by default:** mark numerical helpers `pure` or `elemental`. Never add I/O inside a kernel; diagnostics flow out through optional buffers or caller-level callbacks.
+- **No unsigned compiler extensions:** widen signed bytes with `iand(int(b, int32), 255_int32)` and mask 32-bit unsigned arithmetic in `int64` with `iand(x, z"FFFFFFFF"_int64)`. Never use `-funsigned`.
+- **Explicit parentheses on reference sums and products:** preserve rounding order explicitly as specified in [docs/math.md](math.md).
+- **Zero compiler warnings:** default CI builds must be clean under `gfortran -std=f2018 -Wall -Wextra -Wimplicit-interface -Wunused -Wconversion`. Kernel modules are also audited with `-Warray-temporaries` to catch hidden array copies.
+- **Documentation headers:** every module and kernel procedure starts with `!>` doc comments stating its contract, equation (for kernels), index convention (1-based Fortran vs. 0-based GGUF/llama.cpp), and pinned reference citation where applicable.
+- **Clean attribution and typography:** no AI or tool attribution anywhere in source, comments, docs, commits, PRs or issues; no em dashes, en dashes or emoji in repository text.
+
+## 7. Build profiles and language-rule enforcement
+
+With `fpm` v0.13.0+ and v0.14.0 (`[features]` and `[profiles]`), compiler flags stay declarative in `fpm.toml` with zero Makefiles or CMake files for the Fortran product:
+
+- **Default build (`fpm build` / `fpm test`):** standard Fortran 2018, zero dependencies, no C, no OpenMP directives, no extras module, no `-ffast-math`.
+- **Reference profile (`--profile reference`):** `-std=f2018 -O2 -ffp-contract=off -Wall -Wextra -Warray-temporaries` (for gfortran; equivalent strict flags per compiler). Used to generate and verify bit-exact/T0-T1 parity runs.
+- **Release CPU profile (`--profile release`):** `-O3 -march=native` (x86-64) or `-O3 -mcpu=native` (ARM64), still without `-ffast-math`.
+- **Labeled fast / multicore / GPU profiles:** opt-in profiles added in Waves 8, 9 and 10 carrying explicit compiler-only parallelization or offload flags (such as Flang's `-fopenmp -fdo-concurrent-to-openmp=host`, `ifx -parallel`, `nvfortran -stdpar=multicore` or `-stdpar=gpu`), each documented in [docs/research.md](research.md) section 8.
+- **Optional extras module (off by default):** if an optional extras feature is ever added later, it lives in a single clearly isolated module enabled only by an opt-in `fpm` feature that is never part of the default build.
+
+### Automated 100% Fortran language-rule auditor (Issue #10)
+
+Instead of relying only on shell scripts, `test/test_language_rule.f90` (run automatically by `fpm test` and CI) reads every `.f90` file under `src/`, `app/`, `test/` and `fpm.toml` using standard Fortran I/O and fails with a non-zero exit if any rule is broken:
+
+1. **Banned in default source (outside any opt-in extras module):** `iso_c_binding`, `bind(c)`, `!$omp`, `!$acc`, `omp_lib`, `cutensorex`, vendor `convert=` in `open(...)`.
+2. **Banned in `fpm.toml` and CI workflows:** `[dependencies]` table entries, `-fexternal-blas`, `-fexternal-blas64`, `-qmkl`, `-mkl`, `-cudalib`, `-funsigned`, `-qopt-matmul` (unless explicitly disabled).
+3. **Banned in reference-path modules (`ft_kernels_ref`):** calls to `matmul(`, `dot_product(`, `sum(`.
+4. **Compiler strictness gate in CI:** run `gfortran -std=f2018 -Wall -Wextra -Warray-temporaries` across all `src/`, `app/` and `test/` files.
+
+## 8. 100% Fortran synthetic fixture generator (Issue #12)
+
+Default `fpm test` must run completely offline with no Python, no network access, no downloaded GGUF weights and no llama.cpp binary. `src/verify/ft_fixture_gen.f90` (and its developer test driver) generates deterministic test artifacts directly in standard Fortran using `access="stream"`:
+
+- **GGUF format fixtures:** valid miniature GGUF v3 files in both little-endian and big-endian byte order exercising all 13 metadata types (`0..12`), non-default alignments (`64`, `128`), asymmetric 2D tensors (`[5, 3]`) that immediately catch accidental transposition, multi-shard split metadata, and deterministic mutated copies truncated at every field boundary or injected with absurd counts/string lengths.
+- **Numerical fixtures:** tiny hand-audited models and analytical inputs (exact binary16 all-65,536 decode table, binary32-to-binary16 rounding boundaries, exact small-integer asymmetric matvec test vectors `[1,2,4,8,16]`, `[-3,5,0,1,2]`, `[7,-1,3,0,-4]`, synthetic 8:4 and 15:5 GQA tests, exact SentencePiece equal-score tie tests).
+- **Useful offline workload fixtures (Wave 13 / Issue #12):** deterministic synthetic maintenance notes generated from structured latent records using our own portable `xoshiro128**` PRNG (never compiler-dependent `random_number`), with separate development and held-out template families and separate answer keys.
+
+## 9. Cross-platform development (Linux primary, Windows compatible)
+
+Primary development, benchmarking and CI run on **Linux** (GCC 16.2 / LLVM Flang 23.1.7 / fpm 0.14.0), while checkouts and local editing also occur on **Windows**:
+
+- **Line endings:** commit a `.gitattributes` file enforcing `text=auto eol=lf` for `.f90`, `.toml`, `.md`, `.yml`, `.sh` so Windows checkouts never introduce CRLF diffs or break text-scanning tests.
+- **Stream I/O:** binary GGUF reads and writes use `access="stream", form="unformatted"` with explicit byte-level decoding, which behaves identically on Linux, macOS and Windows.
+- **Paths and CLI:** avoid hardcoded `/` path construction inside `src/`; accept user-supplied file paths verbatim via `get_command_argument` and avoid shell assumptions in `src/`.
+- **Compiler parity on Linux:** benchmarks, llama.cpp oracle comparisons and GPU offload spikes run on Linux where GCC 16.2, LLVM Flang 23.1.7, `nvfortran` 26.11, `amdflang` 24.4.0 and `ifx` 2026.2 are all first-class.
