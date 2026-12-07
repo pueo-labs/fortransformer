@@ -256,14 +256,14 @@ contains
     type(ft_tokenizer_t) :: tok
     type(ft_status_t) :: status
 
-    ! Unsupported tokenizer.ggml.model = "gpt2" -> FT_ERR_UNSUPPORTED
-    call write_min_kv_gguf(b, path, "tokenizer.ggml.model", "gpt2", status)
+    ! Unsupported tokenizer.ggml.model = "wordpiece" -> FT_ERR_UNSUPPORTED
+    call write_min_kv_gguf(b, path, "tokenizer.ggml.model", "wordpiece", status)
     call ft_gguf_inspect(path, info, status)
-    if (.not. ft_is_ok(status)) error stop "inspect gpt2 stub failed"
+    if (.not. ft_is_ok(status)) error stop "inspect wordpiece stub failed"
     call ft_tokenizer_load_gguf(info, tok, status)
     call ft_gguf_free(info)
     call delete_if_exists(path)
-    if (status%code /= FT_ERR_UNSUPPORTED) error stop "gpt2 model must return UNSUPPORTED"
+    if (status%code /= FT_ERR_UNSUPPORTED) error stop "wordpiece model must return UNSUPPORTED"
 
     ! Missing tokenizer.ggml.tokens -> FT_ERR_FORMAT
     call write_min_kv_gguf(b, path, "tokenizer.ggml.model", "llama", status)

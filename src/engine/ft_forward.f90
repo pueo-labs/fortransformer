@@ -7,8 +7,9 @@ module ft_forward
   use ft_gguf, only: GGML_TYPE_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0
   use ft_kernels_ref, only: ft_embed_f32_ref, ft_matvec_f32_ref, ft_rmsnorm_f32_ref, &
                             ft_rope_table_ref, ft_rope_apply_normal_ref, &
-                            ft_attention_gqa_f32_ref, ft_swiglu_f32_ref, &
-                            ft_residual_add_f32_ref, ft_argmax_f32_ref
+                            ft_rope_apply_neox_ref, ft_attention_gqa_f32_ref, &
+                            ft_swiglu_f32_ref, ft_residual_add_f32_ref, &
+                            ft_bias_add_f32_ref, ft_argmax_f32_ref
   use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES, &
                           ft_dequant_q8_0_row_ref, ft_dequant_q4_0_row_ref, &
                           ft_quantize_q8_0_ref, ft_matvec_q8_0_ref, ft_matvec_q4_0_ref
@@ -113,16 +114,26 @@ contains
       if (do_dump) call dump_op(du, "attn_norm", l - 1, pos0, ws%xb, d)
       if (do_trace .and. l == 1) trace%l0_attn_norm_l2 = vec_l2_f64(ws%xb, d)
 
-      ! K4/K6: Q, K, V projections
+      ! K4/K6: Q, K, V projections + optional Qwen2 biases
       call matvec_weight_ref(ws%q, model%layers(l)%wq, ws%xb, ws%act_q8_scales, ws%act_q8_vals)
+      if (allocated(model%layers(l)%bq)) call ft_bias_add_f32_ref(ws%q, model%layers(l)%bq, q_dim)
       call matvec_weight_ref(ws%k, model%layers(l)%wk, ws%xb, ws%act_q8_scales, ws%act_q8_vals)
+      if (allocated(model%layers(l)%bk)) call ft_bias_add_f32_ref(ws%k, model%layers(l)%bk, kv_dim)
       call matvec_weight_ref(ws%v, model%layers(l)%wv, ws%xb, ws%act_q8_scales, ws%act_q8_vals)
+      if (allocated(model%layers(l)%bv)) call ft_bias_add_f32_ref(ws%v, model%layers(l)%bv, kv_dim)
 
-      ! K8: RoPE (NORMAL adjacent pairs) on Q and K
-      call ft_rope_apply_normal_ref(ws%q, model%hp%n_heads, model%hp%d_head, &
+      ! K8: RoPE (NORMAL for Llama, NEOX half-split for Qwen2) on Q and K
+      if (model%hp%rope_is_neox) then
+        call ft_rope_apply_neox_ref(ws%q, model%hp%n_heads, model%hp%d_head, &
                                     model%hp%n_rot, ws%rope_cs, ws%rope_sn)
-      call ft_rope_apply_normal_ref(ws%k, model%hp%n_kv_heads, model%hp%d_head, &
+        call ft_rope_apply_neox_ref(ws%k, model%hp%n_kv_heads, model%hp%d_head, &
                                     model%hp%n_rot, ws%rope_cs, ws%rope_sn)
+      else
+        call ft_rope_apply_normal_ref(ws%q, model%hp%n_heads, model%hp%d_head, &
+                                      model%hp%n_rot, ws%rope_cs, ws%rope_sn)
+        call ft_rope_apply_normal_ref(ws%k, model%hp%n_kv_heads, model%hp%d_head, &
+                                      model%hp%n_rot, ws%rope_cs, ws%rope_sn)
+      end if
       if (do_dump) then
         call dump_op(du, "Qcur", l - 1, pos0, ws%q, q_dim)
         call dump_op(du, "Kcur", l - 1, pos0, ws%k, kv_dim)
@@ -141,8 +152,9 @@ contains
                                     model%hp%d_head, ws%att_scores, ws%att_probs)
       if (do_dump) call dump_op(du, "kqv", l - 1, pos0, ws%att_out, q_dim)
 
-      ! K4/K6: output projection + K12 residual
+      ! K4/K6: output projection + optional bias + K12 residual
       call matvec_weight_ref(ws%xb2, model%layers(l)%wo, ws%att_out, ws%act_q8_scales, ws%act_q8_vals)
+      if (allocated(model%layers(l)%bo)) call ft_bias_add_f32_ref(ws%xb2, model%layers(l)%bo, d)
       if (do_dump) call dump_op(du, "attn_out", l - 1, pos0, ws%xb2, d)
       if (do_trace .and. l == 1) trace%l0_attn_out_l2 = vec_l2_f64(ws%xb2, d)
 
@@ -153,9 +165,11 @@ contains
       call ft_rmsnorm_f32_ref(ws%xb, ws%x, model%layers(l)%ffn_norm, model%hp%rms_eps)
       if (do_dump) call dump_op(du, "ffn_norm", l - 1, pos0, ws%xb, d)
 
-      ! K4/K6: gate and up projections + K11 SwiGLU + K4/K6 down projection
+      ! K4/K6: gate and up projections + optional biases + K11 SwiGLU + K4/K6 down projection
       call matvec_weight_ref(ws%hb, model%layers(l)%wgate, ws%xb, ws%act_q8_scales, ws%act_q8_vals)
+      if (allocated(model%layers(l)%bgate)) call ft_bias_add_f32_ref(ws%hb, model%layers(l)%bgate, n_ff)
       call matvec_weight_ref(ws%hb2, model%layers(l)%wup, ws%xb, ws%act_q8_scales, ws%act_q8_vals)
+      if (allocated(model%layers(l)%bup)) call ft_bias_add_f32_ref(ws%hb2, model%layers(l)%bup, n_ff)
       if (do_dump) then
         call dump_op(du, "ffn_gate", l - 1, pos0, ws%hb, n_ff)
         call dump_op(du, "ffn_up", l - 1, pos0, ws%hb2, n_ff)
@@ -165,6 +179,7 @@ contains
       if (do_dump) call dump_op(du, "ffn_swiglu", l - 1, pos0, ws%hb_out, n_ff)
 
       call matvec_weight_ref(ws%xb2, model%layers(l)%wdown, ws%hb_out, ws%act_q8_scales, ws%act_q8_vals)
+      if (allocated(model%layers(l)%bdown)) call ft_bias_add_f32_ref(ws%xb2, model%layers(l)%bdown, d)
       if (do_dump) call dump_op(du, "ffn_out", l - 1, pos0, ws%xb2, d)
 
       ! K12: residual

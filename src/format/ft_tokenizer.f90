@@ -18,6 +18,9 @@ module ft_tokenizer
                      ft_gguf_read_string_array, ft_gguf_read_f32_array, &
                      ft_gguf_read_i32_array
   use ft_utf8, only: ft_utf8_symbol_step, ft_utf8_incomplete_tail
+  use ft_bpe, only: ft_bpe_merges_t, ft_bpe_encode_bytes, ft_bpe_decode_utf8, &
+                    ft_bpe_pretokenize, ft_bpe_merges_build, ft_bpe_merges_rank, &
+                    ft_bpe_merges_free
   implicit none
   private
 
@@ -47,6 +50,7 @@ module ft_tokenizer
 
   type :: ft_tokenizer_t
     logical :: loaded = .false.
+    logical :: is_bpe = .false.
     integer(int32) :: vocab_size = 0_int32
     integer(int32) :: bos_id = 1_int32
     integer(int32) :: eos_id = 2_int32
@@ -54,6 +58,7 @@ module ft_tokenizer
     logical :: add_bos_default = .true.
     logical :: add_space_prefix = .true.
     character(len=:), allocatable :: model_name
+    character(len=:), allocatable :: pre_name
     character(len=:), allocatable :: pool
     integer(int64), allocatable :: offsets(:)
     real(real32), allocatable :: scores(:)
@@ -63,6 +68,7 @@ module ft_tokenizer
     integer(int64) :: ht_cap = 0_int64
     integer(int32), allocatable :: ht_slot(:)
     integer(int32), allocatable :: special_ids(:)
+    type(ft_bpe_merges_t) :: merges
   end type ft_tokenizer_t
 
   type :: ft_detok_stream_t
@@ -79,6 +85,15 @@ module ft_tokenizer
     integer, allocatable :: span_len(:)
     real(real32), allocatable :: score(:)
   end type spm_heap_t
+
+  type :: bpe_heap_t
+    integer :: n = 0
+    integer :: cap = 0
+    integer, allocatable :: left(:)
+    integer, allocatable :: right(:)
+    integer, allocatable :: span_len(:)
+    integer(int32), allocatable :: rank(:)
+  end type bpe_heap_t
 
 contains
 
@@ -100,6 +115,7 @@ contains
     type(ft_tokenizer_t), intent(inout) :: tok
 
     if (allocated(tok%model_name)) deallocate (tok%model_name)
+    if (allocated(tok%pre_name)) deallocate (tok%pre_name)
     if (allocated(tok%pool)) deallocate (tok%pool)
     if (allocated(tok%offsets)) deallocate (tok%offsets)
     if (allocated(tok%scores)) deallocate (tok%scores)
@@ -107,19 +123,22 @@ contains
     if (allocated(tok%byte_val)) deallocate (tok%byte_val)
     if (allocated(tok%ht_slot)) deallocate (tok%ht_slot)
     if (allocated(tok%special_ids)) deallocate (tok%special_ids)
+    call ft_bpe_merges_free(tok%merges)
     tok%loaded = .false.
+    tok%is_bpe = .false.
     tok%vocab_size = 0_int32
     tok%ht_cap = 0_int64
     tok%byte_to_id = -1_int32
   end subroutine ft_tokenizer_free
 
-  !> Load a SentencePiece vocabulary directly from an inspected GGUF v3 file.
+  !> Load a SentencePiece or Byte-level BPE vocabulary from an inspected GGUF v3 file.
   subroutine ft_tokenizer_load_gguf(info, tok, status)
     type(ft_gguf_info_t), intent(in) :: info
     type(ft_tokenizer_t), intent(out) :: tok
     type(ft_status_t), intent(out) :: status
-    character(len=:), allocatable :: mname
-    integer(int64) :: vcount, ival, i, cap, n_spec, j
+    character(len=:), allocatable :: mname, pre_s, mpool
+    integer(int64), allocatable :: moffs(:)
+    integer(int64) :: vcount, mcount, ival, i, cap, n_spec, j
     integer(int32) :: bval
     logical :: found, bflag
 
@@ -129,12 +148,28 @@ contains
     if (.not. found) then
       mname = "llama"
     end if
-    if (mname /= "llama" .and. mname /= "spm") then
+    if (mname /= "llama" .and. mname /= "spm" .and. &
+        mname /= "gpt2" .and. mname /= "bpe") then
       status = ft_status_err(FT_ERR_UNSUPPORTED, &
-        "tokenizer model not yet supported in Wave 2: " // mname)
+        "unsupported tokenizer model: " // mname)
       return
     end if
     tok%model_name = mname
+    tok%is_bpe = (mname == "gpt2" .or. mname == "bpe")
+    if (tok%is_bpe) then
+      tok%add_bos_default = .false.
+      tok%add_space_prefix = .false.
+      call ft_gguf_get_string(info, "tokenizer.ggml.pre", pre_s, found)
+      if (found .and. len(pre_s) > 0) then
+        tok%pre_name = pre_s
+      else
+        tok%pre_name = "gpt2"
+      end if
+    else
+      tok%add_bos_default = .true.
+      tok%add_space_prefix = .true.
+      tok%pre_name = ""
+    end if
 
     call ft_gguf_read_string_array(info, "tokenizer.ggml.tokens", &
                                    tok%offsets, tok%pool, vcount, status)
@@ -222,6 +257,22 @@ contains
     if (found) tok%add_bos_default = bflag
     call ft_gguf_get_bool(info, "tokenizer.ggml.add_space_prefix", bflag, found)
     if (found) tok%add_space_prefix = bflag
+
+    if (tok%is_bpe .and. ft_gguf_find_kv(info, "tokenizer.ggml.merges") > 0_int64) then
+      call ft_gguf_read_string_array(info, "tokenizer.ggml.merges", &
+                                     moffs, mpool, mcount, status)
+      if (.not. ft_is_ok(status)) then
+        call ft_tokenizer_free(tok)
+        return
+      end if
+      call ft_bpe_merges_build(mpool, moffs, mcount, tok%merges, status)
+      if (allocated(moffs)) deallocate (moffs)
+      if (allocated(mpool)) deallocate (mpool)
+      if (.not. ft_is_ok(status)) then
+        call ft_tokenizer_free(tok)
+        return
+      end if
+    end if
 
     ! Build byte fallback lookup table and per-token byte value cache
     allocate (tok%byte_val(vcount))
@@ -403,8 +454,13 @@ contains
           call match_special_at(tok, text, pos, match_id, match_len)
           if (match_id >= 0_int32) then
             if (pos > frag_start) then
-              call encode_spm_fragment(tok, text(frag_start:pos - 1), first_frag, &
-                                       out_buf, out_n, out_cap)
+              if (tok%is_bpe) then
+                call encode_bpe_fragment(tok, text(frag_start:pos - 1), &
+                                         out_buf, out_n, out_cap)
+              else
+                call encode_spm_fragment(tok, text(frag_start:pos - 1), first_frag, &
+                                         out_buf, out_n, out_cap)
+              end if
               first_frag = .false.
             end if
             call append_id(out_buf, out_n, out_cap, match_id)
@@ -415,11 +471,20 @@ contains
           end if
         end do
         if (frag_start <= n_in) then
-          call encode_spm_fragment(tok, text(frag_start:n_in), first_frag, &
-                                   out_buf, out_n, out_cap)
+          if (tok%is_bpe) then
+            call encode_bpe_fragment(tok, text(frag_start:n_in), &
+                                     out_buf, out_n, out_cap)
+          else
+            call encode_spm_fragment(tok, text(frag_start:n_in), first_frag, &
+                                     out_buf, out_n, out_cap)
+          end if
         end if
       else
-        call encode_spm_fragment(tok, text, .true., out_buf, out_n, out_cap)
+        if (tok%is_bpe) then
+          call encode_bpe_fragment(tok, text, out_buf, out_n, out_cap)
+        else
+          call encode_spm_fragment(tok, text, .true., out_buf, out_n, out_cap)
+        end if
       end if
     end if
 
@@ -649,7 +714,20 @@ contains
       return
     end if
 
-    if (tok%byte_val(idx1) >= 0_int32) then
+    if (tok%is_bpe) then
+      s0 = tok%offsets(idx1)
+      e0 = tok%offsets(idx1 + 1_int64) - 1_int64
+      if (e0 >= s0) then
+        if (tok%token_types(idx1) == FT_TOK_CONTROL .or. &
+            tok%token_types(idx1) == FT_TOK_USER_DEFINED) then
+          decoded = tok%pool(s0:e0)
+        else
+          decoded = ft_bpe_decode_utf8(tok%pool(s0:e0))
+        end if
+      else
+        decoded = ""
+      end if
+    else if (tok%byte_val(idx1) >= 0_int32) then
       decoded = char(tok%byte_val(idx1))
     else
       s0 = tok%offsets(idx1)
@@ -951,5 +1029,261 @@ contains
     ts = h%span_len(a); h%span_len(a) = h%span_len(b); h%span_len(b) = ts
     tsc = h%score(a);   h%score(a) = h%score(b);       h%score(b) = tsc
   end subroutine heap_swap
+
+  !> Wave 5 Byte-level BPE fragment encoder (llama-vocab.cpp:766-866):
+  !> pre-tokenizes with hand-written scanner, encodes bytes via GPT-2 table,
+  !> and applies rank-ordered merges via min-heap (rank ASC, left ASC).
+  subroutine encode_bpe_fragment(tok, frag, out_buf, out_n, out_cap)
+    type(ft_tokenizer_t), intent(in) :: tok
+    character(len=*), intent(in) :: frag
+    integer(int32), allocatable, intent(inout) :: out_buf(:)
+    integer, intent(inout) :: out_n, out_cap
+    integer, allocatable :: cstarts(:), clens(:)
+    integer :: n_chunks, c, cs, ce
+    character(len=:), allocatable :: bpe_word
+
+    if (len(frag) == 0) return
+    call ft_bpe_pretokenize(frag, tok%pre_name, cstarts, clens, n_chunks)
+    do c = 1, n_chunks
+      cs = cstarts(c)
+      ce = cs + clens(c) - 1
+      bpe_word = ft_bpe_encode_bytes(frag(cs:ce))
+      call encode_bpe_word(tok, bpe_word, out_buf, out_n, out_cap)
+    end do
+    deallocate (cstarts, clens)
+  end subroutine encode_bpe_fragment
+
+  subroutine encode_bpe_word(tok, work, out_buf, out_n, out_cap)
+    type(ft_tokenizer_t), intent(in) :: tok
+    character(len=*), intent(in) :: work
+    integer(int32), allocatable, intent(inout) :: out_buf(:)
+    integer, intent(inout) :: out_n, out_cap
+    integer, allocatable :: sym_start(:), sym_len(:), sym_prev(:), sym_next(:)
+    integer :: n_work, n_sym, p, step, i, l, r, cand_sz, k
+    integer(int32) :: tid, cand_rank
+    type(bpe_heap_t) :: heap
+
+    n_work = len(work)
+    if (n_work == 0) return
+
+    n_sym = 0
+    p = 1
+    do while (p <= n_work)
+      step = int(ft_utf8_symbol_step(work, p))
+      if (step <= 0) exit
+      n_sym = n_sym + 1
+      p = p + step
+    end do
+
+    allocate (sym_start(n_sym), sym_len(n_sym), sym_prev(n_sym), sym_next(n_sym))
+    p = 1
+    do i = 1, n_sym
+      step = int(ft_utf8_symbol_step(work, p))
+      sym_start(i) = p
+      sym_len(i) = step
+      sym_prev(i) = i - 1
+      if (i < n_sym) then
+        sym_next(i) = i + 1
+      else
+        sym_next(i) = 0
+      end if
+      p = p + step
+    end do
+
+    call bpe_heap_init(heap, max(16, n_sym))
+    do i = 1, n_sym - 1
+      call bpe_try_add_bigram(tok, work, sym_start, sym_len, i, i + 1, heap)
+    end do
+
+    do while (heap%n > 0)
+      call bpe_heap_pop(heap, l, r, cand_sz, cand_rank)
+      if (cand_rank < 0_int32) cycle
+      if (sym_len(l) == 0 .or. sym_len(r) == 0) cycle
+      if (sym_next(l) /= r) cycle
+      if (sym_len(l) + sym_len(r) /= cand_sz) cycle
+
+      sym_len(l) = sym_len(l) + sym_len(r)
+      sym_len(r) = 0
+      sym_next(l) = sym_next(r)
+      if (sym_next(r) > 0) sym_prev(sym_next(r)) = l
+
+      if (sym_prev(l) > 0) then
+        call bpe_try_add_bigram(tok, work, sym_start, sym_len, sym_prev(l), l, heap)
+      end if
+      if (sym_next(l) > 0) then
+        call bpe_try_add_bigram(tok, work, sym_start, sym_len, l, sym_next(l), heap)
+      end if
+    end do
+    call bpe_heap_free(heap)
+
+    i = 1
+    do while (i > 0)
+      if (sym_len(i) > 0) then
+        tid = ft_tokenizer_lookup(tok, work(sym_start(i):sym_start(i) + sym_len(i) - 1))
+        if (tid >= 0_int32) then
+          call append_id(out_buf, out_n, out_cap, tid)
+        else
+          ! Fallback: emit individual UTF-8 BPE symbols
+          k = sym_start(i)
+          do while (k < sym_start(i) + sym_len(i))
+            step = int(ft_utf8_symbol_step(work, k))
+            if (step <= 0) exit
+            tid = ft_tokenizer_lookup(tok, work(k:k + step - 1))
+            if (tid >= 0_int32) then
+              call append_id(out_buf, out_n, out_cap, tid)
+            else
+              call append_id(out_buf, out_n, out_cap, tok%unk_id)
+            end if
+            k = k + step
+          end do
+        end if
+      end if
+      i = sym_next(i)
+    end do
+
+    deallocate (sym_start, sym_len, sym_prev, sym_next)
+  end subroutine encode_bpe_word
+
+  subroutine bpe_try_add_bigram(tok, work, sym_start, sym_len, left_i, right_i, heap)
+    type(ft_tokenizer_t), intent(in) :: tok
+    character(len=*), intent(in) :: work
+    integer, intent(in) :: sym_start(:), sym_len(:), left_i, right_i
+    type(bpe_heap_t), intent(inout) :: heap
+    integer(int32) :: rnk
+
+    if (sym_len(left_i) <= 0 .or. sym_len(right_i) <= 0) return
+    rnk = ft_bpe_merges_rank(tok%merges, &
+            work(sym_start(left_i):sym_start(left_i) + sym_len(left_i) - 1), &
+            work(sym_start(right_i):sym_start(right_i) + sym_len(right_i) - 1))
+    if (rnk >= 0_int32) then
+      call bpe_heap_push(heap, left_i, right_i, sym_len(left_i) + sym_len(right_i), rnk)
+    end if
+  end subroutine bpe_try_add_bigram
+
+  subroutine bpe_heap_init(h, init_cap)
+    type(bpe_heap_t), intent(out) :: h
+    integer, intent(in) :: init_cap
+    integer :: c
+
+    c = max(16, init_cap)
+    h%n = 0
+    h%cap = c
+    allocate (h%left(c), h%right(c), h%span_len(c), h%rank(c))
+  end subroutine bpe_heap_init
+
+  subroutine bpe_heap_free(h)
+    type(bpe_heap_t), intent(inout) :: h
+
+    h%n = 0
+    h%cap = 0
+    if (allocated(h%left)) deallocate (h%left)
+    if (allocated(h%right)) deallocate (h%right)
+    if (allocated(h%span_len)) deallocate (h%span_len)
+    if (allocated(h%rank)) deallocate (h%rank)
+  end subroutine bpe_heap_free
+
+  pure logical function bpe_heap_better(h, a, b)
+    type(bpe_heap_t), intent(in) :: h
+    integer, intent(in) :: a, b
+
+    if (h%rank(a) < h%rank(b)) then
+      bpe_heap_better = .true.
+    else if (h%rank(a) > h%rank(b)) then
+      bpe_heap_better = .false.
+    else
+      bpe_heap_better = (h%left(a) < h%left(b))
+    end if
+  end function bpe_heap_better
+
+  subroutine bpe_heap_swap(h, a, b)
+    type(bpe_heap_t), intent(inout) :: h
+    integer, intent(in) :: a, b
+    integer :: ti
+    integer(int32) :: tr
+
+    ti = h%left(a);     h%left(a)     = h%left(b);     h%left(b)     = ti
+    ti = h%right(a);    h%right(a)    = h%right(b);    h%right(b)    = ti
+    ti = h%span_len(a); h%span_len(a) = h%span_len(b); h%span_len(b) = ti
+    tr = h%rank(a);     h%rank(a)     = h%rank(b);     h%rank(b)     = tr
+  end subroutine bpe_heap_swap
+
+  subroutine bpe_heap_push(h, left_i, right_i, span_sz, rnk)
+    type(bpe_heap_t), intent(inout) :: h
+    integer, intent(in) :: left_i, right_i, span_sz
+    integer(int32), intent(in) :: rnk
+    integer, allocatable :: tl(:), tr(:), ts(:)
+    integer(int32), allocatable :: trk(:)
+    integer :: new_cap, idx, parent
+
+    if (h%n >= h%cap) then
+      new_cap = h%cap * 2
+      allocate (tl(new_cap), tr(new_cap), ts(new_cap), trk(new_cap))
+      tl(1:h%n)  = h%left(1:h%n)
+      tr(1:h%n)  = h%right(1:h%n)
+      ts(1:h%n)  = h%span_len(1:h%n)
+      trk(1:h%n) = h%rank(1:h%n)
+      call move_alloc(tl, h%left)
+      call move_alloc(tr, h%right)
+      call move_alloc(ts, h%span_len)
+      call move_alloc(trk, h%rank)
+      h%cap = new_cap
+    end if
+
+    h%n = h%n + 1
+    idx = h%n
+    h%left(idx)     = left_i
+    h%right(idx)    = right_i
+    h%span_len(idx) = span_sz
+    h%rank(idx)     = rnk
+
+    do while (idx > 1)
+      parent = idx / 2
+      if (bpe_heap_better(h, idx, parent)) then
+        call bpe_heap_swap(h, idx, parent)
+        idx = parent
+      else
+        exit
+      end if
+    end do
+  end subroutine bpe_heap_push
+
+  subroutine bpe_heap_pop(h, left_i, right_i, span_sz, rnk)
+    type(bpe_heap_t), intent(inout) :: h
+    integer, intent(out) :: left_i, right_i, span_sz
+    integer(int32), intent(out) :: rnk
+    integer :: idx, lc, rc, best
+
+    left_i  = h%left(1)
+    right_i = h%right(1)
+    span_sz = h%span_len(1)
+    rnk     = h%rank(1)
+
+    if (h%n == 1) then
+      h%n = 0
+      return
+    end if
+
+    h%left(1)     = h%left(h%n)
+    h%right(1)    = h%right(h%n)
+    h%span_len(1) = h%span_len(h%n)
+    h%rank(1)     = h%rank(h%n)
+    h%n = h%n - 1
+
+    idx = 1
+    do
+      lc = 2 * idx
+      rc = lc + 1
+      best = idx
+      if (lc <= h%n) then
+        if (bpe_heap_better(h, lc, best)) best = lc
+      end if
+      if (rc <= h%n) then
+        if (bpe_heap_better(h, rc, best)) best = rc
+      end if
+      if (best == idx) exit
+      call bpe_heap_swap(h, idx, best)
+      idx = best
+    end do
+  end subroutine bpe_heap_pop
 
 end module ft_tokenizer

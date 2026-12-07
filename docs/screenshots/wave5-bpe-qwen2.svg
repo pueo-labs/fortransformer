@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="440" viewBox="0 0 820 440">
+  <rect x="1" y="1" width="818" height="438" rx="10" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+  <path d="M11 1 H809 Q819 1 819 11 V38 H1 V11 Q1 1 11 1 Z" fill="#161b22"/>
+  <line x1="1" y1="38" x2="819" y2="38" stroke="#30363d" stroke-width="1"/>
+  <circle cx="22" cy="20" r="5.5" fill="#ff5f56"/>
+  <circle cx="40" cy="20" r="5.5" fill="#ffbd2e"/>
+  <circle cx="58" cy="20" r="5.5" fill="#27c93f"/>
+  <text x="410" y="24" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">Wave 5 Byte-level BPE, NEOX RoPE, Qwen2 Biases &amp; ChatML / Llama-3</text>
+  <text x="20" y="66" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ fpm test --profile strict</text>
+  <text x="20" y="92" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">==============================================================================</text>
+  <text x="20" y="112" xml:space="preserve" fill="#d2a8ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">FORTRANSFORMER WAVE 5 BPE + QWEN2 + CHAT VERIFICATION</text>
+  <text x="20" y="132" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">==============================================================================</text>
+  <text x="20" y="156" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">test_bpe_chat: all Wave 5 BPE, NEOX RoPE, bias, chat and Qwen2 checks passed</text>
+  <text x="20" y="180" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">language rule checks passed (32 files scanned)</text>
+  <text x="20" y="204" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">Array temporary warnings reported: 0</text>
+  <text x="20" y="232" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">------------------------------------------------------------------------------</text>
+  <text x="20" y="256" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">  K16 BPE   : 256-byte GPT-2 bijection | gpt2 &amp; smollm single-digit scanners</text>
+  <text x="20" y="276" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">  K17 Chat  : ChatML &amp; Llama-3 hard-coded templates (atomic special token IDs)</text>
+  <text x="20" y="296" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">  K8 NEOX   : half-split RoPE == permuted NORMAL RoPE bit-for-bit</text>
+  <text x="20" y="316" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">  Qwen2 E2E : BPE + NEOX + Q/K/V biases + 8:4 GQA + tied embd (LE == BE)</text>
+  <line x1="20" y1="394" x2="800" y2="394" stroke="#21262d" stroke-width="1"/>
+  <text x="20" y="416" fill="#6e7681" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11">Zero regex engine, zero Jinja, 100% standard Fortran 2018 | GCC 16.2.0 -Werror</text>
+</svg>

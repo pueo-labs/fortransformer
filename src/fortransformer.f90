@@ -17,12 +17,16 @@ module fortransformer
                      ft_gguf_get_real64, ft_gguf_get_bool, &
                      ft_gguf_get_array_len, ft_gguf_find_tensor, &
                      ft_gguf_read_tensor_bytes, ft_gguf_read_tensor_f32
+  use ft_bpe, only: ft_bpe_byte_to_cp, ft_bpe_cp_to_byte, ft_bpe_encode_bytes, &
+                    ft_bpe_decode_utf8, ft_bpe_pretokenize
   use ft_tokenizer, only: ft_tokenizer_t, ft_detok_stream_t, &
                           ft_tokenizer_load_gguf, ft_tokenizer_free, &
                           ft_tokenizer_lookup, ft_tokenizer_token_text, &
                           ft_tokenizer_encode, ft_tokenizer_detokenize, &
                           ft_detok_stream_init, ft_detok_stream_push, &
                           ft_detok_stream_flush
+  use ft_chat, only: FT_CHAT_CHATML, FT_CHAT_LLAMA3, ft_chat_msg_t, &
+                     ft_chat_format_tokens
   use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_init, ft_kv_cache_reset, &
                          ft_kv_cache_free, ft_kv_cache_store
   use ft_model, only: ft_hparams_t, ft_weight_2d_t, ft_layer_t, ft_model_t, &
@@ -53,10 +57,13 @@ module fortransformer
             ft_gguf_get_int64, ft_gguf_get_real64, ft_gguf_get_bool, &
             ft_gguf_get_array_len, ft_gguf_find_tensor, &
             ft_gguf_read_tensor_bytes, ft_gguf_read_tensor_f32
+  public :: ft_bpe_byte_to_cp, ft_bpe_cp_to_byte, ft_bpe_encode_bytes, &
+            ft_bpe_decode_utf8, ft_bpe_pretokenize
   public :: ft_tokenizer_t, ft_detok_stream_t, ft_tokenizer_load_gguf, &
             ft_tokenizer_free, ft_tokenizer_lookup, ft_tokenizer_token_text, &
             ft_tokenizer_encode, ft_tokenizer_detokenize, &
             ft_detok_stream_init, ft_detok_stream_push, ft_detok_stream_flush
+  public :: FT_CHAT_CHATML, FT_CHAT_LLAMA3, ft_chat_msg_t, ft_chat_format_tokens
   public :: ft_kv_cache_t, ft_kv_cache_init, ft_kv_cache_reset, &
             ft_kv_cache_free, ft_kv_cache_store
   public :: ft_hparams_t, ft_weight_2d_t, ft_layer_t, ft_model_t, ft_workspace_t, &
@@ -70,7 +77,7 @@ module fortransformer
             ft_compare_logits, ft_t2_matvec_bound, &
             ft_tie_class_name, ft_parity_print_report
 
-  character(len=*), parameter :: version = "0.4.0-dev"
+  character(len=*), parameter :: version = "0.5.0-dev"
 
 contains
 
@@ -79,7 +86,7 @@ contains
     character(len=:), allocatable :: text
 
     text = "fortransformer " // version // &
-           " (Wave 4: F32/Q8_0/Q4_0 inference, F16 codec & GQA, 100% Fortran 2018)"
+           " (Wave 5: SPM+BPE, Llama+Qwen2, NEOX RoPE, biases & chat, 100% Fortran 2018)"
   end function banner
 
 end module fortransformer

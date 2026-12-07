@@ -1,0 +1,495 @@
+!> Wave 5 Byte-level BPE primitives (Kernel K16):
+!>   - Exact GPT-2 byte <-> Unicode printable code point table (unicode.cpp:155-172)
+!>   - Hand-written zero-regex pre-tokenizer scanners (gpt2 and smollm/llama-bpe)
+!>   - Hand-written FNV-1a open-addressing merge-rank hash table
+!>
+!> 100% standard Fortran 2018, zero external dependencies.
+module ft_bpe
+  use ft_kinds, only: int32, int64
+  use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, FT_ERR_LIMIT
+  use ft_utf8, only: ft_utf8_decode_strict
+  implicit none
+  private
+
+  public :: ft_bpe_merges_t
+  public :: ft_bpe_byte_to_cp, ft_bpe_cp_to_byte, ft_bpe_encode_bytes, ft_bpe_decode_utf8
+  public :: ft_bpe_pretokenize
+  public :: ft_bpe_merges_build, ft_bpe_merges_rank, ft_bpe_merges_free
+
+  integer(int64), parameter :: FNV_OFFSET_BASIS = 2166136261_int64
+  integer(int64), parameter :: FNV_PRIME        = 16777619_int64
+  integer(int64), parameter :: MASK32           = 4294967295_int64
+
+  type :: ft_bpe_merges_t
+    integer(int32) :: count = 0_int32
+    character(len=:), allocatable :: pool
+    integer(int64), allocatable :: offsets(:)
+    integer(int64) :: ht_cap = 0_int64
+    integer(int32), allocatable :: ht_slot(:)
+  end type ft_bpe_merges_t
+
+contains
+
+  pure integer(int64) function fnv1a_str(text) result(h)
+    character(len=*), intent(in) :: text
+    integer :: i
+    integer(int64) :: b
+
+    h = FNV_OFFSET_BASIS
+    do i = 1, len(text)
+      b = int(iand(iachar(text(i:i)), 255), int64)
+      h = ieor(h, b)
+      h = iand(h * FNV_PRIME, MASK32)
+    end do
+  end function fnv1a_str
+
+  !> Exact GPT-2 byte-to-Unicode code point map (llama.cpp src/unicode.cpp:155-172):
+  !> Printable ranges 0x21..0x7E, 0xA1..0xAC, 0xAE..0xFF map to themselves;
+  !> remaining 68 bytes map in order to U+0100..U+0143 (256..323).
+  pure integer(int32) function ft_bpe_byte_to_cp(b) result(cp)
+    integer(int32), intent(in) :: b
+    integer(int32) :: ub
+
+    ub = iand(b, 255_int32)
+    if ((ub >= 33_int32 .and. ub <= 126_int32) .or. &
+        (ub >= 161_int32 .and. ub <= 172_int32) .or. &
+        (ub >= 174_int32 .and. ub <= 255_int32)) then
+      cp = ub
+    else if (ub <= 32_int32) then
+      cp = 256_int32 + ub
+    else if (ub <= 160_int32) then
+      ! 33 bytes (0..32) already assigned; 0x7F..0xA0 (127..160) follow at 289..322
+      cp = 256_int32 + 33_int32 + (ub - 127_int32)
+    else
+      ! 0xAD (173) is the 68th non-printable byte -> U+0143 (323)
+      cp = 323_int32
+    end if
+  end function ft_bpe_byte_to_cp
+
+  !> Inverse GPT-2 code point -> byte [0..255], or -1 if cp is not in the 256-entry table.
+  pure integer(int32) function ft_bpe_cp_to_byte(cp) result(b)
+    integer(int32), intent(in) :: cp
+
+    if ((cp >= 33_int32 .and. cp <= 126_int32) .or. &
+        (cp >= 161_int32 .and. cp <= 172_int32) .or. &
+        (cp >= 174_int32 .and. cp <= 255_int32)) then
+      b = cp
+    else if (cp >= 256_int32 .and. cp <= 288_int32) then
+      b = cp - 256_int32
+    else if (cp >= 289_int32 .and. cp <= 322_int32) then
+      b = 127_int32 + (cp - 289_int32)
+    else if (cp == 323_int32) then
+      b = 173_int32
+    else
+      b = -1_int32
+    end if
+  end function ft_bpe_cp_to_byte
+
+  !> Encode a raw byte string into GPT-2 byte-level BPE UTF-8 representation.
+  pure function ft_bpe_encode_bytes(raw) result(out)
+    character(len=*), intent(in) :: raw
+    character(len=:), allocatable :: out
+    integer :: i, n, out_len, pos
+    integer(int32) :: ub, cp, b1, b2
+
+    n = len(raw)
+    out_len = 0
+    do i = 1, n
+      ub = iand(iachar(raw(i:i)), 255_int32)
+      cp = ft_bpe_byte_to_cp(ub)
+      if (cp < 128_int32) then
+        out_len = out_len + 1
+      else
+        out_len = out_len + 2
+      end if
+    end do
+
+    allocate (character(len=out_len) :: out)
+    pos = 0
+    do i = 1, n
+      ub = iand(iachar(raw(i:i)), 255_int32)
+      cp = ft_bpe_byte_to_cp(ub)
+      if (cp < 128_int32) then
+        pos = pos + 1
+        out(pos:pos) = char(cp)
+      else
+        b1 = ior(192_int32, ishft(cp, -6))
+        b2 = ior(128_int32, iand(cp, 63_int32))
+        pos = pos + 1
+        out(pos:pos) = char(b1)
+        pos = pos + 1
+        out(pos:pos) = char(b2)
+      end if
+    end do
+  end function ft_bpe_encode_bytes
+
+  !> Decode a GPT-2 byte-level BPE UTF-8 token string back to raw bytes.
+  pure function ft_bpe_decode_utf8(bpe_str) result(out)
+    character(len=*), intent(in) :: bpe_str
+    character(len=:), allocatable :: out
+    integer :: n, pos, out_len, k
+    integer(int32) :: cp, step, bv
+    logical :: valid
+
+    n = len(bpe_str)
+    out_len = 0
+    pos = 1
+    do while (pos <= n)
+      call ft_utf8_decode_strict(bpe_str, pos, cp, step, valid)
+      if (valid) then
+        bv = ft_bpe_cp_to_byte(cp)
+        if (bv >= 0_int32) then
+          out_len = out_len + 1
+        else
+          out_len = out_len + int(step)
+        end if
+        pos = pos + int(step)
+      else
+        out_len = out_len + 1
+        pos = pos + 1
+      end if
+    end do
+
+    allocate (character(len=out_len) :: out)
+    k = 0
+    pos = 1
+    do while (pos <= n)
+      call ft_utf8_decode_strict(bpe_str, pos, cp, step, valid)
+      if (valid) then
+        bv = ft_bpe_cp_to_byte(cp)
+        if (bv >= 0_int32) then
+          k = k + 1
+          out(k:k) = char(bv)
+        else
+          out(k + 1:k + int(step)) = bpe_str(pos:pos + int(step) - 1)
+          k = k + int(step)
+        end if
+        pos = pos + int(step)
+      else
+        k = k + 1
+        out(k:k) = bpe_str(pos:pos)
+        pos = pos + 1
+      end if
+    end do
+  end function ft_bpe_decode_utf8
+
+  !> Unicode whitespace check (\s) for pre-tokenizer scanners.
+  pure logical function is_unicode_space(cp)
+    integer(int32), intent(in) :: cp
+
+    is_unicode_space = (cp == 32_int32) .or. &
+                       (cp >= 9_int32 .and. cp <= 13_int32) .or. &
+                       (cp == 160_int32) .or. &
+                       (cp >= 8192_int32 .and. cp <= 8202_int32) .or. &
+                       (cp == 8232_int32 .or. cp == 8233_int32) .or. &
+                       (cp == 8239_int32 .or. cp == 8287_int32 .or. cp == 12288_int32)
+  end function is_unicode_space
+
+  !> Unicode decimal/number check (\p{N}) for pre-tokenizer scanners.
+  pure logical function is_unicode_number(cp)
+    integer(int32), intent(in) :: cp
+
+    is_unicode_number = (cp >= 48_int32 .and. cp <= 57_int32) .or. &
+                        (cp >= 178_int32 .and. cp <= 179_int32) .or. &
+                        (cp == 185_int32) .or. &
+                        (cp >= 188_int32 .and. cp <= 190_int32) .or. &
+                        (cp >= 1632_int32 .and. cp <= 1641_int32) .or. &
+                        (cp >= 65296_int32 .and. cp <= 65305_int32)
+  end function is_unicode_number
+
+  !> Unicode letter check (\p{L}) covering ASCII, Latin, Greek, Cyrillic, Arabic,
+  !> Hebrew, Devanagari, Hiragana, Katakana, CJK Unified Ideographs, and Hangul.
+  pure logical function is_unicode_letter(cp)
+    integer(int32), intent(in) :: cp
+
+    is_unicode_letter = (cp >= 65_int32 .and. cp <= 90_int32) .or. &
+                        (cp >= 97_int32 .and. cp <= 122_int32) .or. &
+                        (cp >= 192_int32 .and. cp <= 214_int32) .or. &
+                        (cp >= 216_int32 .and. cp <= 246_int32) .or. &
+                        (cp >= 248_int32 .and. cp <= 687_int32) .or. &
+                        (cp >= 880_int32 .and. cp <= 1327_int32) .or. &
+                        (cp >= 1488_int32 .and. cp <= 1514_int32) .or. &
+                        (cp >= 1569_int32 .and. cp <= 1610_int32) .or. &
+                        (cp >= 2308_int32 .and. cp <= 2361_int32) .or. &
+                        (cp >= 12353_int32 .and. cp <= 12543_int32) .or. &
+                        (cp >= 19968_int32 .and. cp <= 40959_int32) .or. &
+                        (cp >= 44032_int32 .and. cp <= 55203_int32)
+  end function is_unicode_letter
+
+  pure logical function is_other_nonspace(cp)
+    integer(int32), intent(in) :: cp
+
+    is_other_nonspace = (.not. is_unicode_space(cp)) .and. &
+                        (.not. is_unicode_letter(cp)) .and. &
+                        (.not. is_unicode_number(cp))
+  end function is_other_nonspace
+
+  !> Check GPT-2 English contraction at 1-based code-point index idx:
+  !>   's | 't | 're | 've | 'm | 'll | 'd   (case-insensitive when ci is true)
+  pure integer function match_contraction(cps, n_cp, idx, ci) result(clen)
+    integer(int32), intent(in) :: cps(:)
+    integer, intent(in) :: n_cp, idx
+    logical, intent(in) :: ci
+    integer(int32) :: c1, c2
+
+    clen = 0
+    if (idx + 1 > n_cp) return
+    if (cps(idx) /= 39_int32) return ! "'"
+
+    c1 = to_ascii_lower(cps(idx + 1), ci)
+    if (c1 == iachar('s') .or. c1 == iachar('t') .or. &
+        c1 == iachar('m') .or. c1 == iachar('d')) then
+      clen = 2
+      return
+    end if
+    if (idx + 2 <= n_cp) then
+      c2 = to_ascii_lower(cps(idx + 2), ci)
+      if ((c1 == iachar('r') .and. c2 == iachar('e')) .or. &
+          (c1 == iachar('v') .and. c2 == iachar('e')) .or. &
+          (c1 == iachar('l') .and. c2 == iachar('l'))) then
+        clen = 3
+        return
+      end if
+    end if
+  end function match_contraction
+
+  pure integer(int32) function to_ascii_lower(cp, enable) result(out)
+    integer(int32), intent(in) :: cp
+    logical, intent(in) :: enable
+
+    if (enable .and. cp >= 65_int32 .and. cp <= 90_int32) then
+      out = cp + 32_int32
+    else
+      out = cp
+    end if
+  end function to_ascii_lower
+
+  !> Hand-written zero-regex BPE pre-tokenizer scanner (docs/math/04-decoding.md).
+  !> Splits text into byte ranges (starts(k), lens(k)) for k = 1..n_chunks.
+  !> Supported pre_name:
+  !>   - "smollm", "llama-bpe", "llama3", "qwen2": splits single digits (\p{N})
+  !>     and applies case-insensitive contractions + lookahead whitespace.
+  !>   - "gpt2", "default" (and fallback): GPT-2 contraction + letter/number/other/space.
+  subroutine ft_bpe_pretokenize(text, pre_name, starts, lens, n_chunks)
+    character(len=*), intent(in) :: text, pre_name
+    integer, allocatable, intent(out) :: starts(:), lens(:)
+    integer, intent(out) :: n_chunks
+    integer :: n_bytes, n_cp, pos, idx, end_idx, clen, b_start, b_end
+    integer(int32) :: cp, step
+    logical :: valid, single_digit, ci_contraction
+    integer(int32), allocatable :: cps(:)
+    integer, allocatable :: cp_off(:), cp_len(:)
+
+    n_bytes = len(text)
+    n_chunks = 0
+    if (n_bytes == 0) then
+      allocate (starts(0), lens(0))
+      return
+    end if
+
+    single_digit = (pre_name == "smollm" .or. pre_name == "llama-bpe" .or. &
+                    pre_name == "llama3" .or. pre_name == "qwen2")
+    ci_contraction = single_digit
+
+    ! Decode text into parallel code-point & byte-offset arrays
+    allocate (cps(n_bytes), cp_off(n_bytes), cp_len(n_bytes))
+    n_cp = 0
+    pos = 1
+    do while (pos <= n_bytes)
+      call ft_utf8_decode_strict(text, pos, cp, step, valid)
+      n_cp = n_cp + 1
+      cp_off(n_cp) = pos
+      if (valid) then
+        cps(n_cp) = cp
+        cp_len(n_cp) = int(step)
+        pos = pos + int(step)
+      else
+        ! Invalid byte treated as non-letter/non-number/non-space raw byte
+        cps(n_cp) = -iand(iachar(text(pos:pos)), 255_int32)
+        cp_len(n_cp) = 1
+        pos = pos + 1
+      end if
+    end do
+
+    allocate (starts(n_cp), lens(n_cp))
+    idx = 1
+    do while (idx <= n_cp)
+      ! 1. Contractions ('s, 't, 're, 've, 'm, 'll, 'd)
+      clen = match_contraction(cps, n_cp, idx, ci_contraction)
+      if (clen > 0) then
+        end_idx = idx + clen - 1
+      else if (single_digit .and. is_unicode_number(cps(idx))) then
+        ! 2a. SmolLM/Qwen2 single-digit pass: \p{N}
+        end_idx = idx
+      else if (cps(idx) == 32_int32 .and. idx + 1 <= n_cp .and. &
+               is_unicode_letter(cps(idx + 1))) then
+        ! 3. Optional leading space + letters: " ?\p{L}+"
+        end_idx = idx + 1
+        do while (end_idx + 1 <= n_cp)
+          if (.not. is_unicode_letter(cps(end_idx + 1))) exit
+          end_idx = end_idx + 1
+        end do
+      else if (is_unicode_letter(cps(idx))) then
+        end_idx = idx
+        do while (end_idx + 1 <= n_cp)
+          if (.not. is_unicode_letter(cps(end_idx + 1))) exit
+          end_idx = end_idx + 1
+        end do
+      else if ((.not. single_digit) .and. cps(idx) == 32_int32 .and. &
+               idx + 1 <= n_cp .and. is_unicode_number(cps(idx + 1))) then
+        ! 4. GPT-2 optional leading space + digits: " ?\p{N}+"
+        end_idx = idx + 1
+        do while (end_idx + 1 <= n_cp)
+          if (.not. is_unicode_number(cps(end_idx + 1))) exit
+          end_idx = end_idx + 1
+        end do
+      else if ((.not. single_digit) .and. is_unicode_number(cps(idx))) then
+        end_idx = idx
+        do while (end_idx + 1 <= n_cp)
+          if (.not. is_unicode_number(cps(end_idx + 1))) exit
+          end_idx = end_idx + 1
+        end do
+      else if (cps(idx) == 32_int32 .and. idx + 1 <= n_cp .and. &
+               is_other_nonspace(cps(idx + 1))) then
+        ! 5. Optional leading space + punctuation/symbols: " ?[^\s\p{L}\p{N}]+"
+        end_idx = idx + 1
+        do while (end_idx + 1 <= n_cp)
+          if (.not. is_other_nonspace(cps(end_idx + 1))) exit
+          end_idx = end_idx + 1
+        end do
+      else if (is_other_nonspace(cps(idx))) then
+        end_idx = idx
+        do while (end_idx + 1 <= n_cp)
+          if (.not. is_other_nonspace(cps(end_idx + 1))) exit
+          end_idx = end_idx + 1
+        end do
+      else if (is_unicode_space(cps(idx))) then
+        ! 6. Whitespace run with lookahead \s+(?!\S):
+        !    if followed by non-space and run length >= 2, give up the last space
+        !    so it attaches as the leading space of the next word.
+        end_idx = idx
+        do while (end_idx + 1 <= n_cp)
+          if (.not. is_unicode_space(cps(end_idx + 1))) exit
+          end_idx = end_idx + 1
+        end do
+        if (end_idx > idx .and. end_idx < n_cp) then
+          if (cps(end_idx) == 32_int32) end_idx = end_idx - 1
+        end if
+      else
+        end_idx = idx
+      end if
+
+      b_start = cp_off(idx)
+      b_end = cp_off(end_idx) + cp_len(end_idx) - 1
+      n_chunks = n_chunks + 1
+      starts(n_chunks) = b_start
+      lens(n_chunks) = b_end - b_start + 1
+      idx = end_idx + 1
+    end do
+
+    deallocate (cps, cp_off, cp_len)
+  end subroutine ft_bpe_pretokenize
+
+  !> Build an FNV-1a open-addressing hash table mapping "left right" -> 0-based rank.
+  subroutine ft_bpe_merges_build(pool, offsets, n_merges, merges, status)
+    character(len=*), intent(in) :: pool
+    integer(int64), contiguous, intent(in) :: offsets(:)
+    integer(int64), intent(in) :: n_merges
+    type(ft_bpe_merges_t), intent(out) :: merges
+    type(ft_status_t), intent(out) :: status
+    integer(int64) :: cap, slot, step, h, s0, s1
+    integer(int32) :: i
+
+    if (n_merges < 0_int64 .or. n_merges > 16777216_int64) then
+      status = ft_status_err(FT_ERR_LIMIT, "BPE merge count out of bounds")
+      return
+    end if
+
+    merges%count = int(n_merges, int32)
+    merges%pool = pool
+    allocate (merges%offsets(n_merges + 1_int64))
+    merges%offsets = offsets(1:n_merges + 1_int64)
+
+    cap = 16_int64
+    do while (cap < max(16_int64, 2_int64 * n_merges + 1_int64))
+      cap = cap * 2_int64
+    end do
+    merges%ht_cap = cap
+    allocate (merges%ht_slot(cap))
+    merges%ht_slot = -1_int32
+
+    do i = 0_int32, merges%count - 1_int32
+      s0 = merges%offsets(i + 1)
+      s1 = merges%offsets(i + 2) - 1_int64
+      if (s1 < s0) cycle
+      h = fnv1a_str(merges%pool(s0:s1))
+      slot = iand(h, cap - 1_int64) + 1_int64
+      do step = 1_int64, cap
+        if (merges%ht_slot(slot) < 0_int32) then
+          merges%ht_slot(slot) = i
+          exit
+        end if
+        ! Keep lowest rank if duplicate merge string appears
+        if (merge_matches(merges, merges%ht_slot(slot), merges%pool(s0:s1))) exit
+        slot = slot + 1_int64
+        if (slot > cap) slot = 1_int64
+      end do
+    end do
+
+    status = ft_status_ok()
+  end subroutine ft_bpe_merges_build
+
+  pure logical function merge_matches(merges, rank0, key)
+    type(ft_bpe_merges_t), intent(in) :: merges
+    integer(int32), intent(in) :: rank0
+    character(len=*), intent(in) :: key
+    integer(int64) :: s0, s1
+
+    s0 = merges%offsets(rank0 + 1)
+    s1 = merges%offsets(rank0 + 2) - 1_int64
+    if (s1 - s0 + 1_int64 /= int(len(key), int64)) then
+      merge_matches = .false.
+    else if (s1 < s0) then
+      merge_matches = (len(key) == 0)
+    else
+      merge_matches = (merges%pool(s0:s1) == key)
+    end if
+  end function merge_matches
+
+  !> Look up 0-based BPE merge rank for pair (left, right), or -1 if not a merge.
+  pure integer(int32) function ft_bpe_merges_rank(merges, left, right) result(rank0)
+    type(ft_bpe_merges_t), intent(in) :: merges
+    character(len=*), intent(in) :: left, right
+    character(len=len(left) + 1 + len(right)) :: key
+    integer(int64) :: h, slot, step, cap
+    integer(int32) :: cand
+
+    rank0 = -1_int32
+    if (merges%count <= 0_int32 .or. merges%ht_cap <= 0_int64) return
+    key = left // " " // right
+    cap = merges%ht_cap
+    h = fnv1a_str(key)
+    slot = iand(h, cap - 1_int64) + 1_int64
+    do step = 1_int64, cap
+      cand = merges%ht_slot(slot)
+      if (cand < 0_int32) return
+      if (merge_matches(merges, cand, key)) then
+        rank0 = cand
+        return
+      end if
+      slot = slot + 1_int64
+      if (slot > cap) slot = 1_int64
+    end do
+  end function ft_bpe_merges_rank
+
+  subroutine ft_bpe_merges_free(merges)
+    type(ft_bpe_merges_t), intent(inout) :: merges
+
+    merges%count = 0_int32
+    merges%ht_cap = 0_int64
+    if (allocated(merges%pool)) deallocate (merges%pool)
+    if (allocated(merges%offsets)) deallocate (merges%offsets)
+    if (allocated(merges%ht_slot)) deallocate (merges%ht_slot)
+  end subroutine ft_bpe_merges_free
+
+end module ft_bpe
