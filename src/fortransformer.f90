@@ -37,7 +37,12 @@ module fortransformer
                       ft_workspace_t, ft_model_load, ft_model_load_f32, &
                       ft_model_free, ft_workspace_init, ft_workspace_free
   use ft_forward, only: ft_token_trace_t, ft_forward_token_ref, ft_prefill_ref, &
-                        ft_generate_greedy_ref, ft_print_token_trace
+                        ft_generate_greedy_ref, ft_generate_sampled_ref, &
+                        ft_print_token_trace
+  use ft_rng, only: FT_RNG_MASK32, ft_rng_t, ft_rng_seed, ft_rng_set_state, &
+                    ft_rng_next_u32, ft_rng_uniform_from_u32, ft_rng_uniform_f32, &
+                    ft_rng_gumbel_u_from_u32, ft_rng_gumbel_u_f32, ft_rng_gumbel_f32
+  use ft_sampler, only: ft_sampler_params_t, ft_sampler_default, ft_sample_next_token
   use ft_parity, only: FT_TIE_MATCH, FT_TIE_CERTIFIED, FT_TIE_FAILURE, &
                        ft_op_diff_t, ft_logit_stats_t, ft_parity_report_t, &
                        ft_compare_tensors, ft_find_first_drift, &
@@ -83,7 +88,11 @@ module fortransformer
             ft_model_load, ft_model_load_f32, ft_model_free, ft_workspace_init, &
             ft_workspace_free
   public :: ft_token_trace_t, ft_forward_token_ref, ft_prefill_ref, &
-            ft_generate_greedy_ref, ft_print_token_trace
+            ft_generate_greedy_ref, ft_generate_sampled_ref, ft_print_token_trace
+  public :: FT_RNG_MASK32, ft_rng_t, ft_rng_seed, ft_rng_set_state, &
+            ft_rng_next_u32, ft_rng_uniform_from_u32, ft_rng_uniform_f32, &
+            ft_rng_gumbel_u_from_u32, ft_rng_gumbel_u_f32, ft_rng_gumbel_f32
+  public :: ft_sampler_params_t, ft_sampler_default, ft_sample_next_token
   public :: FT_TIE_MATCH, FT_TIE_CERTIFIED, FT_TIE_FAILURE, &
             ft_op_diff_t, ft_logit_stats_t, ft_parity_report_t, &
             ft_compare_tensors, ft_find_first_drift, &
@@ -95,7 +104,7 @@ module fortransformer
             ft_stream_probe, ft_bench_compute_stats, ft_bench_print_table
   public :: ft_repack_w_gpu_f32, ft_matvec_f32_gpu_dc
 
-  character(len=*), parameter :: version = "0.9.0-dev"
+  character(len=*), parameter :: version = "0.11.0-dev"
 
 contains
 
@@ -104,7 +113,7 @@ contains
     character(len=:), allocatable :: text
 
     text = "fortransformer " // version // &
-           " (Wave 9: do concurrent locality + coarray spike, 100% Fortran 2018)"
+           " (Wave 11: xoshiro128** RNG, K14 sampler & chat CLI, 100% Fortran 2018)"
   end function banner
 
 end module fortransformer
