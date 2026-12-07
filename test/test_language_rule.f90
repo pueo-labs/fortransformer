@@ -107,9 +107,9 @@ contains
     call assert_clean("print '(a)', 'summary: ok'", "ref", .false.)
     call assert_clean("do concurrent (i = 1:n)", "src", .false.)
 
-    ! Continuation-joining catches line-split tokens such as "bind &" + "(c)"
+    ! Continuation-joining catches line-split C binding and reference intrinsics
     call assert_flagged(join_continued_code("subroutine f() bind &", "  (c)"), &
-                        "src", .false., "must reject continuation-split bind(c)")
+                        "src", .false., "must reject continuation-split C bind attribute")
     call assert_flagged(join_continued_code("s = su" // "m &", "  (x)"), &
                         "ref", .false., "must reject continuation-split sum(")
 
