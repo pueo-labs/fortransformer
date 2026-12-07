@@ -3,6 +3,7 @@
 !>   fortransformer                                      Banner & offline hint
 !>   fortransformer info [--split] <model.gguf>          Inspect GGUF v3 file
 !>   fortransformer tokenize [--no-bos] [--special] <model.gguf> <text>
+!>   fortransformer run [--max-tokens N] [--dump-ops] [--trace] [--no-bos] <model.gguf> <prompt>
 program main
   use, intrinsic :: iso_fortran_env, only: output_unit, error_unit
   use fortransformer, only: banner, ft_status_t, ft_is_ok, ft_status_name, &
@@ -11,7 +12,12 @@ program main
                             ft_gguf_free, ft_gguf_split_free, ft_tokenizer_t, &
                             ft_tokenizer_load_gguf, ft_tokenizer_free, &
                             ft_tokenizer_token_text, ft_tokenizer_encode, &
-                            ft_tokenizer_detokenize, int32, int64
+                            ft_tokenizer_detokenize, ft_model_t, ft_kv_cache_t, &
+                            ft_workspace_t, ft_token_trace_t, ft_model_load_f32, &
+                            ft_model_free, ft_kv_cache_init, ft_kv_cache_free, &
+                            ft_workspace_init, ft_workspace_free, &
+                            ft_generate_greedy_ref, ft_print_token_trace, &
+                            int32, int64
   implicit none
 
   integer :: n_args
@@ -28,8 +34,10 @@ program main
     print '(a)', "> 1957"
     print '(a)', "> still doing your matmuls"
     print '(a)', ""
-    print '(a)', "Pass `fortransformer info <local-model.gguf>` to inspect a GGUF v3 file,"
-    print '(a)', "or `fortransformer tokenize <local-model.gguf> <text>` to tokenize text."
+    print '(a)', "Subcommands:"
+    print '(a)', "  fortransformer info <local-model.gguf>"
+    print '(a)', "  fortransformer tokenize <local-model.gguf> <text>"
+    print '(a)', "  fortransformer run [--max-tokens N] [--trace] [--dump-ops] <local-model.gguf> <prompt>"
     print '(a)', "This program never uses the network."
     stop
   end if
@@ -60,6 +68,8 @@ program main
     end if
   case ("tokenize")
     call run_tokenize_cmd(n_args)
+  case ("run")
+    call run_generate_cmd(n_args)
   case ("-v", "--version", "version")
     print '(a)', banner()
   case ("-h", "--help", "help")
@@ -68,6 +78,7 @@ program main
     print '(a)', "  fortransformer info <model.gguf>"
     print '(a)', "  fortransformer info --split <model-00001-of-0000N.gguf>"
     print '(a)', "  fortransformer tokenize [--no-bos] [--special] <model.gguf> <text>"
+    print '(a)', "  fortransformer run [--max-tokens N] [--trace] [--dump-ops] [--no-bos] <model.gguf> <prompt>"
     print '(a)', "  fortransformer --version"
   case default
     call print_usage_and_fail()
@@ -141,6 +152,122 @@ contains
     call ft_tokenizer_free(tok)
   end subroutine run_tokenize_cmd
 
+  subroutine run_generate_cmd(total_args)
+    integer, intent(in) :: total_args
+    integer :: idx, max_new, ios
+    logical :: add_bos, show_trace, dump_ops
+    character(len=:), allocatable :: a, val_s, model_path, prompt_text
+    character(len=:), allocatable :: p1, p2, detok_gen, detok_all
+    type(ft_model_t) :: model
+    type(ft_kv_cache_t) :: kv
+    type(ft_workspace_t) :: ws
+    type(ft_token_trace_t) :: trace
+    type(ft_status_t) :: st
+    integer(int32), allocatable :: prompt_ids(:), gen_ids(:), all_ids(:)
+
+    add_bos = .true.
+    show_trace = .false.
+    dump_ops = .false.
+    max_new = 16
+    idx = 2
+    do while (idx <= total_args)
+      call get_arg_alloc(idx, a)
+      if (a == "--no-bos") then
+        add_bos = .false.
+        idx = idx + 1
+      else if (a == "--trace") then
+        show_trace = .true.
+        idx = idx + 1
+      else if (a == "--dump-ops") then
+        dump_ops = .true.
+        idx = idx + 1
+      else if (a == "--max-tokens") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) max_new
+        if (ios /= 0 .or. max_new < 0) call print_usage_and_fail()
+        idx = idx + 2
+      else
+        exit
+      end if
+    end do
+
+    if (idx + 1 /= total_args) call print_usage_and_fail()
+    call get_arg_alloc(idx, model_path)
+    call get_arg_alloc(idx + 1, prompt_text)
+
+    call ft_model_load_f32(model_path, model, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+
+    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, &
+                          model%hp%d_head, model%hp%n_ctx, st)
+    if (.not. ft_is_ok(st)) then
+      call ft_model_free(model)
+      call fail_status(st)
+    end if
+
+    call ft_workspace_init(ws, model%hp, st)
+    if (.not. ft_is_ok(st)) then
+      call ft_kv_cache_free(kv)
+      call ft_model_free(model)
+      call fail_status(st)
+    end if
+
+    call ft_tokenizer_encode(model%tok, prompt_text, add_bos, .false., prompt_ids, st)
+    if (.not. ft_is_ok(st)) then
+      call ft_workspace_free(ws)
+      call ft_kv_cache_free(kv)
+      call ft_model_free(model)
+      call fail_status(st)
+    end if
+
+    if (dump_ops) then
+      call ft_generate_greedy_ref(model, kv, ws, prompt_ids, max_new, gen_ids, st, &
+                                  dump_unit=output_unit, first_trace=trace)
+    else
+      call ft_generate_greedy_ref(model, kv, ws, prompt_ids, max_new, gen_ids, st, &
+                                  first_trace=trace)
+    end if
+    if (.not. ft_is_ok(st)) then
+      call ft_workspace_free(ws)
+      call ft_kv_cache_free(kv)
+      call ft_model_free(model)
+      call fail_status(st)
+    end if
+
+    call ft_tokenizer_detokenize(model%tok, gen_ids, detok_gen, st)
+    if (.not. ft_is_ok(st)) detok_gen = ""
+    allocate (all_ids(size(prompt_ids) + size(gen_ids)))
+    all_ids(1:size(prompt_ids)) = prompt_ids
+    if (size(gen_ids) > 0) all_ids(size(prompt_ids) + 1:) = gen_ids
+    call ft_tokenizer_detokenize(model%tok, all_ids, detok_all, st)
+    if (.not. ft_is_ok(st)) detok_all = ""
+
+    write (output_unit, '(a)') "=============================================================================="
+    write (output_unit, '(a)') "FORTRANSFORMER F32 GREEDY INFERENCE (reference path)"
+    write (output_unit, '(a)') "=============================================================================="
+    write (output_unit, '(a,a)') "  model          ", model%hp%name
+    write (output_unit, '(a,i0,a,i0,a,i0,a,i0,a,i0,a,i0)') "  geometry       L=", &
+      model%hp%n_layers, "  d=", model%hp%n_embd, "  H=", model%hp%n_heads, &
+      ":", model%hp%n_kv_heads, "  d_ff=", model%hp%n_ff, "  ctx=", model%hp%n_ctx
+    write (output_unit, '(a,i0,a,i0)') "  tokens         prompt=", size(prompt_ids), &
+      "   generated=", size(gen_ids)
+    write (output_unit, '(a,a)') "  prompt         ", prompt_text
+    write (output_unit, '(a,a)') "  continuation   ", detok_gen
+    write (output_unit, '(a,a)') "  full_text      ", detok_all
+
+    if (show_trace .and. trace%valid) then
+      call ft_tokenizer_token_text(model%tok, trace%top1_id, p1, st)
+      call ft_tokenizer_token_text(model%tok, trace%top2_id, p2, st)
+      call ft_print_token_trace(trace, output_unit, p1, p2)
+    end if
+    write (output_unit, '(a)') "=============================================================================="
+
+    call ft_workspace_free(ws)
+    call ft_kv_cache_free(kv)
+    call ft_model_free(model)
+  end subroutine run_generate_cmd
+
   subroutine fail_status(st)
     type(ft_status_t), intent(in) :: st
 
@@ -151,7 +278,7 @@ contains
 
   subroutine print_usage_and_fail()
     write (error_unit, '(a)') &
-      "usage: fortransformer info [--split] <model.gguf> | tokenize [--no-bos] [--special] <model.gguf> <text>"
+      "usage: fortransformer info [--split] <model.gguf> | tokenize <model.gguf> <text> | run <model.gguf> <prompt>"
     stop 2
   end subroutine print_usage_and_fail
 

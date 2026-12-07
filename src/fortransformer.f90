@@ -12,13 +12,26 @@ module fortransformer
                      ft_gguf_split_free, ft_gguf_print_info, ft_gguf_find_kv, &
                      ft_gguf_get_string, ft_gguf_get_int64, &
                      ft_gguf_get_real64, ft_gguf_get_bool, &
-                     ft_gguf_get_array_len
+                     ft_gguf_get_array_len, ft_gguf_find_tensor, &
+                     ft_gguf_read_tensor_bytes, ft_gguf_read_tensor_f32
   use ft_tokenizer, only: ft_tokenizer_t, ft_detok_stream_t, &
                           ft_tokenizer_load_gguf, ft_tokenizer_free, &
                           ft_tokenizer_lookup, ft_tokenizer_token_text, &
                           ft_tokenizer_encode, ft_tokenizer_detokenize, &
                           ft_detok_stream_init, ft_detok_stream_push, &
                           ft_detok_stream_flush
+  use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_init, ft_kv_cache_reset, &
+                         ft_kv_cache_free, ft_kv_cache_store
+  use ft_model, only: ft_hparams_t, ft_layer_f32_t, ft_model_t, ft_workspace_t, &
+                      ft_model_load_f32, ft_model_free, ft_workspace_init, &
+                      ft_workspace_free
+  use ft_forward, only: ft_token_trace_t, ft_forward_token_ref, ft_prefill_ref, &
+                        ft_generate_greedy_ref, ft_print_token_trace
+  use ft_parity, only: FT_TIE_MATCH, FT_TIE_CERTIFIED, FT_TIE_FAILURE, &
+                       ft_op_diff_t, ft_logit_stats_t, ft_parity_report_t, &
+                       ft_compare_tensors, ft_find_first_drift, &
+                       ft_compare_logits, ft_t2_matvec_bound, &
+                       ft_tie_class_name, ft_parity_print_report
   implicit none
   private
 
@@ -32,13 +45,26 @@ module fortransformer
             ft_gguf_inspect_split, ft_gguf_free, ft_gguf_split_free, &
             ft_gguf_print_info, ft_gguf_find_kv, ft_gguf_get_string, &
             ft_gguf_get_int64, ft_gguf_get_real64, ft_gguf_get_bool, &
-            ft_gguf_get_array_len
+            ft_gguf_get_array_len, ft_gguf_find_tensor, &
+            ft_gguf_read_tensor_bytes, ft_gguf_read_tensor_f32
   public :: ft_tokenizer_t, ft_detok_stream_t, ft_tokenizer_load_gguf, &
             ft_tokenizer_free, ft_tokenizer_lookup, ft_tokenizer_token_text, &
             ft_tokenizer_encode, ft_tokenizer_detokenize, &
             ft_detok_stream_init, ft_detok_stream_push, ft_detok_stream_flush
+  public :: ft_kv_cache_t, ft_kv_cache_init, ft_kv_cache_reset, &
+            ft_kv_cache_free, ft_kv_cache_store
+  public :: ft_hparams_t, ft_layer_f32_t, ft_model_t, ft_workspace_t, &
+            ft_model_load_f32, ft_model_free, ft_workspace_init, &
+            ft_workspace_free
+  public :: ft_token_trace_t, ft_forward_token_ref, ft_prefill_ref, &
+            ft_generate_greedy_ref, ft_print_token_trace
+  public :: FT_TIE_MATCH, FT_TIE_CERTIFIED, FT_TIE_FAILURE, &
+            ft_op_diff_t, ft_logit_stats_t, ft_parity_report_t, &
+            ft_compare_tensors, ft_find_first_drift, &
+            ft_compare_logits, ft_t2_matvec_bound, &
+            ft_tie_class_name, ft_parity_print_report
 
-  character(len=*), parameter :: version = "0.2.0-dev"
+  character(len=*), parameter :: version = "0.3.0-dev"
 
 contains
 
@@ -47,7 +73,7 @@ contains
     character(len=:), allocatable :: text
 
     text = "fortransformer " // version // &
-           " (Wave 2: GGUF v3 + SentencePiece tokenizer, 100% Fortran 2018)"
+           " (Wave 3: F32 forward pass, GQA, greedy decode & parity, 100% Fortran 2018)"
   end function banner
 
 end module fortransformer
