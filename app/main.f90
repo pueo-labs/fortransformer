@@ -186,7 +186,7 @@ contains
     integer :: idx, max_new, ios, chat_fmt
     integer(int32) :: kv_mode
     integer(int64) :: seed
-    logical :: add_bos, show_trace, dump_ops, use_opt, use_par, plain_mode
+    logical :: add_bos, show_trace, dump_ops, use_opt, use_par, plain_mode, has_sys
     character(len=:), allocatable :: a, val_s, model_path, prompt_text, sys_msg
     character(len=:), allocatable :: p1, p2, detok_gen, detok_all
     type(ft_model_t) :: model
@@ -205,8 +205,8 @@ contains
     use_opt = .false.
     use_par = .false.
     plain_mode = .false.
+    has_sys = .false.
     chat_fmt = 0
-    sys_msg = ""
     kv_mode = FT_KV_F32
     max_new = 16
     seed = 42_int64
@@ -286,6 +286,7 @@ contains
       else if (a == "--system") then
         if (idx + 1 > total_args) call print_usage_and_fail()
         call get_arg_alloc(idx + 1, sys_msg)
+        has_sys = .true.
         idx = idx + 2
       else
         exit
@@ -311,7 +312,7 @@ contains
     end if
 
     if (chat_fmt /= 0) then
-      if (len_trim(sys_msg) > 0) then
+      if (has_sys) then
         allocate (msgs(2))
         msgs(1)%role = "system"; msgs(1)%content = sys_msg
         msgs(2)%role = "user";   msgs(2)%content = prompt_text
@@ -395,7 +396,7 @@ contains
     integer :: idx, max_new, ios, chat_fmt, n_msgs, i
     integer(int32) :: kv_mode
     integer(int64) :: seed
-    logical :: use_opt, use_par, plain_mode
+    logical :: use_opt, use_par, plain_mode, has_sys
     character(len=:), allocatable :: a, val_s, model_path, sys_msg, detok_gen
     character(len=2048) :: line_buf
     type(ft_model_t) :: model
@@ -408,13 +409,13 @@ contains
     integer(int32), allocatable :: prompt_ids(:), gen_ids(:)
 
     chat_fmt = FT_CHAT_CHATML
-    sys_msg = ""
     kv_mode = FT_KV_F32
     max_new = 64
     seed = 42_int64
     use_opt = .false.
     use_par = .false.
     plain_mode = .false.
+    has_sys = .false.
     sp = ft_sampler_default()
     idx = 2
     do while (idx <= total_args)
@@ -459,6 +460,7 @@ contains
       else if (a == "--system") then
         if (idx + 1 > total_args) call print_usage_and_fail()
         call get_arg_alloc(idx + 1, sys_msg)
+        has_sys = .true.
         idx = idx + 2
       else
         exit
@@ -477,7 +479,7 @@ contains
     if (.not. ft_is_ok(st)) call fail_status(st)
 
     call ft_rng_seed(rng, seed)
-    if (len_trim(sys_msg) > 0) then
+    if (has_sys) then
       allocate (history(1))
       history(1)%role = "system"; history(1)%content = sys_msg
       n_msgs = 1
