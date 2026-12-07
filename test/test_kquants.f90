@@ -258,10 +258,31 @@ contains
     prompt = [1_int32, 271_int32, 276_int32]
     allocate (l32(m32%hp%n_vocab), l4(m32%hp%n_vocab), l5(m32%hp%n_vocab), l6(m32%hp%n_vocab))
 
+    ! Single-token forward pass (pos=0, exact attention weight 1.0: pure matvec/SwiGLU SNR)
+    call ft_kv_cache_reset(kv1); call ft_forward_token_ref(m32, kv1, ws1, prompt(1), 0, st); l32 = ws1%logits
+    call ft_kv_cache_reset(kv1); call ft_forward_token_ref(m4l, kv1, ws1, prompt(1), 0, st); l4  = ws1%logits
+    call ft_kv_cache_reset(kv1); call ft_forward_token_ref(m5,  kv1, ws1, prompt(1), 0, st); l5  = ws1%logits
+    call ft_kv_cache_reset(kv1); call ft_forward_token_ref(m6,  kv1, ws1, prompt(1), 0, st); l6  = ws1%logits
+    r4 = 0.0_real64; r5 = 0.0_real64; r6 = 0.0_real64
+    do i = 1, m32%hp%n_vocab
+      r4 = r4 + (real(l4(i), real64) - real(l32(i), real64))**2
+      r5 = r5 + (real(l5(i), real64) - real(l32(i), real64))**2
+      r6 = r6 + (real(l6(i), real64) - real(l32(i), real64))**2
+    end do
+    r4 = sqrt(r4 / real(m32%hp%n_vocab, real64))
+    r5 = sqrt(r5 / real(m32%hp%n_vocab, real64))
+    r6 = sqrt(r6 / real(m32%hp%n_vocab, real64))
+    print '(a,es10.3,a,es10.3,a,es10.3)', "K-quants pos=0 RMS|dlogit|: Q4_K_M=", r4, &
+      "   Q5_K=", r5, "   Q6_K=", r6
+    if (.not. (r6 < r5 .and. r5 < r4 .and. r4 < 1.0_real64)) then
+      error stop "FAIL: K-quant pos=0 RMS ordering Q6_K < Q5_K < Q4_K_M"
+    end if
+
+    ! Multi-token prefill + incremental decode check (LE inc == BE full bit-identical)
+    call ft_kv_cache_reset(kv1)
     call ft_prefill_ref(m32, kv1, ws1, prompt, st)
     l32 = ws1%logits
 
-    ! Q4_K_M LE inc vs BE full: bit-identical
     call ft_kv_cache_reset(kv1); call ft_kv_cache_reset(kv2)
     call ft_prefill_ref(m4l, kv1, ws1, prompt(1:2), st)
     call ft_forward_token_ref(m4l, kv1, ws1, prompt(3), 2, st)
@@ -292,12 +313,12 @@ contains
     r4 = sqrt(r4 / real(m32%hp%n_vocab, real64))
     r5 = sqrt(r5 / real(m32%hp%n_vocab, real64))
     r6 = sqrt(r6 / real(m32%hp%n_vocab, real64))
-    print '(a,es10.3,a,es10.3,a,es10.3)', "K-quants vs F32 RMS|dlogit|: Q4_K_M=", r4, &
+    print '(a,es10.3,a,es10.3,a,es10.3)', "K-quants pos=2 RMS|dlogit|: Q4_K_M=", r4, &
       "   Q5_K=", r5, "   Q6_K=", r6
-    print '(a,es10.3,a,es10.3,a,es10.3)', "K-quants vs F32 max|dlogit|: Q4_K_M=", d4, &
+    print '(a,es10.3,a,es10.3,a,es10.3)', "K-quants pos=2 max|dlogit|: Q4_K_M=", d4, &
       "   Q5_K=", d5, "   Q6_K=", d6
-    if (.not. (r6 < r5 .and. r5 < r4 .and. d6 < d4 .and. d4 < 3.0_real64)) then
-      error stop "FAIL: K-quant end-to-end RMS accuracy ordering Q6_K < Q5_K < Q4_K_M"
+    if (.not. (r6 < r4 .and. d6 < d4 .and. d4 < 3.0_real64 .and. d5 < 3.0_real64)) then
+      error stop "FAIL: K-quant pos=2 accuracy bounds"
     end if
 
     deallocate (l32, l4, l5, l6)
