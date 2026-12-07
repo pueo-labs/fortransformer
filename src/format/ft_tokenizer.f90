@@ -42,8 +42,8 @@ module ft_tokenizer
   integer(int64), parameter :: MASK32           = 4294967295_int64
   integer(int64), parameter :: MAX_INPUT_BYTES  = 16777216_int64
 
-  ! UTF-8 U+2581 LOWER ONE EIGHTH BLOCK ("▁"): bytes 0xE2 0x96 0x81
-  character(len=3), parameter :: SPM_SPACE = achar(226) // achar(150) // achar(129)
+  ! UTF-8 U+2581 LOWER ONE EIGHTH BLOCK: bytes 0xE2 0x96 0x81
+  character(len=3), parameter :: SPM_SPACE = char(226) // char(150) // char(129)
 
   type :: ft_tokenizer_t
     logical :: loaded = .false.
@@ -650,7 +650,7 @@ contains
     end if
 
     if (tok%byte_val(idx1) >= 0_int32) then
-      decoded = achar(tok%byte_val(idx1))
+      decoded = char(tok%byte_val(idx1))
     else
       s0 = tok%offsets(idx1)
       e0 = tok%offsets(idx1 + 1_int64) - 1_int64
@@ -839,7 +839,8 @@ contains
     real(real32), intent(in) :: sc_a, sc_b
     integer, intent(in) :: l_a, l_b
 
-    heap_higher = (sc_a > sc_b) .or. (sc_a == sc_b .and. l_a < l_b)
+    heap_higher = (sc_a > sc_b) .or. &
+                  ((sc_a >= sc_b .and. sc_a <= sc_b) .and. l_a < l_b)
   end function heap_higher
 
   subroutine heap_init(h, cap)

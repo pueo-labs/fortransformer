@@ -485,8 +485,8 @@ contains
     character(len=*), intent(in) :: path
     logical, intent(in) :: is_le
     type(ft_status_t), intent(out) :: status
-    character(len=3), parameter :: SP = achar(226) // achar(150) // achar(129)
-    character(len=2), parameter :: E_ACUTE = achar(195) // achar(169)
+    character(len=3), parameter :: SP = char(226) // char(150) // char(129)
+    character(len=2), parameter :: E_ACUTE = char(195) // char(169)
     integer(int32), parameter :: N_EXTRA = 28_int32
     integer(int64), parameter :: N_VOCAB = 259_int64 + int(N_EXTRA, int64)
     character(len=16), parameter :: HEX = "0123456789ABCDEF"

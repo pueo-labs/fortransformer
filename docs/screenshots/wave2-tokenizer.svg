@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="440" viewBox="0 0 820 440">
+  <rect x="1" y="1" width="818" height="438" rx="10" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+  <path d="M11 1 H809 Q819 1 819 11 V38 H1 V11 Q1 1 11 1 Z" fill="#161b22"/>
+  <line x1="1" y1="38" x2="819" y2="38" stroke="#30363d" stroke-width="1"/>
+  <circle cx="22" cy="20" r="5.5" fill="#ff5f56"/>
+  <circle cx="40" cy="20" r="5.5" fill="#ffbd2e"/>
+  <circle cx="58" cy="20" r="5.5" fill="#27c93f"/>
+  <text x="410" y="24" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">Wave 2 SentencePiece Tokenizer (100% Standard Fortran 2018)</text>
+  <text x="20" y="66" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ fortransformer tokenize synthetic-spm.gguf "hello world!"</text>
+  <text x="20" y="86" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">==============================================================================</text>
+  <text x="20" y="106" xml:space="preserve" fill="#d2a8ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">FORTRANSFORMER TOKENIZER (SentencePiece)</text>
+  <text x="20" y="126" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">==============================================================================</text>
+  <text x="20" y="146" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  vocab_size     287   token_count=4</text>
+  <text x="20" y="166" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  input          hello world!</text>
+  <text x="20" y="186" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  detokenized    hello world!</text>
+  <text x="20" y="206" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">------------------------------------------------------------------------------</text>
+  <text x="20" y="226" xml:space="preserve" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  pos       id   raw_piece</text>
+  <text x="20" y="246" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">------------------------------------------------------------------------------</text>
+  <text x="20" y="266" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">    1        1   &lt;s&gt;</text>
+  <text x="20" y="286" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">    2      271   &#x2581;hello</text>
+  <text x="20" y="306" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">    3      276   &#x2581;world</text>
+  <text x="20" y="326" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">    4      286   !</text>
+  <text x="20" y="346" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">==============================================================================</text>
+  <text x="20" y="376" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">test_tokenizer: all Wave 2 UTF-8 and SentencePiece checks passed</text>
+  <line x1="20" y1="406" x2="800" y2="406" stroke="#21262d" stroke-width="1"/>
+  <text x="20" y="426" fill="#6e7681" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11">Hand-written FNV-1a hash table + max binary heap + byte fallback &lt;0x00&gt;..&lt;0xFF&gt; | GCC 16.2.0</text>
+</svg>

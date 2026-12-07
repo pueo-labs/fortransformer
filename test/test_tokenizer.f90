@@ -60,12 +60,12 @@ contains
       else
         expected = 4_int32
       end if
-      got = ft_utf8_len_nibble(achar(b))
+      got = ft_utf8_len_nibble(char(b))
       if (got /= expected) error stop "UTF-8 nibble table mismatch"
     end do
 
     ! Clamping at end of buffer
-    if (ft_utf8_symbol_step(achar(226) // achar(150), 1) /= 2_int32) then
+    if (ft_utf8_symbol_step(char(226) // char(150), 1) /= 2_int32) then
       error stop "UTF-8 symbol step failed to clamp truncated 3-byte prefix"
     end if
   end subroutine test_utf8_all_256_nibbles
@@ -79,35 +79,35 @@ contains
     call ft_utf8_decode_strict("A", 1, cp, step, valid)
     if (.not. valid .or. cp /= 65_int32 .or. step /= 1_int32) error stop "ASCII failed"
 
-    s = achar(195) // achar(169)
+    s = char(195) // char(169)
     call ft_utf8_decode_strict(s, 1, cp, step, valid)
     if (.not. valid .or. cp /= 233_int32 .or. step /= 2_int32) error stop "2-byte failed"
 
-    s = achar(226) // achar(150) // achar(129)
+    s = char(226) // char(150) // char(129)
     call ft_utf8_decode_strict(s, 1, cp, step, valid)
     if (.not. valid .or. cp /= 9601_int32 .or. step /= 3_int32) error stop "3-byte failed"
 
-    s = achar(240) // achar(159) // achar(152) // achar(128)
+    s = char(240) // char(159) // char(152) // char(128)
     call ft_utf8_decode_strict(s, 1, cp, step, valid)
     if (.not. valid .or. cp /= 128512_int32 .or. step /= 4_int32) error stop "4-byte failed"
 
     ! Overlong C0 AF must be rejected
-    s = achar(192) // achar(175)
+    s = char(192) // char(175)
     call ft_utf8_decode_strict(s, 1, cp, step, valid)
     if (valid) error stop "overlong 2-byte must fail strict UTF-8"
 
     ! UTF-16 surrogate U+D800 (ED A0 80) must be rejected
-    s = achar(237) // achar(160) // achar(128)
+    s = char(237) // char(160) // char(128)
     call ft_utf8_decode_strict(s, 1, cp, step, valid)
     if (valid) error stop "surrogate U+D800 must fail strict UTF-8"
 
     ! Above U+10FFFF (F4 90 80 80) must be rejected
-    s = achar(244) // achar(144) // achar(128) // achar(128)
+    s = char(244) // char(144) // char(128) // char(128)
     call ft_utf8_decode_strict(s, 1, cp, step, valid)
     if (valid) error stop "code point > U+10FFFF must fail strict UTF-8"
 
     ! Incomplete tail check
-    if (ft_utf8_incomplete_tail("abc" // achar(226) // achar(156)) /= 2_int32) then
+    if (ft_utf8_incomplete_tail("abc" // char(226) // char(156)) /= 2_int32) then
       error stop "incomplete 2-of-3 UTF-8 tail detection failed"
     end if
     if (ft_utf8_incomplete_tail("abc") /= 0_int32) then
@@ -124,8 +124,8 @@ contains
   subroutine test_spm_suite(is_le)
     logical, intent(in) :: is_le
     character(len=*), parameter :: path = "test_spm_vocab.tmp"
-    character(len=3), parameter :: SP = achar(226) // achar(150) // achar(129)
-    character(len=2), parameter :: E_ACUTE = achar(195) // achar(169)
+    character(len=3), parameter :: SP = char(226) // char(150) // char(129)
+    character(len=2), parameter :: E_ACUTE = char(195) // char(169)
     type(ft_status_t) :: status
     type(ft_gguf_info_t) :: info
     type(ft_tokenizer_t) :: tok
@@ -208,15 +208,15 @@ contains
     if (.not. ft_is_ok(status) .or. detok /= E_ACUTE) error stop "UTF-8 e-acute detok"
 
     ! 7. Invalid UTF-8 byte fallback: overlong C0 AF, truncated E2 96, lone 80
-    call ft_tokenizer_encode(tok, achar(192) // achar(175), .false., .false., ids, status)
+    call ft_tokenizer_encode(tok, char(192) // char(175), .false., .false., ids, status)
     call assert_ids(ids, [259_int32, 195_int32, 178_int32], "overlong C0 AF fallback")
     call ft_tokenizer_detokenize(tok, ids, detok, status)
-    if (detok /= achar(192) // achar(175)) error stop "overlong byte detok mismatch"
+    if (detok /= char(192) // char(175)) error stop "overlong byte detok mismatch"
 
-    call ft_tokenizer_encode(tok, achar(226) // achar(150), .false., .false., ids, status)
+    call ft_tokenizer_encode(tok, char(226) // char(150), .false., .false., ids, status)
     call assert_ids(ids, [259_int32, 229_int32, 153_int32], "truncated E2 96 fallback")
 
-    call ft_tokenizer_encode(tok, achar(128), .false., .false., ids, status)
+    call ft_tokenizer_encode(tok, char(128), .false., .false., ids, status)
     call assert_ids(ids, [259_int32, 131_int32], "lone continuation 80 fallback")
 
     ! 8. Special token partitioning
@@ -234,7 +234,7 @@ contains
     call ft_detok_stream_push(tok, ds, 3_int32 + 156_int32, piece, status)
     if (.not. ft_is_ok(status) .or. len(piece) /= 0) error stop "must buffer 2/3 UTF-8"
     call ft_detok_stream_push(tok, ds, 3_int32 + 147_int32, piece, status)
-    if (.not. ft_is_ok(status) .or. piece /= achar(226) // achar(156) // achar(147)) then
+    if (.not. ft_is_ok(status) .or. piece /= char(226) // char(156) // char(147)) then
       error stop "must emit complete 3-byte UTF-8 sequence"
     end if
     call ft_detok_stream_flush(ds, flush_tail)

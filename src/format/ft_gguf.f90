@@ -512,7 +512,7 @@ contains
     if (allocated(text)) deallocate (text)
     allocate (character(len=slen) :: text)
     do k = 1_int64, slen
-      text(k:k) = achar(ft_u8(raw(k)))
+      text(k:k) = char(ft_u8(raw(k)))
     end do
     deallocate (raw)
   end subroutine read_gguf_string
@@ -1428,7 +1428,7 @@ contains
         end if
         pos = offsets(i)
         do k = 1_int64, slen
-          pool(pos + k - 1_int64:pos + k - 1_int64) = achar(ft_u8(raw(k)))
+          pool(pos + k - 1_int64:pos + k - 1_int64) = char(ft_u8(raw(k)))
         end do
         deallocate (raw)
       end if
