@@ -2,40 +2,53 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   build-test:
-    # Private repo, so it runs on the self-hosted Linux runners.
-    runs-on: [self-hosted, Linux, X64, pueo-linux]
+    name: fpm build and test
+    runs-on: ubuntu-latest
+    # The official GCC image supplies the latest stable gfortran.
+    container: gcc:latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      # The toolchain (gfortran and fpm) lives on the runner permanently.
-      # This job never installs it; it only reports what is missing.
-      - name: Check the toolchain is on the runner
+      - uses: fortran-lang/setup-fpm@5659ecca26f004e0f3cb178692869f61afdbb2d9 # v12
+        with:
+          fpm-version: latest
+          github-token: ${{ github.token }}
+
+      - name: Toolchain present
         run: |
           missing=0
           for tool in gfortran fpm; do
             if command -v "$tool" >/dev/null 2>&1; then
               echo "found $tool: $(command -v "$tool")"
             else
-              echo "::error::$tool is not installed on this runner"
+              echo "::error::MISSING: $tool is not on PATH"
               missing=1
             fi
           done
-          [ "$missing" -eq 0 ] || exit 1
+          if [ "$missing" -ne 0 ]; then
+            echo "PATH=$PATH"
+            exit 1
+          fi
           gfortran --version | head -n 1
-          fpm --version | head -n 3
+          fpm --version | head -n 2
 
-      - name: Build
+      - name: fpm build
         run: fpm build
 
-      - name: Test
+      - name: fpm test
         run: fpm test
 
-      - name: Run
+      - name: fpm run
         run: fpm run
