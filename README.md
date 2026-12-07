@@ -28,21 +28,36 @@ The plan:
 
 The engineering is meant to be serious even if the README is not. Fast, small, readable, correct first.
 
+## The language rule
+
+**Standard Fortran 2018 only. No C, no OpenMP, no libraries. Optional extras live in one module, off by default.**
+
+What that means in practice:
+
+- **The default build makes zero C calls.** `iso_c_binding`, `bind(c)` and any other C-library access are allowed only inside a single optional extras module that is behind a build flag and off by default. Nothing in `fpm build`, `fpm test` or `fpm run` with default settings touches it.
+- **No OpenMP.** No `!$omp` directives, no OpenMP flags in `fpm.toml` or CI. Parallelism is standard `do concurrent` and coarrays only. If a compiler runs `do concurrent` on its own threading runtime, that runtime belongs to the compiler and is fine.
+- **Model files are read with standard stream I/O into memory.** No `mmap`. Loading is slower than a memory-mapped loader and that is accepted: it keeps the default build pure Fortran.
+- **No libraries.** No fpm dependencies, no BLAS, no vendored code.
+- **The standard version is checked, not assumed.** Everything in the tree today (`newunit=`, `error stop`, `access="stream"`, BOZ constants as arguments of `int`) is Fortran 2008 or earlier and compiles with `gfortran -std=f2018`. Two things to know: `do concurrent` locality specifiers (`local`, `local_init`, `shared`, `default(none)`) are Fortran 2018 but need gfortran 15 or newer, and the `reduce` locality specifier is **Fortran 2023**, so it is not used. If a feature ever genuinely needs Fortran 2023, this rule gets amended in the open instead of quietly bent. Sources are in [docs/research.md](docs/research.md).
+
 ## Goals
 
 - **100% Fortran in the product.** No C, C++, Rust, Python or CUDA source in `src/`, `app/` or `test/`. Reference tools used to check results may be anything, but they are never shipped or required to build or run.
 - **fpm is the only build system.** `fpm build`, `fpm test`, `fpm run`. No CMake, no Makefile.
-- **Standard Fortran for parallelism.** `do concurrent` and coarrays before compiler-specific directives. Directives only if measurement says the standard route loses.
+- **Parallelism with standard Fortran only.** `do concurrent` and coarrays. Measure both, publish the result, including where they lose.
 - **Zero dependencies.** No fpm dependencies in the manifest, no vendored code.
 - **Private by construction.** The program never opens a network connection and has no telemetry, crash reporting or update check. Prompts and outputs stay on the machine.
-- **Correct before fast.** Greedy output is compared token for token against a reference before any speed number is published.
-- **Honest benchmarks.** Same model file, same machine, same thread count, pinned llama.cpp build, spread reported. Method lives in the repo.
+- **Correct before fast.** A build gets a speed number only after its greedy output matches the reference token for token, with every divergence accounted for. See the parity ladder in [ROADMAP.md](ROADMAP.md).
+- **Honest benchmarks.** Same model file, same machine, same thread count, pinned llama.cpp build, spread reported, parity status printed next to every number. Method lives in the repo.
+- **Readable.** Each kernel states the equation it computes and the reference function it must agree with. The engine lives in `src/` as an fpm library and the command line is one thin client of it.
 - **Runs on more than one compiler.** gfortran first, then LLVM Flang and LFortran as they allow.
 
 ## Non-goals
 
-- GPU support.
+- GPU support, including `do concurrent` offload.
 - Training or fine-tuning.
+- Memory-mapped model loading, OpenMP, or any C interop in the default build.
+- Multi-node runs. They need an MPI-based coarray library, which breaks the no-libraries rule.
 - Being a drop-in replacement for llama.cpp or any other engine.
 - Supporting every architecture or every quantization format.
 - A server, an HTTP API or a plugin system.
@@ -51,7 +66,7 @@ The engineering is meant to be serious even if the README is not. Fast, small, r
 
 ## Build
 
-You need a Fortran compiler (gfortran 14 or newer is what this is developed against) and fpm.
+You need a Fortran compiler and fpm. The scaffold builds with gfortran 14. The parallel waves will need gfortran 15 or newer for `do concurrent` locality specifiers; the exact floor is an open item in [ROADMAP.md](ROADMAP.md).
 
 ```
 fpm build
