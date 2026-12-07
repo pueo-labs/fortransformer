@@ -35,7 +35,7 @@ The engineering is meant to be serious even if the README is not. Fast, small, r
 What that means in practice:
 
 - **The default build makes zero C calls.** `iso_c_binding`, `bind(c)` and any other C-library access are allowed only inside a single optional extras module that is behind a build flag and off by default. Nothing in `fpm build`, `fpm test` or `fpm run` with default settings touches it.
-- **No OpenMP.** No `!$omp` directives, no OpenMP flags in `fpm.toml` or CI. Parallelism is standard `do concurrent` and coarrays only. If a compiler runs `do concurrent` on its own threading runtime, that runtime belongs to the compiler and is fine.
+- **No OpenMP in the source.** No `!$omp` directives, no `use omp_lib`. Parallelism is standard `do concurrent` and coarrays only. Compile-only flags that make a compiler parallelize standard `do concurrent` are allowed, even when they are spelled with OpenMP (for example Flang's `-fopenmp -fdo-concurrent-to-openmp=host`), because the source stays standard Fortran. Each such flag is documented where it is used. If a compiler runs `do concurrent` on its own threading runtime, that runtime belongs to the compiler and is fine.
 - **Model files are read with standard stream I/O into memory.** No `mmap`. Loading is slower than a memory-mapped loader and that is accepted: it keeps the default build pure Fortran.
 - **No libraries.** No fpm dependencies, no BLAS, no vendored code.
 - **The standard version is checked, not assumed.** Everything in the tree today (`newunit=`, `error stop`, `access="stream"`, BOZ constants as arguments of `int`) is Fortran 2008 or earlier and compiles with `gfortran -std=f2018`. Two things to know: `do concurrent` locality specifiers (`local`, `local_init`, `shared`, `default(none)`) are Fortran 2018 but need gfortran 15 or newer, and the `reduce` locality specifier is **Fortran 2023**, so it is not used. If a feature ever genuinely needs Fortran 2023, this rule gets amended in the open instead of quietly bent. Sources are in [docs/research.md](docs/research.md).
@@ -56,7 +56,7 @@ What that means in practice:
 
 - GPU support, including `do concurrent` offload.
 - Training or fine-tuning.
-- Memory-mapped model loading, OpenMP, or any C interop in the default build.
+- Memory-mapped model loading, OpenMP in the source, or any C interop in the default build.
 - Multi-node runs. They need an MPI-based coarray library, which breaks the no-libraries rule.
 - Being a drop-in replacement for llama.cpp or any other engine.
 - Supporting every architecture or every quantization format.

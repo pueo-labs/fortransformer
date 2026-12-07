@@ -23,7 +23,7 @@ How this was searched: GitHub repository search for combinations of "fortran" wi
 The honest summary is that "an LLM engine in Fortran" is **not new**. FortInfer in particular is a serious, very recent, much larger project, and it already covers GGUF, quantization, OpenMP and GPU. Duplicating that would be pointless. What this project can still do differently:
 
 1. **Actually 100% Fortran, including the build.** FortInfer's tree contains a CUDA C++ source file (`gpu/kernels.cu`), a C API, and CMake, make and PowerShell build paths next to its fpm manifest. llm.f90 builds with a Makefile and its fast branch calls C. Here the rule is: Fortran only in the product, fpm only for building. **Unverified:** whether FortInfer's `.cu` file is needed to build the shipped binary or only to regenerate embedded PTX. Its README says the binary has "no CUDA runtime".
-2. **Standard-language parallelism as the research question.** FortInfer uses OpenMP for the CPU, and Fiats' parallel example is also built with OpenMP-spelled flags. This project uses only `do concurrent` and coarrays and measures what that costs. Compiler status makes this a real experiment rather than a foregone conclusion (see sections 2 and 4).
+2. **Standard-language parallelism as the research question.** FortInfer uses OpenMP for the CPU, and Fiats' parallel example is also built with OpenMP-spelled flags. This project uses only `do concurrent` and coarrays in the source (compile-only flags that parallelize them are allowed) and measures what that costs. Compiler status makes this a real experiment rather than a foregone conclusion (see sections 2 and 4).
 3. **Multiple Fortran compilers as a first-class goal.** Tracking what gfortran, LLVM Flang and LFortran each need, and which bugs show up, is something the existing projects do not appear to emphasize (**unverified**).
 4. **Small, CPU-only, readable, privacy-first.** No GPU path, no C API, no training. The target is a codebase one person can read in an afternoon, with a hard rule of no network access and no telemetry.
 5. **A benchmark method written down first.** Pinned llama.cpp build, same file, same threads, reported spread, and a token-for-token correctness gate before any speed claim. FortInfer already publishes a method in its own docs; the aim here is not to claim novelty but to hold to the same bar from day one.
@@ -54,7 +54,7 @@ Things this project will **not** claim as new: parsing GGUF in Fortran, a Fortra
 
 - Support table: https://flang.llvm.org/docs/FortranStandardsSupport.html. At the time of reading it lists most Fortran 2023 items as implemented or partial, and names coarrays and parameterized derived types with length parameters as the two major missing features. Conditional expressions, `at` edit descriptor, and a few more are listed as not implemented.
 - `do concurrent` can be mapped to OpenMP threads with `-fopenmp -fdo-concurrent-to-openmp=host`: https://flang.llvm.org/docs/DoConcurrentConversionToOpenMP.html. The page says that, as of LLVM 22, extra support landed (the `local` specifier, partial `reduce`) and that on CPU, `do concurrent` and OpenMP gave "very similar acceleration" on the FIATS inference and training codes.
-- The flag is spelled with `-fopenmp`. It is a compiler-owned mapping rather than OpenMP in the source, but it is still an OpenMP flag, so it is not used in the default build or CI until the owner decides whether it counts under the language rule.
+- The flag is spelled with `-fopenmp`. It is a compile-only mapping and the source stays standard Fortran, so the project owner has decided it is allowed under the language rule (6 December 2026). It is not used in the default build yet; it is evaluated in the Wave 8 spike, and any flag adopted is documented where it is used.
 - Consequence: on Flang, coarrays are the weak spot and `do concurrent` is the promising path. On gfortran it may be the other way around. Testing both on both is exactly the point of Wave 6.
 
 ### LFortran
@@ -95,9 +95,9 @@ Rules adopted from these, as of the scaffold: `implicit none` everywhere with im
 
 ## 4. The language rule and what it costs
 
-The rule (see the README): standard Fortran 2018 only, no C, no OpenMP, no libraries, optional extras in one module that is off by default. Checked against the tree on 6 December 2026:
+The rule (see the README): standard Fortran 2018 only, no C, no OpenMP in the source, no libraries, optional extras in one module that is off by default. Checked against the tree on 6 December 2026:
 
-- `iso_c_binding`, `bind(c)`, `mmap`, OpenMP directives and OpenMP flags: none in `src/`, `app/`, `test/`, `fpm.toml` or the CI workflow.
+- `iso_c_binding`, `bind(c)`, `mmap` and OpenMP directives: none in `src/`, `app/` or `test/`. No OpenMP-spelled compiler flags in `fpm.toml` or the CI workflow either (these would be allowed if they only make the compiler parallelize standard `do concurrent`).
 - `gfortran -std=f2018 -Wall -Wextra -fsyntax-only` on every source file (gfortran 14.2): no diagnostics. The features used are Fortran 2008 or earlier. Nothing in the tree needs Fortran 2023.
 - What the rule closes off, and the plan:
   - **SIMD directives.** `!$omp simd` is OpenMP. Vectorization relies on simple loops and the compiler's vectorizer, with its report read each time (`-fopt-info-vec-missed` on gfortran).

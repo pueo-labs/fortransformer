@@ -2,7 +2,7 @@
 
 Waves of work, in order. Each wave has an exit criterion: something you can run or measure. A wave is not done until its criterion is met and written down in the repo. Everything here is a plan, not a promise.
 
-All waves follow the language rule in the [README](README.md): standard Fortran 2018, no C, no OpenMP, no libraries, optional extras in one module that is off by default. Model files are never committed.
+All waves follow the language rule in the [README](README.md): standard Fortran 2018, no C, no OpenMP in the source, no libraries, optional extras in one module that is off by default. Model files are never committed.
 
 ## How correctness is measured (the parity ladder)
 
@@ -101,7 +101,7 @@ Every wave from 3 onward is checked up the same ladder, in this order. Comparing
 ## Open items
 
 - **Compiler floor for parallel work.** The scaffold builds with gfortran 14, but `do concurrent` locality specifiers need gfortran 15 or newer. Decide the minimum version when Wave 8 starts.
-- **Flang and `do concurrent`.** Flang maps `do concurrent` to threads through a flag that is spelled with `-fopenmp`. That is a compiler-owned mapping, but it is still an OpenMP flag, so it stays out of the default build and CI until it is decided whether it counts.
+- **Flang and `do concurrent`.** Decided: compile-only flags that parallelize standard `do concurrent`, such as Flang's `-fopenmp -fdo-concurrent-to-openmp=host`, are allowed under the language rule, because no OpenMP appears in the source. The Wave 8 spike records every such flag and where it is used, so builds stay reproducible.
 - **Language rule enforcement.** Make the build check the rule instead of trusting it.
 - **Parity configuration.** Pin the llama.cpp commit when Wave 1 starts.
 
