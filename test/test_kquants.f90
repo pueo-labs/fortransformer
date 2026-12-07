@@ -174,7 +174,7 @@ contains
 
     ! All ql=0, qh=0 -> every q = 0 - 32 = -32; all scales = -128; trailing d = 1.0
     blk = 0_int8
-    blk(193:208) = -128_int8
+    blk(193:208) = -127_int8 - 1_int8
     call ft_f16_encode_bytes(1.0_real32, blk, 209_int64, .true.)
     call ft_dequant_q6_k_row_ref(dec, blk, 1_int64, FT_QK_K, .true.)
     ! d * (-128) * (-32) = +4096.0 exact for every element!
