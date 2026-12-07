@@ -47,6 +47,8 @@ Every wave from 3 onward is checked up the same ladder, in this order. Comparing
 - Whole-array Fortran written to read like the equations. Each kernel's header comment states the equation and the reference function it must agree with.
 - Declare weight arrays in file/ggml order: `ne[0]` is the first Fortran index and is contiguous, so a matvec is a sequence of column dot products and no transpose is applied on load. The mapping and source cites are in `docs/research.md`.
 - Each kernel lives in a small module with one stated contract and its own test against the reference.
+- A slow, obviously correct forward pass is kept as the test oracle for every later optimized path.
+- Checked-in tokenizations, per-layer checksums and top-k logits are the `fpm test` fixtures, so a clean checkout needs no copy of llama.cpp. llama.cpp remains a development-time source of those files only.
 - Every run ends with a plain-text summary: model file and hash, compiler version and rounding-relevant flags, token counts, parity status and timing (format sketched in [docs/heritage.md](docs/heritage.md)).
 
 **Exit:** on stories260K and stories15M, per-op dumps and final logits meet stated tolerances, and greedy output for 20 prompts of 256 tokens is identical to llama.cpp in the reference configuration, with any ties listed.
@@ -94,7 +96,7 @@ Every wave from 3 onward is checked up the same ladder, in this order. Comparing
 - Then threads partition output rows and never an inner reduction, so no `reduce` is needed.
 - `do concurrent` and single-machine coarrays compared against each other.
 
-**Exit:** the Wave 8 table is extended with threads-versus-tokens-per-second curves for both variants and for llama.cpp, with the share of llama.cpp shown at every thread count, and parity re-verified for each variant and compiler.
+**Exit:** the Wave 8 table is extended with threads-versus-tokens-per-second curves for both variants and for llama.cpp, with the share of llama.cpp shown at every thread count, and parity re-verified for each variant and compiler. The same write-up includes a fixed-size and a growing-size series, a single-thread baseline in absolute time, and spread.
 
 ## Wave 10: sampling and chat
 
@@ -106,6 +108,7 @@ Every wave from 3 onward is checked up the same ladder, in this order. Comparing
 ## Wave 11: reproducibility contract
 
 - State exactly what is claimed: for a given model file, compiler and instruction set, output does not depend on thread count or batch composition.
+- Two labeled modes: a reproducible mode with fixed reduction order, which is the default for parity, and a labeled fast mode with documented tolerances. No speed number is published without its mode and its parity status.
 - Fixed reduction order for dot products and sums, no fast-math, no uncontrolled fused multiply-add, own `exp` where the system math library differs.
 - Every flag that affects rounding is recorded in the run summary.
 - Publish the cost of fixed reduction order as its own measurement.
@@ -126,5 +129,6 @@ Every wave from 3 onward is checked up the same ladder, in this order. Comparing
 - Once greedy parity exists, a short README recording of token streaming next to llama.cpp on the same model, with tokens per second shown and the parity status noted.
 - Per-layer introspection hooks (residual stream at each layer through the output head) as an extension of `--dump-ops`.
 - A short guided tour in `docs/` of how each kernel maps to its equation.
+- A short users' guide: what the program computes, how it was tested, and its limits.
 - Safetensors as a second input format.
 - A state-space model next to the transformer.

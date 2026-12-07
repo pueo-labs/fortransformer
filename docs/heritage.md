@@ -28,11 +28,11 @@ The project is at an early stage. The entries below describe the intended practi
 
 | Value from the history | What it means in this project |
 |---|---|
-| Source that reads like the formula | Each kernel's header states the equation and the reference function it must agree with. Names follow the symbols in the equations. The reference forward pass is whole-array statements using intrinsics such as `matmul`, `dot_product`, `sum` and `maxval`. |
-| Trust the compiler | The plain intrinsic version is the baseline. A hand-tuned kernel is kept only if it beats the baseline by a margin stated in advance, on every supported compiler, with parity unchanged (ROADMAP wave 7). The project does not link an external BLAS. |
+| Source that reads like the formula | Each kernel's header states the equation and the reference function it must agree with. Names follow the symbols in the equations. The reference forward pass is whole-array statements using intrinsics such as `matmul`, `dot_product`, `sum` and `maxval`. An explicit-loop or blocked path is measured against that reference and kept only if it wins on the published terms (ROADMAP wave 8). |
+| Trust the compiler | The plain intrinsic version is the baseline. A hand-tuned kernel is kept only if it beats the baseline by a margin stated in advance, on every supported compiler, with parity unchanged (ROADMAP wave 8). The project does not link an external BLAS. |
 | A person owns the whole program | The engine is one fpm library with a thin command line on top and no dependencies, so a reader can follow one token from the model file to the printed text. |
 | Tested numerical kernels | Each kernel lives in a small module with one stated contract and its own test against the reference. The parity ladder is how contracts are checked. |
-| Portable, reproducible numbers | The reproducibility contract (wave 11) already names its scope: model file, compiler and instruction set. Every flag that changes rounding is recorded. The project's own random number generator, planned for wave 9, exists for the same reason: the standard's `random_number` differs across compilers. |
+| Portable, reproducible numbers | The reproducibility contract (wave 11) already names its scope: model file, compiler and instruction set. Every flag that changes rounding is recorded. The project's own random number generator, planned for wave 10, exists for the same reason: the standard's `random_number` differs across compilers. |
 | Programs that outlive their machines | GGUF files are read with standard stream I/O. Test files are pinned by hash and the reference llama.cpp commit is pinned in the repository. No dependencies, no C. |
 | A run that ends in a printed result | Every run ends with a plain-text summary that includes the parity status, in the spirit of a line-printer listing. A sketch follows. |
 | Built to last decades | Standard Fortran 2018 only, a checked language rule (issue #10), and fixtures that do not depend on any network service. |
@@ -53,6 +53,45 @@ FORTRANSFORMER RUN SUMMARY
   speed          prompt N.N tok/s    generation N.N tok/s
 ```
 
+
+## Later practice that fits the same values
+
+The history above is from the first years and the library era. Later Fortran practice added habits that still serve those values. This section records the ones this project is taking, including where the advice disagrees, and what the language rule buys and costs. A first look may come from novelty; a tool is kept because it is polished and because its numbers can be checked.
+
+### Where the advice disagrees
+
+| Question | The disagreement | What this project does |
+|---|---|---|
+| Whole-array syntax or explicit loops? | Whole-array form states the result in one go; many performance engineers trust simple loops more. Backus's 1977 lecture argued against word-at-a-time thinking (Backus 1978), which is our reason for keeping a whole-array path, not a claim he endorsed this project. | The plain intrinsic, whole-array version of each kernel is the reference and the teaching text. An explicit-loop or blocked path is kept only if it wins on the published terms (ROADMAP wave 8). |
+| Derived types in hot code? | Abstract types help at the edges; indirection in inner loops is a risk. | Derived types may be used at the outer level (file headers, model metadata). Kernels use plain arrays and plain loops. If dispatch is used, its cost is measured and must be negligible. |
+| Coarrays or not? | Under the language rule, coarrays are the only standard way to split a run across images. Their value is not assumed. | A coarray run is always compared with a single-image `do concurrent` run on the same problem. Multi-node runs that need an extra library are a non-goal. |
+| Bit-for-bit or tolerance? | Some work demands bit-identical results; some accepts a stated tolerance. | Both, clearly labeled: a reproducible mode with a fixed reduction order (the default for parity), and a labeled fast mode with documented tolerances. No speed number is published without its parity status and its mode. |
+| Directives? | Vendor or OpenMP directives are everyday tools in some shops. | The default build has none. A compile-only flag that only parallelizes `do concurrent` may appear on a labeled benchmark row, never on the default build. |
+
+### What we will keep and measure
+
+These are intended practice. The ROADMAP says in which wave each one lands. None of them changes the language rule.
+
+1. **Per-kernel, per-compiler numbers against the machine.** End-to-end times sit beside tokens per second as a fraction of measured memory bandwidth, for each kernel and each compiler.
+2. **Tests with known answers and stored reference data.** `fpm test` on a clean checkout needs no other program. Checked-in tokenizations, per-layer checksums and top-k logits are the fixtures. llama.cpp is a development-time source of those files, never a test or run dependency.
+3. **A written reproducibility contract.** It states which results are bit-identical across runs, thread counts and compilers, and which are not (ROADMAP wave 11). Stored checksums in CI enforce what is claimed. The cost of fixed reduction order is measured and published.
+4. **A compiler matrix with the strict standard.** gfortran is first; Flang and others follow as they allow. Builds used for published parity numbers use strict standard flags and do not use `-ffast-math`.
+5. **Named precision and rounding.** Real kinds are named. Error bounds on the key reductions are recorded, and near-tie greedy steps are logged.
+6. **A readable reference path kept for good.** A slow, obviously correct forward pass is kept as the test oracle for every later optimized path, and as the text a new reader starts with.
+7. **A small kernel layer.** Each kernel lives in a small module with one stated contract and its own test. The rest of the engine is written in terms of them.
+8. **Honest scaling.** For `do concurrent` and coarrays, report both a fixed-size (strong) and a growing-size (weak) series, with a single-thread or single-image baseline in absolute time, and with spread. Speedup is never published without that baseline (Hoefler and Belli, SC 2015).
+9. **A short users' guide.** A plain document that states what the program computes, how it was tested, and its limits. It sits under the README, not in place of it.
+10. **Composability.** The engine is an fpm library; the command line is a thin client of it.
+11. **GPU offload is a non-goal,** including `do concurrent` offload. The language rule is not relaxed to reach a GPU.
+
+### What the language rule buys and costs
+
+The rule (standard Fortran 2018, no C, no OpenMP in the source, no libraries, optional extras in one module off by default) is a portability and honesty constraint, not an aesthetic.
+
+It buys a clean comparison of compiled Fortran with a carefully written competitor, a program that other people can build with `fpm` and a compiler and nothing else, and a single source text that does not depend on a vendor directive set or on llama.cpp at build or test time.
+
+It costs vendor directives, OpenMP in the source, MPI, C interop in the default build, memory-mapped loading, and any Fortran library including stdlib or an external BLAS. Those are accepted costs.
+
 ## Honest limits
 
 - **Same code, same answers is a claim about a setup, not about the language.** The Fortran standard lets a processor "evaluate any mathematically equivalent expression, provided that the integrity of parentheses is not violated", and states that "mathematically equivalent expressions of numeric type can produce different computational results" (Fortran 2018 draft, 10.1.5.2.4). It also notes that parentheses can be used to control "the magnitude and accuracy of intermediate values". gfortran honours parentheses by default unless `-Ofast` is given (GNU Fortran manual), and fused multiply-add contraction is controlled by `-ffp-contract` (GCC manual). So any bit-for-bit claim here names a compiler, a version, the flags that affect rounding, and a CPU.
@@ -64,6 +103,7 @@ FORTRANSFORMER RUN SUMMARY
 ## Style notes
 
 Output is plain text that fits in 80 columns, so a run summary pastes cleanly into an issue or a log. Retro touches stay in the summary format and the naming and never get in the way of the numbers.
+
 ## Sources
 
 Accessed 6 December 2026. Page numbers for Backus (1981) are those of the Academic Press printing.
@@ -85,3 +125,4 @@ Accessed 6 December 2026. Page numbers for Backus (1981) are those of the Academ
 - **Lynch 2008.** Peter Lynch, "The ENIAC Forecasts: A Re-creation", Bulletin of the American Meteorological Society 89(1), 2008, pp. 45-55. <https://maths.ucd.ie/~plynch/Publications/ENIAC-BAMS-08.pdf>
 - **WRF.** Weather Research and Forecasting model users' guide, "Compiling". <https://www2.mmm.ucar.edu/wrf/site/users_guide/compiling.html>
 - **SciPy issue 18566.** "META: FORTRAN Code inventory", SciPy project, closed 18 December 2025. <https://github.com/scipy/scipy/issues/18566>
+- **Hoefler and Belli, 2015.** Torsten Hoefler and Roberto Belli, "Scientific benchmarking of parallel computing systems: twelve ways to tell the masses when reporting performance results", SC '15, ACM, 2015. <https://dl.acm.org/doi/10.1145/2807591.2807644>
