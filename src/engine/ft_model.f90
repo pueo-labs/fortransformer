@@ -1,21 +1,26 @@
-!> Wave 3 F32 Llama-architecture model representation, GGUF v3 loader, and
-!> zero-allocation pre-allocated decode workspace.
-!> Weights are stored in GGUF column-contiguous order W(n_in, n_out) with zero transpose.
+!> Wave 3/4 Llama-architecture model representation (F32, Q8_0, and Q4_0 weights),
+!> GGUF v3 loader, and zero-allocation pre-allocated decode workspace.
+!> Weights stay in GGUF column-contiguous order W(n_in, n_out) with zero transpose;
+!> quantized tensors stay packed as raw int8 byte slabs (K2).
 module ft_model
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
-  use ft_kinds, only: int32, int64, real32, real64
+  use ft_kinds, only: int8, int32, int64, real32, real64
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
                        FT_ERR_FORMAT, FT_ERR_UNSUPPORTED, FT_ERR_INVALID_ARG, &
                        FT_ERR_LIMIT
-  use ft_gguf, only: ft_gguf_info_t, GGML_TYPE_F32, ft_gguf_inspect, ft_gguf_free, &
+  use ft_gguf, only: ft_gguf_info_t, GGML_TYPE_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, &
+                     ft_ggml_type_name, ft_gguf_inspect, ft_gguf_free, &
                      ft_gguf_get_string, ft_gguf_get_int64, ft_gguf_get_real64, &
-                     ft_gguf_find_tensor, ft_gguf_read_tensor_f32
+                     ft_gguf_find_tensor, ft_gguf_read_tensor_f32, &
+                     ft_gguf_read_tensor_bytes
+  use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES
   use ft_tokenizer, only: ft_tokenizer_t, ft_tokenizer_load_gguf, ft_tokenizer_free
   implicit none
   private
 
-  public :: ft_hparams_t, ft_layer_f32_t, ft_model_t, ft_workspace_t
-  public :: ft_model_load_f32, ft_model_free, ft_workspace_init, ft_workspace_free
+  public :: ft_hparams_t, ft_weight_2d_t, ft_layer_t, ft_model_t, ft_workspace_t
+  public :: ft_model_load, ft_model_load_f32, ft_model_free, &
+            ft_workspace_init, ft_workspace_free
 
   integer(int64), parameter :: FT_MODEL_MAX_LAYERS = 1024_int64
   integer(int64), parameter :: FT_MODEL_MAX_DIM    = 1048576_int64
@@ -38,26 +43,37 @@ module ft_model
     logical :: tied_embeddings = .false.
   end type ft_hparams_t
 
-  type :: ft_layer_f32_t
+  !> 2D weight matrix stored in GGUF column-contiguous order (n_in, n_out):
+  !> F32 tensors occupy f32(n_in, n_out); Q8_0 and Q4_0 stay packed in raw(:).
+  type :: ft_weight_2d_t
+    integer(int32) :: ggml_type = -1_int32
+    integer :: n_in = 0
+    integer :: n_out = 0
+    logical :: is_le = .true.
+    real(real32), allocatable :: f32(:, :)
+    integer(int8), allocatable :: raw(:)
+  end type ft_weight_2d_t
+
+  type :: ft_layer_t
     real(real32), allocatable :: attn_norm(:)
-    real(real32), allocatable :: wq(:, :)
-    real(real32), allocatable :: wk(:, :)
-    real(real32), allocatable :: wv(:, :)
-    real(real32), allocatable :: wo(:, :)
+    type(ft_weight_2d_t) :: wq
+    type(ft_weight_2d_t) :: wk
+    type(ft_weight_2d_t) :: wv
+    type(ft_weight_2d_t) :: wo
     real(real32), allocatable :: ffn_norm(:)
-    real(real32), allocatable :: wgate(:, :)
-    real(real32), allocatable :: wup(:, :)
-    real(real32), allocatable :: wdown(:, :)
-  end type ft_layer_f32_t
+    type(ft_weight_2d_t) :: wgate
+    type(ft_weight_2d_t) :: wup
+    type(ft_weight_2d_t) :: wdown
+  end type ft_layer_t
 
   type :: ft_model_t
     logical :: loaded = .false.
     type(ft_hparams_t) :: hp
     type(ft_tokenizer_t) :: tok
-    real(real32), allocatable :: token_embd(:, :)
+    type(ft_weight_2d_t) :: token_embd
     real(real32), allocatable :: output_norm(:)
-    real(real32), allocatable :: output_weight(:, :)
-    type(ft_layer_f32_t), allocatable :: layers(:)
+    type(ft_weight_2d_t) :: output_weight
+    type(ft_layer_t), allocatable :: layers(:)
   end type ft_model_t
 
   type :: ft_workspace_t
@@ -84,12 +100,15 @@ module ft_model
     real(real32), allocatable :: rope_sn(:)
     real(real32), allocatable :: att_scores(:)
     real(real32), allocatable :: att_probs(:)
+    real(real32), allocatable :: act_q8_scales(:)
+    integer(int8), allocatable :: act_q8_vals(:)
   end type ft_workspace_t
 
 contains
 
-  !> Load a complete F32 Llama-architecture model and its tokenizer from a GGUF v3 file.
-  subroutine ft_model_load_f32(path, model, status)
+  !> Load a Llama-architecture model (F32, Q8_0, Q4_0, or mixed types) and its
+  !> SentencePiece tokenizer from a GGUF v3 file.
+  subroutine ft_model_load(path, model, status)
     character(len=*), intent(in) :: path
     type(ft_model_t), intent(out) :: model
     type(ft_status_t), intent(out) :: status
@@ -122,7 +141,7 @@ contains
       call ft_gguf_free(info)
       call ft_model_free(model)
       status = ft_status_err(FT_ERR_UNSUPPORTED, &
-        "Wave 3 F32 loader supports llama architecture only; got: " // arch)
+        "Wave 4 loader supports llama architecture only; got: " // arch)
       return
     end if
 
@@ -203,8 +222,8 @@ contains
     q_dim  = model%hp%n_heads * model%hp%d_head
     kv_dim = model%hp%n_kv_heads * model%hp%d_head
 
-    call load_f32_2d(info, "token_embd.weight", model%hp%n_embd, model%hp%n_vocab, &
-                     model%token_embd, status)
+    call load_weight_2d(info, "token_embd.weight", model%hp%n_embd, model%hp%n_vocab, &
+                        model%token_embd, status)
     if (.not. ft_is_ok(status)) goto 900
 
     call load_f32_1d(info, "output_norm.weight", model%hp%n_embd, model%output_norm, status)
@@ -213,8 +232,8 @@ contains
     idx_out = ft_gguf_find_tensor(info, "output.weight")
     if (idx_out > 0_int64) then
       model%hp%tied_embeddings = .false.
-      call load_f32_2d(info, "output.weight", model%hp%n_embd, model%hp%n_vocab, &
-                       model%output_weight, status)
+      call load_weight_2d(info, "output.weight", model%hp%n_embd, model%hp%n_vocab, &
+                          model%output_weight, status)
       if (.not. ft_is_ok(status)) goto 900
     else
       model%hp%tied_embeddings = .true.
@@ -229,36 +248,36 @@ contains
                        model%layers(l)%attn_norm, status)
       if (.not. ft_is_ok(status)) goto 900
 
-      call load_f32_2d(info, prefix // "attn_q.weight", model%hp%n_embd, q_dim, &
-                       model%layers(l)%wq, status)
+      call load_weight_2d(info, prefix // "attn_q.weight", model%hp%n_embd, q_dim, &
+                          model%layers(l)%wq, status)
       if (.not. ft_is_ok(status)) goto 900
 
-      call load_f32_2d(info, prefix // "attn_k.weight", model%hp%n_embd, kv_dim, &
-                       model%layers(l)%wk, status)
+      call load_weight_2d(info, prefix // "attn_k.weight", model%hp%n_embd, kv_dim, &
+                          model%layers(l)%wk, status)
       if (.not. ft_is_ok(status)) goto 900
 
-      call load_f32_2d(info, prefix // "attn_v.weight", model%hp%n_embd, kv_dim, &
-                       model%layers(l)%wv, status)
+      call load_weight_2d(info, prefix // "attn_v.weight", model%hp%n_embd, kv_dim, &
+                          model%layers(l)%wv, status)
       if (.not. ft_is_ok(status)) goto 900
 
-      call load_f32_2d(info, prefix // "attn_output.weight", q_dim, model%hp%n_embd, &
-                       model%layers(l)%wo, status)
+      call load_weight_2d(info, prefix // "attn_output.weight", q_dim, model%hp%n_embd, &
+                          model%layers(l)%wo, status)
       if (.not. ft_is_ok(status)) goto 900
 
       call load_f32_1d(info, prefix // "ffn_norm.weight", model%hp%n_embd, &
                        model%layers(l)%ffn_norm, status)
       if (.not. ft_is_ok(status)) goto 900
 
-      call load_f32_2d(info, prefix // "ffn_gate.weight", model%hp%n_embd, model%hp%n_ff, &
-                       model%layers(l)%wgate, status)
+      call load_weight_2d(info, prefix // "ffn_gate.weight", model%hp%n_embd, model%hp%n_ff, &
+                          model%layers(l)%wgate, status)
       if (.not. ft_is_ok(status)) goto 900
 
-      call load_f32_2d(info, prefix // "ffn_up.weight", model%hp%n_embd, model%hp%n_ff, &
-                       model%layers(l)%wup, status)
+      call load_weight_2d(info, prefix // "ffn_up.weight", model%hp%n_embd, model%hp%n_ff, &
+                          model%layers(l)%wup, status)
       if (.not. ft_is_ok(status)) goto 900
 
-      call load_f32_2d(info, prefix // "ffn_down.weight", model%hp%n_ff, model%hp%n_embd, &
-                       model%layers(l)%wdown, status)
+      call load_weight_2d(info, prefix // "ffn_down.weight", model%hp%n_ff, model%hp%n_embd, &
+                          model%layers(l)%wdown, status)
       if (.not. ft_is_ok(status)) goto 900
     end do
 
@@ -270,7 +289,26 @@ contains
 900 continue
     call ft_gguf_free(info)
     call ft_model_free(model)
+  end subroutine ft_model_load
+
+  !> Wave 3 compatibility alias for ft_model_load.
+  subroutine ft_model_load_f32(path, model, status)
+    character(len=*), intent(in) :: path
+    type(ft_model_t), intent(out) :: model
+    type(ft_status_t), intent(out) :: status
+
+    call ft_model_load(path, model, status)
   end subroutine ft_model_load_f32
+
+  subroutine free_weight_2d(w)
+    type(ft_weight_2d_t), intent(inout) :: w
+
+    w%ggml_type = -1_int32
+    w%n_in = 0
+    w%n_out = 0
+    if (allocated(w%f32)) deallocate (w%f32)
+    if (allocated(w%raw)) deallocate (w%raw)
+  end subroutine free_weight_2d
 
   subroutine ft_model_free(model)
     type(ft_model_t), intent(inout) :: model
@@ -280,20 +318,20 @@ contains
     if (allocated(model%hp%arch)) deallocate (model%hp%arch)
     if (allocated(model%hp%name)) deallocate (model%hp%name)
     call ft_tokenizer_free(model%tok)
-    if (allocated(model%token_embd)) deallocate (model%token_embd)
+    call free_weight_2d(model%token_embd)
     if (allocated(model%output_norm)) deallocate (model%output_norm)
-    if (allocated(model%output_weight)) deallocate (model%output_weight)
+    call free_weight_2d(model%output_weight)
     if (allocated(model%layers)) then
       do l = 1, size(model%layers)
         if (allocated(model%layers(l)%attn_norm)) deallocate (model%layers(l)%attn_norm)
-        if (allocated(model%layers(l)%wq)) deallocate (model%layers(l)%wq)
-        if (allocated(model%layers(l)%wk)) deallocate (model%layers(l)%wk)
-        if (allocated(model%layers(l)%wv)) deallocate (model%layers(l)%wv)
-        if (allocated(model%layers(l)%wo)) deallocate (model%layers(l)%wo)
+        call free_weight_2d(model%layers(l)%wq)
+        call free_weight_2d(model%layers(l)%wk)
+        call free_weight_2d(model%layers(l)%wv)
+        call free_weight_2d(model%layers(l)%wo)
         if (allocated(model%layers(l)%ffn_norm)) deallocate (model%layers(l)%ffn_norm)
-        if (allocated(model%layers(l)%wgate)) deallocate (model%layers(l)%wgate)
-        if (allocated(model%layers(l)%wup)) deallocate (model%layers(l)%wup)
-        if (allocated(model%layers(l)%wdown)) deallocate (model%layers(l)%wdown)
+        call free_weight_2d(model%layers(l)%wgate)
+        call free_weight_2d(model%layers(l)%wup)
+        call free_weight_2d(model%layers(l)%wdown)
       end do
       deallocate (model%layers)
     end if
@@ -303,7 +341,7 @@ contains
     type(ft_workspace_t), intent(out) :: ws
     type(ft_hparams_t), intent(in) :: hp
     type(ft_status_t), intent(out) :: status
-    integer :: q_dim, kv_dim, n_pairs
+    integer :: q_dim, kv_dim, n_pairs, max_in, max_q8_blocks
 
     if (hp%n_embd <= 0 .or. hp%n_ff <= 0 .or. hp%n_vocab <= 0 .or. &
         hp%n_ctx <= 0 .or. hp%n_heads <= 0 .or. hp%n_kv_heads <= 0 .or. &
@@ -315,6 +353,8 @@ contains
     q_dim   = hp%n_heads * hp%d_head
     kv_dim  = hp%n_kv_heads * hp%d_head
     n_pairs = hp%n_rot / 2
+    max_in  = max(hp%n_embd, max(hp%n_ff, q_dim))
+    max_q8_blocks = max(1, (max_in + FT_QK8_0 - 1) / FT_QK8_0)
 
     allocate (ws%x(hp%n_embd))
     allocate (ws%xb(hp%n_embd))
@@ -331,6 +371,8 @@ contains
     allocate (ws%rope_sn(n_pairs))
     allocate (ws%att_scores(hp%n_ctx))
     allocate (ws%att_probs(hp%n_ctx))
+    allocate (ws%act_q8_scales(max_q8_blocks))
+    allocate (ws%act_q8_vals(max_q8_blocks * FT_QK8_0))
 
     ws%n_embd  = hp%n_embd
     ws%n_ff    = hp%n_ff
@@ -362,6 +404,8 @@ contains
     if (allocated(ws%rope_sn)) deallocate (ws%rope_sn)
     if (allocated(ws%att_scores)) deallocate (ws%att_scores)
     if (allocated(ws%att_probs)) deallocate (ws%att_probs)
+    if (allocated(ws%act_q8_scales)) deallocate (ws%act_q8_scales)
+    if (allocated(ws%act_q8_vals)) deallocate (ws%act_q8_vals)
   end subroutine ft_workspace_free
 
   subroutine read_required_pos_i64(info, key, max_val, val, status)
@@ -402,7 +446,7 @@ contains
       return
     end if
     if (info%tensors(tidx)%ggml_type /= GGML_TYPE_F32) then
-      status = ft_status_err(FT_ERR_UNSUPPORTED, "tensor is not F32: " // name)
+      status = ft_status_err(FT_ERR_UNSUPPORTED, "1D norm tensor must be F32: " // name)
       return
     end if
     if (info%tensors(tidx)%n_dims /= 1_int32 .or. &
@@ -413,23 +457,20 @@ contains
     call ft_gguf_read_tensor_f32(info, tidx, vec, status)
   end subroutine load_f32_1d
 
-  subroutine load_f32_2d(info, name, n0, n1, mat, status)
+  subroutine load_weight_2d(info, name, n0, n1, w, status)
     type(ft_gguf_info_t), intent(in) :: info
     character(len=*), intent(in) :: name
     integer, intent(in) :: n0, n1
-    real(real32), allocatable, intent(out) :: mat(:, :)
+    type(ft_weight_2d_t), intent(out) :: w
     type(ft_status_t), intent(out) :: status
     real(real32), allocatable :: flat(:)
-    integer(int64) :: tidx, base
+    integer(int64) :: tidx, base, exp_bytes, blk_bytes
+    integer(int32) :: gtype
     integer :: i, j
 
     tidx = ft_gguf_find_tensor(info, name)
     if (tidx == 0_int64) then
       status = ft_status_err(FT_ERR_FORMAT, "missing required tensor: " // name)
-      return
-    end if
-    if (info%tensors(tidx)%ggml_type /= GGML_TYPE_F32) then
-      status = ft_status_err(FT_ERR_UNSUPPORTED, "tensor is not F32: " // name)
       return
     end if
     if (info%tensors(tidx)%n_dims /= 2_int32 .or. &
@@ -439,18 +480,46 @@ contains
       return
     end if
 
-    call ft_gguf_read_tensor_f32(info, tidx, flat, status)
-    if (.not. ft_is_ok(status)) return
+    gtype = info%tensors(tidx)%ggml_type
+    w%ggml_type = gtype
+    w%n_in = n0
+    w%n_out = n1
+    w%is_le = info%is_little_endian
 
-    allocate (mat(n0, n1))
-    do j = 1, n1
-      base = int(j - 1, int64) * int(n0, int64)
-      do i = 1, n0
-        mat(i, j) = flat(base + int(i, int64))
+    select case (gtype)
+    case (GGML_TYPE_F32)
+      call ft_gguf_read_tensor_f32(info, tidx, flat, status)
+      if (.not. ft_is_ok(status)) return
+      allocate (w%f32(n0, n1))
+      do j = 1, n1
+        base = int(j - 1, int64) * int(n0, int64)
+        do i = 1, n0
+          w%f32(i, j) = flat(base + int(i, int64))
+        end do
       end do
-    end do
-    deallocate (flat)
-    status = ft_status_ok()
-  end subroutine load_f32_2d
+      deallocate (flat)
+      status = ft_status_ok()
+    case (GGML_TYPE_Q8_0, GGML_TYPE_Q4_0)
+      if (mod(n0, FT_QK8_0) /= 0) then
+        status = ft_status_err(FT_ERR_FORMAT, &
+          "quantized tensor inner dim is not a multiple of 32: " // name)
+        return
+      end if
+      if (gtype == GGML_TYPE_Q8_0) then
+        blk_bytes = int(FT_Q8_0_BYTES, int64)
+      else
+        blk_bytes = int(FT_Q4_0_BYTES, int64)
+      end if
+      exp_bytes = int(n0 / FT_QK4_0, int64) * blk_bytes * int(n1, int64)
+      if (info%tensors(tidx)%n_bytes /= exp_bytes) then
+        status = ft_status_err(FT_ERR_FORMAT, "unexpected byte size for quantized tensor: " // name)
+        return
+      end if
+      call ft_gguf_read_tensor_bytes(info, tidx, w%raw, status)
+    case default
+      status = ft_status_err(FT_ERR_UNSUPPORTED, &
+        "unsupported weight type " // ft_ggml_type_name(gtype) // " for tensor: " // name)
+    end select
+  end subroutine load_weight_2d
 
 end module ft_model

@@ -13,11 +13,11 @@ program main
                             ft_tokenizer_load_gguf, ft_tokenizer_free, &
                             ft_tokenizer_token_text, ft_tokenizer_encode, &
                             ft_tokenizer_detokenize, ft_model_t, ft_kv_cache_t, &
-                            ft_workspace_t, ft_token_trace_t, ft_model_load_f32, &
+                            ft_workspace_t, ft_token_trace_t, ft_model_load, &
                             ft_model_free, ft_kv_cache_init, ft_kv_cache_free, &
                             ft_workspace_init, ft_workspace_free, &
                             ft_generate_greedy_ref, ft_print_token_trace, &
-                            int32, int64
+                            ft_ggml_type_name, int32, int64
   implicit none
 
   integer :: n_args
@@ -196,7 +196,7 @@ contains
     call get_arg_alloc(idx, model_path)
     call get_arg_alloc(idx + 1, prompt_text)
 
-    call ft_model_load_f32(model_path, model, st)
+    call ft_model_load(model_path, model, st)
     if (.not. ft_is_ok(st)) call fail_status(st)
 
     call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, &
@@ -244,9 +244,10 @@ contains
     if (.not. ft_is_ok(st)) detok_all = ""
 
     write (output_unit, '(a)') "=============================================================================="
-    write (output_unit, '(a)') "FORTRANSFORMER F32 GREEDY INFERENCE (reference path)"
+    write (output_unit, '(a)') "FORTRANSFORMER GREEDY INFERENCE (reference path)"
     write (output_unit, '(a)') "=============================================================================="
-    write (output_unit, '(a,a)') "  model          ", model%hp%name
+    write (output_unit, '(a,a,a,a)') "  model          ", model%hp%name, &
+      "   embd=", ft_ggml_type_name(model%token_embd%ggml_type)
     write (output_unit, '(a,i0,a,i0,a,i0,a,i0,a,i0,a,i0)') "  geometry       L=", &
       model%hp%n_layers, "  d=", model%hp%n_embd, "  H=", model%hp%n_heads, &
       ":", model%hp%n_kv_heads, "  d_ff=", model%hp%n_ff, "  ctx=", model%hp%n_ctx
