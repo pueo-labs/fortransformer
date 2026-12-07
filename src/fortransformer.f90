@@ -11,7 +11,14 @@ module fortransformer
                      ft_gguf_inspect, ft_gguf_inspect_split, ft_gguf_free, &
                      ft_gguf_split_free, ft_gguf_print_info, ft_gguf_find_kv, &
                      ft_gguf_get_string, ft_gguf_get_int64, &
-                     ft_gguf_get_real64, ft_gguf_get_array_len
+                     ft_gguf_get_real64, ft_gguf_get_bool, &
+                     ft_gguf_get_array_len
+  use ft_tokenizer, only: ft_tokenizer_t, ft_detok_stream_t, &
+                          ft_tokenizer_load_gguf, ft_tokenizer_free, &
+                          ft_tokenizer_lookup, ft_tokenizer_token_text, &
+                          ft_tokenizer_encode, ft_tokenizer_detokenize, &
+                          ft_detok_stream_init, ft_detok_stream_push, &
+                          ft_detok_stream_flush
   implicit none
   private
 
@@ -24,9 +31,14 @@ module fortransformer
   public :: ft_ggml_type_info, ft_ggml_type_name, ft_gguf_inspect, &
             ft_gguf_inspect_split, ft_gguf_free, ft_gguf_split_free, &
             ft_gguf_print_info, ft_gguf_find_kv, ft_gguf_get_string, &
-            ft_gguf_get_int64, ft_gguf_get_real64, ft_gguf_get_array_len
+            ft_gguf_get_int64, ft_gguf_get_real64, ft_gguf_get_bool, &
+            ft_gguf_get_array_len
+  public :: ft_tokenizer_t, ft_detok_stream_t, ft_tokenizer_load_gguf, &
+            ft_tokenizer_free, ft_tokenizer_lookup, ft_tokenizer_token_text, &
+            ft_tokenizer_encode, ft_tokenizer_detokenize, &
+            ft_detok_stream_init, ft_detok_stream_push, ft_detok_stream_flush
 
-  character(len=*), parameter :: version = "0.1.0-dev"
+  character(len=*), parameter :: version = "0.2.0-dev"
 
 contains
 
@@ -34,7 +46,8 @@ contains
   pure function banner() result(text)
     character(len=:), allocatable :: text
 
-    text = "fortransformer " // version // " (Wave 1: GGUF v3 inspector, 100% Fortran 2018)"
+    text = "fortransformer " // version // &
+           " (Wave 2: GGUF v3 + SentencePiece tokenizer, 100% Fortran 2018)"
   end function banner
 
 end module fortransformer

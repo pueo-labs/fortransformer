@@ -3,7 +3,7 @@
 !> Uses standard Fortran 2018 stream I/O only (no mmap, no C, no convert=).
 !> Contract: docs/gguf.md and Issue #5.
 module ft_gguf
-  use ft_kinds, only: int8, int32, int64, real64
+  use ft_kinds, only: int8, int32, int64, real32, real64
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
                        FT_ERR_IO, FT_ERR_TRUNCATED, FT_ERR_FORMAT, &
                        FT_ERR_UNSUPPORTED, FT_ERR_LIMIT, FT_ERR_INVALID_ARG
@@ -30,7 +30,8 @@ module ft_gguf
   public :: ft_ggml_type_info, ft_ggml_type_name, ft_gguf_inspect, ft_gguf_inspect_split
   public :: ft_gguf_free, ft_gguf_split_free, ft_gguf_print_info
   public :: ft_gguf_find_kv, ft_gguf_get_string, ft_gguf_get_int64, &
-            ft_gguf_get_real64, ft_gguf_get_array_len
+            ft_gguf_get_real64, ft_gguf_get_bool, ft_gguf_get_array_len
+  public :: ft_gguf_read_string_array, ft_gguf_read_f32_array, ft_gguf_read_i32_array
 
   ! GGUF metadata value type IDs (0..12)
   integer(int32), parameter :: GGUF_TYPE_UINT8   = 0_int32
@@ -1291,6 +1292,22 @@ contains
     end if
   end subroutine ft_gguf_get_real64
 
+  pure subroutine ft_gguf_get_bool(info, key, val, found)
+    type(ft_gguf_info_t), intent(in) :: info
+    character(len=*), intent(in) :: key
+    logical, intent(out) :: val
+    logical, intent(out) :: found
+    integer(int64) :: idx
+
+    val = .false.
+    found = .false.
+    idx = ft_gguf_find_kv(info, key)
+    if (idx == 0_int64) return
+    if (info%kvs(idx)%val_type /= GGUF_TYPE_BOOL) return
+    val = info%kvs(idx)%b_val
+    found = .true.
+  end subroutine ft_gguf_get_bool
+
   pure subroutine ft_gguf_get_array_len(info, key, arr_len, found)
     type(ft_gguf_info_t), intent(in) :: info
     character(len=*), intent(in) :: key
@@ -1306,6 +1323,205 @@ contains
     arr_len = info%kvs(idx)%arr_len
     found = .true.
   end subroutine ft_gguf_get_array_len
+
+  !> Read a GGUF STRING array into a flat character pool plus 1-based offsets(1:n+1).
+  !> Entry i occupies pool(offsets(i):offsets(i+1)-1).
+  subroutine ft_gguf_read_string_array(info, key, offsets, pool, count, status)
+    type(ft_gguf_info_t), intent(in) :: info
+    character(len=*), intent(in) :: key
+    integer(int64), allocatable, intent(out) :: offsets(:)
+    character(len=:), allocatable, intent(out) :: pool
+    integer(int64), intent(out) :: count
+    type(ft_status_t), intent(out) :: status
+    type(ft_stream_t) :: stream
+    integer(int64) :: idx, i, slen, total_chars, next_total, pos, k
+    integer(int8) :: b8(8)
+    integer(int8), allocatable :: raw(:)
+    logical :: ok
+
+    count = 0_int64
+    pool = ""
+    idx = ft_gguf_find_kv(info, key)
+    if (idx == 0_int64) then
+      status = ft_status_err(FT_ERR_FORMAT, "missing GGUF metadata array: " // trim(key))
+      return
+    end if
+    if (info%kvs(idx)%val_type /= GGUF_TYPE_ARRAY .or. &
+        info%kvs(idx)%arr_type /= GGUF_TYPE_STRING) then
+      status = ft_status_err(FT_ERR_FORMAT, &
+        "expected GGUF string array for key: " // trim(key))
+      return
+    end if
+
+    count = info%kvs(idx)%arr_len
+    allocate (offsets(count + 1_int64))
+    offsets(1) = 1_int64
+
+    ! Pass 1: measure total string bytes safely without quadratic reallocations.
+    call ft_stream_open(stream, info%path, status)
+    if (.not. ft_is_ok(status)) return
+    call ft_stream_skip(stream, info%kvs(idx)%arr_data_offset, status)
+    if (.not. ft_is_ok(status)) then
+      call ft_stream_close(stream)
+      return
+    end if
+
+    total_chars = 0_int64
+    do i = 1_int64, count
+      call ft_stream_read_bytes(stream, b8, 8_int64, status)
+      if (.not. ft_is_ok(status)) then
+        call ft_stream_close(stream)
+        return
+      end if
+      call ft_decode_u64_checked(b8, 1_int64, info%is_little_endian, slen, ok)
+      if (.not. ok .or. slen > FT_GGUF_MAX_STRING_LEN) then
+        status = ft_status_err(FT_ERR_LIMIT, "string array item exceeds length limit")
+        call ft_stream_close(stream)
+        return
+      end if
+      call ft_safe_add_i64(total_chars, slen, next_total, ok)
+      if (.not. ok .or. next_total > FT_GGUF_MAX_STRING_LEN * 4_int64) then
+        status = ft_status_err(FT_ERR_LIMIT, "total string array byte pool exceeds limit")
+        call ft_stream_close(stream)
+        return
+      end if
+      total_chars = next_total
+      offsets(i + 1_int64) = total_chars + 1_int64
+      call ft_stream_skip(stream, slen, status)
+      if (.not. ft_is_ok(status)) then
+        call ft_stream_close(stream)
+        return
+      end if
+    end do
+    call ft_stream_close(stream)
+
+    if (allocated(pool)) deallocate (pool)
+    allocate (character(len=total_chars) :: pool)
+    if (total_chars == 0_int64) then
+      status = ft_status_ok()
+      return
+    end if
+
+    ! Pass 2: populate flat contiguous string pool in one sequential pass.
+    call ft_stream_open(stream, info%path, status)
+    if (.not. ft_is_ok(status)) return
+    call ft_stream_skip(stream, info%kvs(idx)%arr_data_offset, status)
+    if (.not. ft_is_ok(status)) then
+      call ft_stream_close(stream)
+      return
+    end if
+
+    do i = 1_int64, count
+      call ft_stream_skip(stream, 8_int64, status)
+      if (.not. ft_is_ok(status)) then
+        call ft_stream_close(stream)
+        return
+      end if
+      slen = offsets(i + 1_int64) - offsets(i)
+      if (slen > 0_int64) then
+        allocate (raw(slen))
+        call ft_stream_read_bytes(stream, raw, slen, status)
+        if (.not. ft_is_ok(status)) then
+          deallocate (raw)
+          call ft_stream_close(stream)
+          return
+        end if
+        pos = offsets(i)
+        do k = 1_int64, slen
+          pool(pos + k - 1_int64:pos + k - 1_int64) = achar(ft_u8(raw(k)))
+        end do
+        deallocate (raw)
+      end if
+    end do
+    call ft_stream_close(stream)
+    status = ft_status_ok()
+  end subroutine ft_gguf_read_string_array
+
+  !> Read a GGUF FLOAT32 metadata array into vals(1:n) with endianness handling.
+  subroutine ft_gguf_read_f32_array(info, key, vals, status)
+    type(ft_gguf_info_t), intent(in) :: info
+    character(len=*), intent(in) :: key
+    real(real32), allocatable, intent(out) :: vals(:)
+    type(ft_status_t), intent(out) :: status
+    type(ft_stream_t) :: stream
+    integer(int64) :: idx, n, i
+    integer(int8) :: b4(4)
+
+    idx = ft_gguf_find_kv(info, key)
+    if (idx == 0_int64) then
+      status = ft_status_err(FT_ERR_FORMAT, "missing GGUF f32 array: " // trim(key))
+      return
+    end if
+    if (info%kvs(idx)%val_type /= GGUF_TYPE_ARRAY .or. &
+        info%kvs(idx)%arr_type /= GGUF_TYPE_FLOAT32) then
+      status = ft_status_err(FT_ERR_FORMAT, "expected GGUF f32 array: " // trim(key))
+      return
+    end if
+
+    n = info%kvs(idx)%arr_len
+    allocate (vals(n))
+    call ft_stream_open(stream, info%path, status)
+    if (.not. ft_is_ok(status)) return
+    call ft_stream_skip(stream, info%kvs(idx)%arr_data_offset, status)
+    if (.not. ft_is_ok(status)) then
+      call ft_stream_close(stream)
+      return
+    end if
+
+    do i = 1_int64, n
+      call ft_stream_read_bytes(stream, b4, 4_int64, status)
+      if (.not. ft_is_ok(status)) then
+        call ft_stream_close(stream)
+        return
+      end if
+      vals(i) = ft_decode_f32(b4, 1_int64, info%is_little_endian)
+    end do
+    call ft_stream_close(stream)
+    status = ft_status_ok()
+  end subroutine ft_gguf_read_f32_array
+
+  !> Read a GGUF INT32 metadata array into vals(1:n) with endianness handling.
+  subroutine ft_gguf_read_i32_array(info, key, vals, status)
+    type(ft_gguf_info_t), intent(in) :: info
+    character(len=*), intent(in) :: key
+    integer(int32), allocatable, intent(out) :: vals(:)
+    type(ft_status_t), intent(out) :: status
+    type(ft_stream_t) :: stream
+    integer(int64) :: idx, n, i
+    integer(int8) :: b4(4)
+
+    idx = ft_gguf_find_kv(info, key)
+    if (idx == 0_int64) then
+      status = ft_status_err(FT_ERR_FORMAT, "missing GGUF i32 array: " // trim(key))
+      return
+    end if
+    if (info%kvs(idx)%val_type /= GGUF_TYPE_ARRAY .or. &
+        info%kvs(idx)%arr_type /= GGUF_TYPE_INT32) then
+      status = ft_status_err(FT_ERR_FORMAT, "expected GGUF i32 array: " // trim(key))
+      return
+    end if
+
+    n = info%kvs(idx)%arr_len
+    allocate (vals(n))
+    call ft_stream_open(stream, info%path, status)
+    if (.not. ft_is_ok(status)) return
+    call ft_stream_skip(stream, info%kvs(idx)%arr_data_offset, status)
+    if (.not. ft_is_ok(status)) then
+      call ft_stream_close(stream)
+      return
+    end if
+
+    do i = 1_int64, n
+      call ft_stream_read_bytes(stream, b4, 4_int64, status)
+      if (.not. ft_is_ok(status)) then
+        call ft_stream_close(stream)
+        return
+      end if
+      vals(i) = ft_decode_i32(b4, 1_int64, info%is_little_endian)
+    end do
+    call ft_stream_close(stream)
+    status = ft_status_ok()
+  end subroutine ft_gguf_read_i32_array
 
   !> Print a polished 80-column plain-text summary matching docs/gguf.md section 8.
   subroutine ft_gguf_print_info(info, unit)
