@@ -66,7 +66,7 @@ What that means in practice:
 - **Correct before fast.** A build gets a speed number only after its greedy output matches the reference token for token, with every divergence accounted for. See the parity ladder in [ROADMAP.md](ROADMAP.md).
 - **Honest benchmarks.** Same model file, same machine, same thread count, pinned llama.cpp build, spread reported, parity status printed next to every number. Method lives in the repo.
 - **Readable.** Each kernel states the equation it computes and the reference function it must agree with. The engine lives in `src/` as an fpm library and the command line is one thin client of it.
-- **Runs on more than one compiler.** gfortran first, then LLVM Flang and LFortran as they allow.
+- **Runs on more than one compiler.** gfortran first, then LLVM Flang and LFortran as they allow. The codebase is small, standard Fortran 2018 with zero dependencies, so it can serve as a real-world test case for compilers such as Flang and LFortran, and compiler bugs found get reported upstream.
 
 ## Non-goals
 
