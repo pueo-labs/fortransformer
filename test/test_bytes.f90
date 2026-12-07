@@ -34,7 +34,7 @@ contains
 
     ! Explicit sign boundary values: 0x7F, 0x80, 0xFF
     if (ft_u8(127_int8) /= 127_int32) error stop "0x7F boundary failed"
-    if (ft_u8(-128_int8) /= 128_int32) error stop "0x80 boundary failed"
+    if (ft_u8(-127_int8 - 1_int8) /= 128_int32) error stop "0x80 boundary failed"
     if (ft_u8(-1_int8) /= 255_int32) error stop "0xFF boundary failed"
 
     ! Verify runtime host endianness probe returns a valid boolean
@@ -61,7 +61,7 @@ contains
       end if
     end do
 
-    i16_cases = [-32768_int16, -1_int16, 0_int16, 127_int16, 32767_int16]
+    i16_cases = [-32767_int16 - 1_int16, -1_int16, 0_int16, 127_int16, 32767_int16]
     do i = 1, size(i16_cases)
       call ft_encode_i16(i16_cases(i), buf, 1_int64, is_le)
       if (ft_decode_i16(buf, 1_int64, is_le) /= i16_cases(i)) then
