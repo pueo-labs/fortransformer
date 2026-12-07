@@ -1,0 +1,384 @@
+!> Wave 3 F32 reference forward pass, prefill, greedy decoding, --dump-ops
+!> tensor summary emitter, and one-token inspector trace (Issue #8).
+module ft_forward
+  use ft_kinds, only: int32, int64, real32, real64
+  use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
+                       FT_ERR_INVALID_ARG, FT_ERR_LIMIT
+  use ft_kernels_ref, only: ft_embed_f32_ref, ft_matvec_f32_ref, ft_rmsnorm_f32_ref, &
+                            ft_rope_table_ref, ft_rope_apply_normal_ref, &
+                            ft_attention_gqa_f32_ref, ft_swiglu_f32_ref, &
+                            ft_residual_add_f32_ref, ft_argmax_f32_ref
+  use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_store
+  use ft_model, only: ft_model_t, ft_workspace_t
+  implicit none
+  private
+
+  public :: ft_token_trace_t
+  public :: ft_forward_token_ref, ft_prefill_ref, ft_generate_greedy_ref, &
+            ft_print_token_trace
+
+  !> Lightweight one-token diagnostic capture for the Wave 3 inspector demo.
+  type :: ft_token_trace_t
+    logical :: valid = .false.
+    integer(int32) :: input_token_id = -1_int32
+    integer :: pos0 = 0
+    real(real64) :: embd_l2 = 0.0_real64
+    real(real64) :: l0_attn_norm_l2 = 0.0_real64
+    real(real64) :: l0_q_l2 = 0.0_real64
+    real(real64) :: l0_attn_out_l2 = 0.0_real64
+    real(real64) :: l0_out_l2 = 0.0_real64
+    real(real64) :: final_norm_l2 = 0.0_real64
+    integer(int32) :: top1_id = -1_int32
+    real(real32) :: top1_logit = 0.0_real32
+    integer(int32) :: top2_id = -1_int32
+    real(real32) :: top2_logit = 0.0_real32
+    real(real32) :: margin = 0.0_real32
+  end type ft_token_trace_t
+
+contains
+
+  !> Evaluate one token at 0-based position pos0 using the slow reference path.
+  !> Performs zero heap allocations in the forward loop when dump_unit is omitted.
+  subroutine ft_forward_token_ref(model, kv, ws, token_id, pos0, status, dump_unit, trace)
+    type(ft_model_t), intent(in) :: model
+    type(ft_kv_cache_t), intent(inout) :: kv
+    type(ft_workspace_t), intent(inout) :: ws
+    integer(int32), intent(in) :: token_id
+    integer, intent(in) :: pos0
+    type(ft_status_t), intent(out) :: status
+    integer, intent(in), optional :: dump_unit
+    type(ft_token_trace_t), intent(out), optional :: trace
+    logical :: do_dump, do_trace
+    integer :: l, n_pos, d, n_ff, q_dim, kv_dim, du
+
+    if (.not. model%loaded) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "model is not loaded")
+      return
+    end if
+    if (.not. ws%initialized) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "workspace is not initialized")
+      return
+    end if
+    if (kv%n_layers /= model%hp%n_layers .or. kv%n_kv_heads /= model%hp%n_kv_heads .or. &
+        kv%d_h /= model%hp%d_head .or. kv%n_ctx /= model%hp%n_ctx) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "KV cache shape does not match model")
+      return
+    end if
+    if (ws%n_embd /= model%hp%n_embd .or. ws%n_ff /= model%hp%n_ff .or. &
+        ws%n_vocab /= model%hp%n_vocab .or. ws%n_ctx /= model%hp%n_ctx) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "workspace shape does not match model")
+      return
+    end if
+    if (token_id < 0_int32 .or. int(token_id) >= model%hp%n_vocab) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "token_id out of vocabulary range")
+      return
+    end if
+    if (pos0 < 0 .or. pos0 >= model%hp%n_ctx) then
+      status = ft_status_err(FT_ERR_LIMIT, "position exceeds model context_length")
+      return
+    end if
+
+    do_dump = .false.
+    du = -1
+    if (present(dump_unit)) then
+      if (dump_unit >= 0) then
+        do_dump = .true.
+        du = dump_unit
+      end if
+    end if
+    do_trace = present(trace)
+
+    d      = model%hp%n_embd
+    n_ff   = model%hp%n_ff
+    q_dim  = ws%q_dim
+    kv_dim = ws%kv_dim
+    n_pos  = pos0 + 1
+
+    ! K3: embedding gather
+    call ft_embed_f32_ref(ws%x, model%token_embd, token_id)
+    if (do_dump) call dump_op(du, "inp_embd", -1, pos0, ws%x, d)
+    if (do_trace) then
+      trace%valid = .true.
+      trace%input_token_id = token_id
+      trace%pos0 = pos0
+      trace%embd_l2 = vec_l2_f64(ws%x, d)
+    end if
+
+    ! K8: build RoPE cos/sin table once for this position
+    call ft_rope_table_ref(ws%rope_cs, ws%rope_sn, pos0, model%hp%n_rot, &
+                           model%hp%rope_freq_base)
+
+    do l = 1, model%hp%n_layers
+      ! K7: attention pre-norm
+      call ft_rmsnorm_f32_ref(ws%xb, ws%x, model%layers(l)%attn_norm, model%hp%rms_eps)
+      if (do_dump) call dump_op(du, "attn_norm", l - 1, pos0, ws%xb, d)
+      if (do_trace .and. l == 1) trace%l0_attn_norm_l2 = vec_l2_f64(ws%xb, d)
+
+      ! K4: Q, K, V projections
+      call ft_matvec_f32_ref(ws%q, model%layers(l)%wq, ws%xb)
+      call ft_matvec_f32_ref(ws%k, model%layers(l)%wk, ws%xb)
+      call ft_matvec_f32_ref(ws%v, model%layers(l)%wv, ws%xb)
+
+      ! K8: RoPE (NORMAL adjacent pairs) on Q and K
+      call ft_rope_apply_normal_ref(ws%q, model%hp%n_heads, model%hp%d_head, &
+                                    model%hp%n_rot, ws%rope_cs, ws%rope_sn)
+      call ft_rope_apply_normal_ref(ws%k, model%hp%n_kv_heads, model%hp%d_head, &
+                                    model%hp%n_rot, ws%rope_cs, ws%rope_sn)
+      if (do_dump) then
+        call dump_op(du, "Qcur", l - 1, pos0, ws%q, q_dim)
+        call dump_op(du, "Kcur", l - 1, pos0, ws%k, kv_dim)
+        call dump_op(du, "Vcur", l - 1, pos0, ws%v, kv_dim)
+      end if
+      if (do_trace .and. l == 1) trace%l0_q_l2 = vec_l2_f64(ws%q, q_dim)
+
+      ! K10: store K and V at position pos0
+      call ft_kv_cache_store(kv, l, pos0, ws%k, ws%v, status)
+      if (.not. ft_is_ok(status)) return
+
+      ! K9: causal grouped-query attention over positions 1..n_pos
+      call ft_attention_gqa_f32_ref(ws%att_out, ws%q, &
+                                    kv%k(:, :, :, l), kv%v(:, :, :, l), &
+                                    n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
+                                    model%hp%d_head, ws%att_scores, ws%att_probs)
+      if (do_dump) call dump_op(du, "kqv", l - 1, pos0, ws%att_out, q_dim)
+
+      ! K4: output projection + K12 residual
+      call ft_matvec_f32_ref(ws%xb2, model%layers(l)%wo, ws%att_out)
+      if (do_dump) call dump_op(du, "attn_out", l - 1, pos0, ws%xb2, d)
+      if (do_trace .and. l == 1) trace%l0_attn_out_l2 = vec_l2_f64(ws%xb2, d)
+
+      call ft_residual_add_f32_ref(ws%x, ws%xb2, d)
+      if (do_dump) call dump_op(du, "ffn_inp", l - 1, pos0, ws%x, d)
+
+      ! K7: FFN pre-norm
+      call ft_rmsnorm_f32_ref(ws%xb, ws%x, model%layers(l)%ffn_norm, model%hp%rms_eps)
+      if (do_dump) call dump_op(du, "ffn_norm", l - 1, pos0, ws%xb, d)
+
+      ! K4: gate and up projections + K11 SwiGLU + K4 down projection
+      call ft_matvec_f32_ref(ws%hb, model%layers(l)%wgate, ws%xb)
+      call ft_matvec_f32_ref(ws%hb2, model%layers(l)%wup, ws%xb)
+      if (do_dump) then
+        call dump_op(du, "ffn_gate", l - 1, pos0, ws%hb, n_ff)
+        call dump_op(du, "ffn_up", l - 1, pos0, ws%hb2, n_ff)
+      end if
+
+      call ft_swiglu_f32_ref(ws%hb_out, ws%hb, ws%hb2, n_ff)
+      if (do_dump) call dump_op(du, "ffn_swiglu", l - 1, pos0, ws%hb_out, n_ff)
+
+      call ft_matvec_f32_ref(ws%xb2, model%layers(l)%wdown, ws%hb_out)
+      if (do_dump) call dump_op(du, "ffn_out", l - 1, pos0, ws%xb2, d)
+
+      ! K12: residual
+      call ft_residual_add_f32_ref(ws%x, ws%xb2, d)
+      if (do_dump) call dump_op(du, "l_out", l - 1, pos0, ws%x, d)
+      if (do_trace .and. l == 1) trace%l0_out_l2 = vec_l2_f64(ws%x, d)
+    end do
+
+    ! K13: final RMSNorm + logits projection
+    call ft_rmsnorm_f32_ref(ws%xb, ws%x, model%output_norm, model%hp%rms_eps)
+    if (do_dump) call dump_op(du, "result_norm", -1, pos0, ws%xb, d)
+    if (do_trace) trace%final_norm_l2 = vec_l2_f64(ws%xb, d)
+
+    if (model%hp%tied_embeddings) then
+      call ft_matvec_f32_ref(ws%logits, model%token_embd, ws%xb)
+    else
+      call ft_matvec_f32_ref(ws%logits, model%output_weight, ws%xb)
+    end if
+    if (do_dump) call dump_op(du, "result_output", -1, pos0, ws%logits, model%hp%n_vocab)
+
+    if (do_trace) then
+      call ft_argmax_f32_ref(ws%logits, model%hp%n_vocab, trace%top1_id, &
+                             trace%top1_logit, trace%top2_id, trace%top2_logit)
+      trace%margin = trace%top1_logit - trace%top2_logit
+    end if
+
+    status = ft_status_ok()
+  end subroutine ft_forward_token_ref
+
+  !> Prefill prompt_ids(1:n) at positions 0..n-1 into the KV cache.
+  !> Leaves ws%logits holding the logits after the final prompt token.
+  subroutine ft_prefill_ref(model, kv, ws, prompt_ids, status, dump_unit, last_trace)
+    type(ft_model_t), intent(in) :: model
+    type(ft_kv_cache_t), intent(inout) :: kv
+    type(ft_workspace_t), intent(inout) :: ws
+    integer(int32), contiguous, intent(in) :: prompt_ids(:)
+    type(ft_status_t), intent(out) :: status
+    integer, intent(in), optional :: dump_unit
+    type(ft_token_trace_t), intent(out), optional :: last_trace
+    integer :: i, n_prompt
+
+    n_prompt = size(prompt_ids)
+    if (n_prompt <= 0) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "prompt_ids must not be empty")
+      return
+    end if
+    if (n_prompt > model%hp%n_ctx) then
+      status = ft_status_err(FT_ERR_LIMIT, "prompt length exceeds model context_length")
+      return
+    end if
+
+    do i = 1, n_prompt
+      if (i == n_prompt .and. present(last_trace)) then
+        call ft_forward_token_ref(model, kv, ws, prompt_ids(i), i - 1, status, &
+                                  dump_unit=dump_unit, trace=last_trace)
+      else
+        call ft_forward_token_ref(model, kv, ws, prompt_ids(i), i - 1, status, &
+                                  dump_unit=dump_unit)
+      end if
+      if (.not. ft_is_ok(status)) return
+    end do
+    status = ft_status_ok()
+  end subroutine ft_prefill_ref
+
+  !> Run prefill + greedy generation within the declared context budget.
+  !> Returns generated token IDs (excluding prompt_ids) in gen_ids.
+  !> Context overflow returns FT_ERR_LIMIT cleanly without silent shifting.
+  subroutine ft_generate_greedy_ref(model, kv, ws, prompt_ids, max_new_tokens, &
+                                    gen_ids, status, stop_on_eos, dump_unit, first_trace)
+    type(ft_model_t), intent(in) :: model
+    type(ft_kv_cache_t), intent(inout) :: kv
+    type(ft_workspace_t), intent(inout) :: ws
+    integer(int32), contiguous, intent(in) :: prompt_ids(:)
+    integer, intent(in) :: max_new_tokens
+    integer(int32), allocatable, intent(out) :: gen_ids(:)
+    type(ft_status_t), intent(out) :: status
+    logical, intent(in), optional :: stop_on_eos
+    integer, intent(in), optional :: dump_unit
+    type(ft_token_trace_t), intent(out), optional :: first_trace
+    logical :: do_eos
+    integer :: n_prompt, step, produced, pos0
+    integer(int32) :: next_id, second_id
+    real(real32) :: best_val, second_val
+    integer(int32), allocatable :: buf(:)
+
+    do_eos = .true.
+    if (present(stop_on_eos)) do_eos = stop_on_eos
+
+    n_prompt = size(prompt_ids)
+    if (n_prompt <= 0) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "prompt_ids must not be empty")
+      return
+    end if
+    if (max_new_tokens < 0) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "max_new_tokens must be non-negative")
+      return
+    end if
+    if (int(n_prompt, int64) + int(max_new_tokens, int64) > int(model%hp%n_ctx, int64)) then
+      status = ft_status_err(FT_ERR_LIMIT, &
+        "prompt_len + max_new_tokens exceeds declared context_length")
+      return
+    end if
+
+    call ft_prefill_ref(model, kv, ws, prompt_ids, status, &
+                        dump_unit=dump_unit, last_trace=first_trace)
+    if (.not. ft_is_ok(status)) return
+
+    if (max_new_tokens == 0) then
+      allocate (gen_ids(0))
+      status = ft_status_ok()
+      return
+    end if
+
+    allocate (buf(max_new_tokens))
+    produced = 0
+    do step = 1, max_new_tokens
+      call ft_argmax_f32_ref(ws%logits, model%hp%n_vocab, next_id, best_val, &
+                             second_id, second_val)
+      produced = produced + 1
+      buf(produced) = next_id
+
+      if (do_eos .and. model%tok%eos_id >= 0_int32) then
+        if (next_id == model%tok%eos_id) exit
+      end if
+
+      if (step < max_new_tokens) then
+        pos0 = n_prompt + step - 1
+        call ft_forward_token_ref(model, kv, ws, next_id, pos0, status, dump_unit=dump_unit)
+        if (.not. ft_is_ok(status)) return
+      end if
+    end do
+
+    allocate (gen_ids(produced))
+    if (produced > 0) gen_ids(1:produced) = buf(1:produced)
+    deallocate (buf)
+    status = ft_status_ok()
+  end subroutine ft_generate_greedy_ref
+
+  !> Print an 80-column one-token verification summary (Issue #8).
+  subroutine ft_print_token_trace(trace, unit, tok1_piece, tok2_piece)
+    type(ft_token_trace_t), intent(in) :: trace
+    integer, intent(in) :: unit
+    character(len=*), intent(in), optional :: tok1_piece, tok2_piece
+
+    write (unit, '(a)') "------------------------------------------------------------------------------"
+    write (unit, '(a)') "ONE-TOKEN INSPECTOR (reference path, binary64 dot + SSE2 expf)"
+    write (unit, '(a)') "------------------------------------------------------------------------------"
+    write (unit, '(a,i0,a,i0)') "  input_token    id=", trace%input_token_id, &
+      "   pos=", trace%pos0
+    write (unit, '(a,es11.4,a,es11.4)') "  checkpoints    embd_l2=", trace%embd_l2, &
+      "   blk0_norm_l2=", trace%l0_attn_norm_l2
+    write (unit, '(a,es11.4,a,es11.4)') "                 blk0_q_l2=", trace%l0_q_l2, &
+      "   blk0_attn_l2=", trace%l0_attn_out_l2
+    write (unit, '(a,es11.4,a,es11.4)') "                 blk0_out_l2=", trace%l0_out_l2, &
+      "   final_norm_l2=", trace%final_norm_l2
+    if (present(tok1_piece)) then
+      write (unit, '(a,i0,a,es12.5,a,a,a)') "  top-1 winner   id=", trace%top1_id, &
+        "   logit=", trace%top1_logit, "   piece=[", tok1_piece, "]"
+    else
+      write (unit, '(a,i0,a,es12.5)') "  top-1 winner   id=", trace%top1_id, &
+        "   logit=", trace%top1_logit
+    end if
+    if (present(tok2_piece)) then
+      write (unit, '(a,i0,a,es12.5,a,a,a)') "  runner-up      id=", trace%top2_id, &
+        "   logit=", trace%top2_logit, "   piece=[", tok2_piece, "]"
+    else
+      write (unit, '(a,i0,a,es12.5)') "  runner-up      id=", trace%top2_id, &
+        "   logit=", trace%top2_logit
+    end if
+    write (unit, '(a,es12.5)') "  logit_margin   top1 - top2 = ", trace%margin
+  end subroutine ft_print_token_trace
+
+  pure function vec_l2_f64(v, n) result(norm)
+    real(real32), contiguous, intent(in) :: v(:)
+    integer, intent(in) :: n
+    real(real64) :: norm, acc
+    integer :: i
+
+    acc = 0.0_real64
+    do i = 1, n
+      acc = acc + real(v(i), real64) * real(v(i), real64)
+    end do
+    norm = sqrt(acc)
+  end function vec_l2_f64
+
+  subroutine dump_op(unit, name, layer, pos0, vec, n)
+    integer, intent(in) :: unit, layer, pos0, n
+    character(len=*), intent(in) :: name
+    real(real32), contiguous, intent(in) :: vec(:)
+    real(real64) :: l2
+    real(real32) :: vmin, vmax
+    character(len=14) :: name_col
+    integer :: i, show_n
+
+    if (n <= 0) return
+    vmin = vec(1)
+    vmax = vec(1)
+    do i = 2, n
+      if (vec(i) < vmin) vmin = vec(i)
+      if (vec(i) > vmax) vmax = vec(i)
+    end do
+    l2 = vec_l2_f64(vec, n)
+    name_col = name
+    show_n = min(4, n)
+    write (unit, '(a,i2,1x,a,i3,1x,a14,1x,a,i6,1x,a,es11.4,1x,a,es10.3,1x,a,es10.3,1x,a)', &
+           advance='no') &
+      "OP L=", layer, "P=", pos0, name_col, "n=", n, "l2=", l2, &
+      "min=", vmin, "max=", vmax, "head=["
+    do i = 1, show_n
+      if (i > 1) write (unit, '(a)', advance='no') ","
+      write (unit, '(es10.3)', advance='no') vec(i)
+    end do
+    write (unit, '(a)') "]"
+  end subroutine dump_op
+
+end module ft_forward

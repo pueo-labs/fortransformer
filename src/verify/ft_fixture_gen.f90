@@ -25,6 +25,7 @@ module ft_fixture_gen
             ft_buf_write_file
   public :: ft_gen_synthetic_gguf_all_types, ft_gen_synthetic_gguf_tight, &
             ft_gen_synthetic_split_pair, ft_gen_synthetic_spm_gguf, &
+            ft_gen_synthetic_llama_f32_gguf, &
             ft_fixture_truncate_file, ft_fixture_patch_file
 
   type :: ft_byte_builder_t
@@ -478,28 +479,20 @@ contains
     call ft_buf_free(b)
   end subroutine ft_gen_synthetic_split_pair
 
-  !> Build a valid miniature GGUF v3 file with a complete SentencePiece vocab:
-  !>   0=<unk>, 1=<s>, 2=</s>, 3..258=<0x00>..<0xFF> byte fallbacks,
-  !>   259..286=subword pieces (hello/world, tie pair ab/bc, UTF-8, <|sys|>).
-  subroutine ft_gen_synthetic_spm_gguf(path, is_le, status)
-    character(len=*), intent(in) :: path
+  !> Append the 9 synthetic SentencePiece tokenizer KVs (287 tokens).
+  subroutine append_synthetic_spm_kvs(b, is_le)
+    type(ft_byte_builder_t), intent(inout) :: b
     logical, intent(in) :: is_le
-    type(ft_status_t), intent(out) :: status
     character(len=3), parameter :: SP = char(226) // char(150) // char(129)
     character(len=2), parameter :: E_ACUTE = char(195) // char(169)
     integer(int32), parameter :: N_EXTRA = 28_int32
     integer(int64), parameter :: N_VOCAB = 259_int64 + int(N_EXTRA, int64)
     character(len=16), parameter :: HEX = "0123456789ABCDEF"
-    type(ft_byte_builder_t) :: b
     character(len=6) :: hex_tok
     integer(int32) :: byte_i, hi, lo
     real(real32) :: extra_scores(N_EXTRA)
     integer(int32) :: extra_types(N_EXTRA)
     integer :: i
-
-    call ft_buf_init(b, 16384_int64)
-    ! 0 tensors, 9 metadata KVs (vocab-only GGUF, like ggml-vocab-llama-spm.gguf)
-    call append_gguf_header(b, 3_int64, 0_int64, 9_int64, is_le)
 
     call append_kv_header(b, "general.architecture", GGUF_TYPE_STRING, is_le)
     call ft_buf_append_string(b, "llama", is_le)
@@ -514,7 +507,6 @@ contains
     call append_kv_header(b, "tokenizer.ggml.add_bos_token", GGUF_TYPE_BOOL, is_le)
     call ft_buf_append_byte(b, 1_int8)
 
-    ! tokenizer.ggml.tokens (287 strings)
     call append_kv_header(b, "tokenizer.ggml.tokens", GGUF_TYPE_ARRAY, is_le)
     call ft_buf_append_u32(b, int(GGUF_TYPE_STRING, int64), is_le)
     call ft_buf_append_i64(b, N_VOCAB, is_le)
@@ -527,37 +519,35 @@ contains
       hex_tok = "<0x" // HEX(hi:hi) // HEX(lo:lo) // ">"
       call ft_buf_append_string(b, hex_tok, is_le)
     end do
-    ! Extra tokens 259..286 (0-based IDs)
-    call ft_buf_append_string(b, SP, is_le)                ! 259: "▁"
-    call ft_buf_append_string(b, "h", is_le)               ! 260
-    call ft_buf_append_string(b, "e", is_le)               ! 261
-    call ft_buf_append_string(b, "l", is_le)               ! 262
-    call ft_buf_append_string(b, "o", is_le)               ! 263
-    call ft_buf_append_string(b, "w", is_le)               ! 264
-    call ft_buf_append_string(b, "r", is_le)               ! 265
-    call ft_buf_append_string(b, "d", is_le)               ! 266
-    call ft_buf_append_string(b, SP // "h", is_le)         ! 267
-    call ft_buf_append_string(b, SP // "he", is_le)        ! 268
-    call ft_buf_append_string(b, SP // "hel", is_le)       ! 269
-    call ft_buf_append_string(b, SP // "hell", is_le)      ! 270
-    call ft_buf_append_string(b, SP // "hello", is_le)     ! 271
-    call ft_buf_append_string(b, SP // "w", is_le)         ! 272
-    call ft_buf_append_string(b, SP // "wo", is_le)        ! 273
-    call ft_buf_append_string(b, SP // "wor", is_le)       ! 274
-    call ft_buf_append_string(b, SP // "worl", is_le)      ! 275
-    call ft_buf_append_string(b, SP // "world", is_le)     ! 276
-    call ft_buf_append_string(b, "a", is_le)               ! 277
-    call ft_buf_append_string(b, "b", is_le)               ! 278
-    call ft_buf_append_string(b, "c", is_le)               ! 279
-    call ft_buf_append_string(b, "ab", is_le)              ! 280 (tie score -1.0)
-    call ft_buf_append_string(b, "bc", is_le)              ! 281 (tie score -1.0)
-    call ft_buf_append_string(b, SP // "a", is_le)         ! 282 (lower score -5.0)
-    call ft_buf_append_string(b, E_ACUTE, is_le)           ! 283: UTF-8 U+00E9
-    call ft_buf_append_string(b, SP // E_ACUTE, is_le)     ! 284: "▁" + U+00E9
-    call ft_buf_append_string(b, "<|sys|>", is_le)         ! 285: CONTROL special
-    call ft_buf_append_string(b, "!", is_le)               ! 286
+    call ft_buf_append_string(b, SP, is_le)
+    call ft_buf_append_string(b, "h", is_le)
+    call ft_buf_append_string(b, "e", is_le)
+    call ft_buf_append_string(b, "l", is_le)
+    call ft_buf_append_string(b, "o", is_le)
+    call ft_buf_append_string(b, "w", is_le)
+    call ft_buf_append_string(b, "r", is_le)
+    call ft_buf_append_string(b, "d", is_le)
+    call ft_buf_append_string(b, SP // "h", is_le)
+    call ft_buf_append_string(b, SP // "he", is_le)
+    call ft_buf_append_string(b, SP // "hel", is_le)
+    call ft_buf_append_string(b, SP // "hell", is_le)
+    call ft_buf_append_string(b, SP // "hello", is_le)
+    call ft_buf_append_string(b, SP // "w", is_le)
+    call ft_buf_append_string(b, SP // "wo", is_le)
+    call ft_buf_append_string(b, SP // "wor", is_le)
+    call ft_buf_append_string(b, SP // "worl", is_le)
+    call ft_buf_append_string(b, SP // "world", is_le)
+    call ft_buf_append_string(b, "a", is_le)
+    call ft_buf_append_string(b, "b", is_le)
+    call ft_buf_append_string(b, "c", is_le)
+    call ft_buf_append_string(b, "ab", is_le)
+    call ft_buf_append_string(b, "bc", is_le)
+    call ft_buf_append_string(b, SP // "a", is_le)
+    call ft_buf_append_string(b, E_ACUTE, is_le)
+    call ft_buf_append_string(b, SP // E_ACUTE, is_le)
+    call ft_buf_append_string(b, "<|sys|>", is_le)
+    call ft_buf_append_string(b, "!", is_le)
 
-    ! tokenizer.ggml.scores (287 f32s)
     call append_kv_header(b, "tokenizer.ggml.scores", GGUF_TYPE_ARRAY, is_le)
     call ft_buf_append_u32(b, int(GGUF_TYPE_FLOAT32, int64), is_le)
     call ft_buf_append_i64(b, N_VOCAB, is_le)
@@ -579,26 +569,300 @@ contains
       call ft_buf_append_f32(b, extra_scores(i), is_le)
     end do
 
-    ! tokenizer.ggml.token_type (287 i32s)
     call append_kv_header(b, "tokenizer.ggml.token_type", GGUF_TYPE_ARRAY, is_le)
     call ft_buf_append_u32(b, int(GGUF_TYPE_INT32, int64), is_le)
     call ft_buf_append_i64(b, N_VOCAB, is_le)
-    call ft_buf_append_i32(b, 2_int32, is_le) ! UNKNOWN
-    call ft_buf_append_i32(b, 3_int32, is_le) ! CONTROL <s>
-    call ft_buf_append_i32(b, 3_int32, is_le) ! CONTROL </s>
+    call ft_buf_append_i32(b, 2_int32, is_le)
+    call ft_buf_append_i32(b, 3_int32, is_le)
+    call ft_buf_append_i32(b, 3_int32, is_le)
     do byte_i = 0_int32, 255_int32
-      call ft_buf_append_i32(b, 6_int32, is_le) ! BYTE
+      call ft_buf_append_i32(b, 6_int32, is_le)
     end do
-    extra_types = 1_int32 ! NORMAL
-    extra_types(27) = 3_int32 ! <|sys|> CONTROL
+    extra_types = 1_int32
+    extra_types(27) = 3_int32
     do i = 1, N_EXTRA
       call ft_buf_append_i32(b, extra_types(i), is_le)
     end do
+  end subroutine append_synthetic_spm_kvs
 
+  !> Build a valid miniature GGUF v3 file with a complete SentencePiece vocab:
+  !>   0=<unk>, 1=<s>, 2=</s>, 3..258=<0x00>..<0xFF> byte fallbacks,
+  !>   259..286=subword pieces (hello/world, tie pair ab/bc, UTF-8, <|sys|>).
+  subroutine ft_gen_synthetic_spm_gguf(path, is_le, status)
+    character(len=*), intent(in) :: path
+    logical, intent(in) :: is_le
+    type(ft_status_t), intent(out) :: status
+    type(ft_byte_builder_t) :: b
+
+    call ft_buf_init(b, 16384_int64)
+    call append_gguf_header(b, 3_int64, 0_int64, 9_int64, is_le)
+    call append_synthetic_spm_kvs(b, is_le)
     call ft_buf_pad_to(b, 32_int64)
     call ft_buf_write_file(b, path, status)
     call ft_buf_free(b)
   end subroutine ft_gen_synthetic_spm_gguf
+
+  !> Deterministic pseudo-random weight in [-scale, +scale] from integer indices.
+  pure function det_weight(tag, i, j, scale_val) result(w)
+    integer, intent(in) :: tag, i, j
+    real(real32), intent(in) :: scale_val
+    real(real32) :: w
+    integer(int64) :: h
+
+    h = int(tag, int64) * 1000003_int64 + int(i, int64) * 9176_int64 + int(j, int64) * 104729_int64
+    h = iand(ieor(h, ishft(h, -11)), 16777215_int64)
+    h = iand(ishft(h * 2654435761_int64, -16), 65535_int64)
+    w = (real(h, real32) / 32767.5_real32 - 1.0_real32) * scale_val
+  end function det_weight
+
+  !> Build a complete, valid miniature F32 Llama GGUF v3 model (287-token SPM vocab)
+  !> for 100% offline Wave 3 testing.
+  !> When expand_kv_g > 1, writes n_kv_heads * expand_kv_g KV heads where each head
+  !> block of d_h columns in wk/wv is repeated expand_kv_g times (exact GQA twin test).
+  !> When copy_embd_to_out is true (and tied is false), output.weight equals token_embd.
+  subroutine ft_gen_synthetic_llama_f32_gguf(path, n_layers, n_embd, n_heads, n_kv_heads, &
+                                             n_ff, n_ctx, is_le, tied, status, &
+                                             expand_kv_g, copy_embd_to_out)
+    character(len=*), intent(in) :: path
+    integer, intent(in) :: n_layers, n_embd, n_heads, n_kv_heads, n_ff, n_ctx
+    logical, intent(in) :: is_le, tied
+    type(ft_status_t), intent(out) :: status
+    integer, intent(in), optional :: expand_kv_g
+    logical, intent(in), optional :: copy_embd_to_out
+    integer, parameter :: N_VOCAB = 287
+    integer(int64), parameter :: ALIGN = 32_int64
+    type(ft_byte_builder_t) :: b
+    integer :: g_exp, kv_file, d_h, q_dim, kv_dim_file, n_tensors, l, i, j, kvh_src, rep, col
+    integer(int64) :: rel_off, nbytes, kv_count
+    logical :: tie_copy
+    character(len=32) :: lnum
+    character(len=:), allocatable :: pfx
+
+    g_exp = 1
+    if (present(expand_kv_g)) g_exp = max(1, expand_kv_g)
+    tie_copy = .false.
+    if (present(copy_embd_to_out)) tie_copy = copy_embd_to_out
+
+    if (n_layers <= 0 .or. n_embd <= 0 .or. n_heads <= 0 .or. n_kv_heads <= 0 .or. &
+        n_ff <= 0 .or. n_ctx <= 0 .or. mod(n_embd, n_heads) /= 0 .or. &
+        mod(n_heads, n_kv_heads) /= 0) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "invalid synthetic Llama model dimensions")
+      return
+    end if
+
+    kv_file = n_kv_heads * g_exp
+    d_h = n_embd / n_heads
+    q_dim = n_heads * d_h
+    kv_dim_file = kv_file * d_h
+
+    if (tied) then
+      n_tensors = 2 + 9 * n_layers
+    else
+      n_tensors = 3 + 9 * n_layers
+    end if
+    kv_count = 19_int64 ! 9 SPM KVs + 10 Llama/general KVs
+
+    call ft_buf_init(b, 131072_int64)
+    call append_gguf_header(b, 3_int64, int(n_tensors, int64), kv_count, is_le)
+
+    call append_synthetic_spm_kvs(b, is_le)
+
+    call append_kv_header(b, "general.name", GGUF_TYPE_STRING, is_le)
+    call ft_buf_append_string(b, "fortransformer-mini-llama-f32", is_le)
+    call append_kv_header(b, "general.alignment", GGUF_TYPE_UINT32, is_le)
+    call ft_buf_append_u32(b, ALIGN, is_le)
+    call append_kv_header(b, "llama.context_length", GGUF_TYPE_UINT32, is_le)
+    call ft_buf_append_u32(b, int(n_ctx, int64), is_le)
+    call append_kv_header(b, "llama.embedding_length", GGUF_TYPE_UINT32, is_le)
+    call ft_buf_append_u32(b, int(n_embd, int64), is_le)
+    call append_kv_header(b, "llama.block_count", GGUF_TYPE_UINT32, is_le)
+    call ft_buf_append_u32(b, int(n_layers, int64), is_le)
+    call append_kv_header(b, "llama.feed_forward_length", GGUF_TYPE_UINT32, is_le)
+    call ft_buf_append_u32(b, int(n_ff, int64), is_le)
+    call append_kv_header(b, "llama.attention.head_count", GGUF_TYPE_UINT32, is_le)
+    call ft_buf_append_u32(b, int(n_heads, int64), is_le)
+    call append_kv_header(b, "llama.attention.head_count_kv", GGUF_TYPE_UINT32, is_le)
+    call ft_buf_append_u32(b, int(kv_file, int64), is_le)
+    call append_kv_header(b, "llama.attention.layer_norm_rms_epsilon", GGUF_TYPE_FLOAT32, is_le)
+    call ft_buf_append_f32(b, 1.0e-5_real32, is_le)
+    call append_kv_header(b, "llama.rope.freq_base", GGUF_TYPE_FLOAT32, is_le)
+    call ft_buf_append_f32(b, 10000.0_real32, is_le)
+
+    ! Tensor info directory
+    rel_off = 0_int64
+    call add_tinfo_2d(b, "token_embd.weight", n_embd, N_VOCAB, rel_off, ALIGN, is_le)
+    call add_tinfo_1d(b, "output_norm.weight", n_embd, rel_off, ALIGN, is_le)
+    if (.not. tied) then
+      call add_tinfo_2d(b, "output.weight", n_embd, N_VOCAB, rel_off, ALIGN, is_le)
+    end if
+    do l = 0, n_layers - 1
+      write (lnum, '(i0)') l
+      pfx = "blk." // trim(lnum) // "."
+      call add_tinfo_1d(b, pfx // "attn_norm.weight", n_embd, rel_off, ALIGN, is_le)
+      call add_tinfo_2d(b, pfx // "attn_q.weight", n_embd, q_dim, rel_off, ALIGN, is_le)
+      call add_tinfo_2d(b, pfx // "attn_k.weight", n_embd, kv_dim_file, rel_off, ALIGN, is_le)
+      call add_tinfo_2d(b, pfx // "attn_v.weight", n_embd, kv_dim_file, rel_off, ALIGN, is_le)
+      call add_tinfo_2d(b, pfx // "attn_output.weight", q_dim, n_embd, rel_off, ALIGN, is_le)
+      call add_tinfo_1d(b, pfx // "ffn_norm.weight", n_embd, rel_off, ALIGN, is_le)
+      call add_tinfo_2d(b, pfx // "ffn_gate.weight", n_embd, n_ff, rel_off, ALIGN, is_le)
+      call add_tinfo_2d(b, pfx // "ffn_up.weight", n_embd, n_ff, rel_off, ALIGN, is_le)
+      call add_tinfo_2d(b, pfx // "ffn_down.weight", n_ff, n_embd, rel_off, ALIGN, is_le)
+    end do
+
+    call ft_buf_pad_to(b, ALIGN)
+
+    ! Tensor payloads (matching exact order and alignment above)
+    ! token_embd.weight(n_embd, N_VOCAB)
+    do j = 1, N_VOCAB
+      do i = 1, n_embd
+        call ft_buf_append_f32(b, det_weight(11, i, j, 0.35_real32), is_le)
+      end do
+    end do
+    call ft_buf_pad_to(b, ALIGN)
+
+    ! output_norm.weight(n_embd)
+    do i = 1, n_embd
+      call ft_buf_append_f32(b, 1.0_real32 + det_weight(13, i, 1, 0.15_real32), is_le)
+    end do
+    call ft_buf_pad_to(b, ALIGN)
+
+    if (.not. tied) then
+      do j = 1, N_VOCAB
+        do i = 1, n_embd
+          if (tie_copy) then
+            call ft_buf_append_f32(b, det_weight(11, i, j, 0.35_real32), is_le)
+          else
+            call ft_buf_append_f32(b, det_weight(17, i, j, 0.30_real32), is_le)
+          end if
+        end do
+      end do
+      call ft_buf_pad_to(b, ALIGN)
+    end if
+
+    do l = 0, n_layers - 1
+      ! attn_norm
+      do i = 1, n_embd
+        call ft_buf_append_f32(b, 1.0_real32 + det_weight(100 + l * 10 + 1, i, 1, 0.15_real32), is_le)
+      end do
+      call ft_buf_pad_to(b, ALIGN)
+
+      ! attn_q(n_embd, q_dim)
+      do j = 1, q_dim
+        do i = 1, n_embd
+          call ft_buf_append_f32(b, det_weight(100 + l * 10 + 2, i, j, 0.25_real32), is_le)
+        end do
+      end do
+      call ft_buf_pad_to(b, ALIGN)
+
+      ! attn_k(n_embd, kv_dim_file) with optional exact G-fold KV head duplication
+      do kvh_src = 1, n_kv_heads
+        do rep = 1, g_exp
+          do j = 1, d_h
+            col = (kvh_src - 1) * d_h + j
+            do i = 1, n_embd
+              call ft_buf_append_f32(b, det_weight(100 + l * 10 + 3, i, col, 0.25_real32), is_le)
+            end do
+          end do
+        end do
+      end do
+      call ft_buf_pad_to(b, ALIGN)
+
+      ! attn_v(n_embd, kv_dim_file) with optional exact G-fold KV head duplication
+      do kvh_src = 1, n_kv_heads
+        do rep = 1, g_exp
+          do j = 1, d_h
+            col = (kvh_src - 1) * d_h + j
+            do i = 1, n_embd
+              call ft_buf_append_f32(b, det_weight(100 + l * 10 + 4, i, col, 0.25_real32), is_le)
+            end do
+          end do
+        end do
+      end do
+      call ft_buf_pad_to(b, ALIGN)
+
+      ! attn_output(q_dim, n_embd)
+      do j = 1, n_embd
+        do i = 1, q_dim
+          call ft_buf_append_f32(b, det_weight(100 + l * 10 + 5, i, j, 0.22_real32), is_le)
+        end do
+      end do
+      call ft_buf_pad_to(b, ALIGN)
+
+      ! ffn_norm
+      do i = 1, n_embd
+        call ft_buf_append_f32(b, 1.0_real32 + det_weight(100 + l * 10 + 6, i, 1, 0.15_real32), is_le)
+      end do
+      call ft_buf_pad_to(b, ALIGN)
+
+      ! ffn_gate(n_embd, n_ff)
+      do j = 1, n_ff
+        do i = 1, n_embd
+          call ft_buf_append_f32(b, det_weight(100 + l * 10 + 7, i, j, 0.25_real32), is_le)
+        end do
+      end do
+      call ft_buf_pad_to(b, ALIGN)
+
+      ! ffn_up(n_embd, n_ff)
+      do j = 1, n_ff
+        do i = 1, n_embd
+          call ft_buf_append_f32(b, det_weight(100 + l * 10 + 8, i, j, 0.25_real32), is_le)
+        end do
+      end do
+      call ft_buf_pad_to(b, ALIGN)
+
+      ! ffn_down(n_ff, n_embd)
+      do j = 1, n_embd
+        do i = 1, n_ff
+          call ft_buf_append_f32(b, det_weight(100 + l * 10 + 9, i, j, 0.20_real32), is_le)
+        end do
+      end do
+      call ft_buf_pad_to(b, ALIGN)
+    end do
+
+    nbytes = b%len
+    if (nbytes <= 0_int64) then
+      status = ft_status_err(FT_ERR_IO, "empty synthetic model buffer")
+      call ft_buf_free(b)
+      return
+    end if
+    call ft_buf_write_file(b, path, status)
+    call ft_buf_free(b)
+  end subroutine ft_gen_synthetic_llama_f32_gguf
+
+  subroutine add_tinfo_1d(b, name, n0, rel_off, align, is_le)
+    type(ft_byte_builder_t), intent(inout) :: b
+    character(len=*), intent(in) :: name
+    integer, intent(in) :: n0
+    integer(int64), intent(inout) :: rel_off
+    integer(int64), intent(in) :: align
+    logical, intent(in) :: is_le
+    integer(int64) :: dims(1), nb, next_off
+    logical :: ok
+
+    dims(1) = int(n0, int64)
+    call append_tensor_info(b, name, 1_int32, dims, GGML_TYPE_F32, rel_off, is_le)
+    nb = 4_int64 * dims(1)
+    call ft_align_up_i64(rel_off + nb, align, next_off, ok)
+    if (ok) rel_off = next_off
+  end subroutine add_tinfo_1d
+
+  subroutine add_tinfo_2d(b, name, n0, n1, rel_off, align, is_le)
+    type(ft_byte_builder_t), intent(inout) :: b
+    character(len=*), intent(in) :: name
+    integer, intent(in) :: n0, n1
+    integer(int64), intent(inout) :: rel_off
+    integer(int64), intent(in) :: align
+    logical, intent(in) :: is_le
+    integer(int64) :: dims(2), nb, next_off
+    logical :: ok
+
+    dims(1) = int(n0, int64)
+    dims(2) = int(n1, int64)
+    call append_tensor_info(b, name, 2_int32, dims, GGML_TYPE_F32, rel_off, is_le)
+    nb = 4_int64 * dims(1) * dims(2)
+    call ft_align_up_i64(rel_off + nb, align, next_off, ok)
+    if (ok) rel_off = next_off
+  end subroutine add_tinfo_2d
 
   !> Write a truncated copy of src_path containing exactly new_len bytes.
   subroutine ft_fixture_truncate_file(src_path, dst_path, new_len, status)

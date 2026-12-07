@@ -32,6 +32,7 @@ module ft_gguf
   public :: ft_gguf_find_kv, ft_gguf_get_string, ft_gguf_get_int64, &
             ft_gguf_get_real64, ft_gguf_get_bool, ft_gguf_get_array_len
   public :: ft_gguf_read_string_array, ft_gguf_read_f32_array, ft_gguf_read_i32_array
+  public :: ft_gguf_find_tensor, ft_gguf_read_tensor_bytes, ft_gguf_read_tensor_f32
 
   ! GGUF metadata value type IDs (0..12)
   integer(int32), parameter :: GGUF_TYPE_UINT8   = 0_int32
@@ -1522,6 +1523,144 @@ contains
     call ft_stream_close(stream)
     status = ft_status_ok()
   end subroutine ft_gguf_read_i32_array
+
+  !> Find a tensor by exact name, returning 1-based index or 0 if not found.
+  pure function ft_gguf_find_tensor(info, name) result(idx)
+    type(ft_gguf_info_t), intent(in) :: info
+    character(len=*), intent(in) :: name
+    integer(int64) :: idx, i
+
+    idx = 0_int64
+    if (.not. allocated(info%tensors)) return
+    do i = 1_int64, info%tensor_count
+      if (allocated(info%tensors(i)%name)) then
+        if (info%tensors(i)%name == name) then
+          idx = i
+          return
+        end if
+      end if
+    end do
+  end function ft_gguf_find_tensor
+
+  !> Read raw tensor payload bytes into an int8 array with full bounds checking.
+  subroutine ft_gguf_read_tensor_bytes(info, tensor_idx, raw, status)
+    type(ft_gguf_info_t), intent(in) :: info
+    integer(int64), intent(in) :: tensor_idx
+    integer(int8), allocatable, intent(out) :: raw(:)
+    type(ft_status_t), intent(out) :: status
+    type(ft_stream_t) :: stream
+    integer(int64) :: n_bytes, abs_off, end_off
+    logical :: ok
+
+    if (.not. allocated(info%path) .or. .not. allocated(info%tensors)) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "GGUF info is not initialized")
+      return
+    end if
+    if (tensor_idx < 1_int64 .or. tensor_idx > info%tensor_count) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "tensor index out of range")
+      return
+    end if
+
+    n_bytes = info%tensors(tensor_idx)%n_bytes
+    abs_off = info%tensors(tensor_idx)%abs_offset
+    if (n_bytes < 0_int64 .or. abs_off < 0_int64) then
+      status = ft_status_err(FT_ERR_FORMAT, "negative tensor offset or byte size")
+      return
+    end if
+    call ft_safe_add_i64(abs_off, n_bytes, end_off, ok)
+    if (.not. ok .or. end_off > info%file_size) then
+      status = ft_status_err(FT_ERR_TRUNCATED, "tensor data exceeds GGUF file size")
+      return
+    end if
+
+    allocate (raw(n_bytes))
+    if (n_bytes == 0_int64) then
+      status = ft_status_ok()
+      return
+    end if
+
+    call ft_stream_open(stream, info%path, status)
+    if (.not. ft_is_ok(status)) return
+    call ft_stream_skip(stream, abs_off, status)
+    if (.not. ft_is_ok(status)) then
+      call ft_stream_close(stream)
+      return
+    end if
+    call ft_stream_read_bytes(stream, raw, n_bytes, status)
+    call ft_stream_close(stream)
+  end subroutine ft_gguf_read_tensor_bytes
+
+  !> Read an F32 tensor into a contiguous real32 vector using chunked stream I/O
+  !> and explicit endianness decoding (no convert= extension, low peak memory).
+  subroutine ft_gguf_read_tensor_f32(info, tensor_idx, values, status)
+    type(ft_gguf_info_t), intent(in) :: info
+    integer(int64), intent(in) :: tensor_idx
+    real(real32), allocatable, intent(out) :: values(:)
+    type(ft_status_t), intent(out) :: status
+    integer(int64), parameter :: CHUNK_ELEMS = 16384_int64
+    type(ft_stream_t) :: stream
+    integer(int8) :: chunk(4_int64 * CHUNK_ELEMS)
+    integer(int64) :: n_elem, n_bytes, abs_off, end_off, pos_elem, take, k
+    logical :: ok
+
+    if (.not. allocated(info%path) .or. .not. allocated(info%tensors)) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "GGUF info is not initialized")
+      return
+    end if
+    if (tensor_idx < 1_int64 .or. tensor_idx > info%tensor_count) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "tensor index out of range")
+      return
+    end if
+    if (info%tensors(tensor_idx)%ggml_type /= GGML_TYPE_F32) then
+      status = ft_status_err(FT_ERR_UNSUPPORTED, "tensor is not GGML_TYPE_F32")
+      return
+    end if
+
+    n_elem = info%tensors(tensor_idx)%n_elements
+    n_bytes = info%tensors(tensor_idx)%n_bytes
+    abs_off = info%tensors(tensor_idx)%abs_offset
+    if (n_elem < 0_int64 .or. n_bytes /= 4_int64 * n_elem .or. abs_off < 0_int64) then
+      status = ft_status_err(FT_ERR_FORMAT, "inconsistent F32 tensor element/byte count")
+      return
+    end if
+    call ft_safe_add_i64(abs_off, n_bytes, end_off, ok)
+    if (.not. ok .or. end_off > info%file_size) then
+      status = ft_status_err(FT_ERR_TRUNCATED, "F32 tensor exceeds GGUF file size")
+      return
+    end if
+
+    allocate (values(n_elem))
+    if (n_elem == 0_int64) then
+      status = ft_status_ok()
+      return
+    end if
+
+    call ft_stream_open(stream, info%path, status)
+    if (.not. ft_is_ok(status)) return
+    call ft_stream_skip(stream, abs_off, status)
+    if (.not. ft_is_ok(status)) then
+      call ft_stream_close(stream)
+      return
+    end if
+
+    pos_elem = 0_int64
+    do while (pos_elem < n_elem)
+      take = min(CHUNK_ELEMS, n_elem - pos_elem)
+      call ft_stream_read_bytes(stream, chunk, 4_int64 * take, status)
+      if (.not. ft_is_ok(status)) then
+        call ft_stream_close(stream)
+        return
+      end if
+      do k = 1_int64, take
+        values(pos_elem + k) = ft_decode_f32(chunk, 4_int64 * (k - 1_int64) + 1_int64, &
+                                             info%is_little_endian)
+      end do
+      pos_elem = pos_elem + take
+    end do
+
+    call ft_stream_close(stream)
+    status = ft_status_ok()
+  end subroutine ft_gguf_read_tensor_f32
 
   !> Print a polished 80-column plain-text summary matching docs/gguf.md section 8.
   subroutine ft_gguf_print_info(info, unit)

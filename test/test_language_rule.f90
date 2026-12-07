@@ -30,6 +30,11 @@ program test_language_rule
     call check_file("src/format/ft_gguf.f90", "src", violations, files_checked)
     call check_file("src/format/ft_utf8.f90", "src", violations, files_checked)
     call check_file("src/format/ft_tokenizer.f90", "src", violations, files_checked)
+    call check_file("src/kernels/ft_kernels_ref.f90", "ref", violations, files_checked)
+    call check_file("src/engine/ft_kv_cache.f90", "src", violations, files_checked)
+    call check_file("src/engine/ft_model.f90", "src", violations, files_checked)
+    call check_file("src/engine/ft_forward.f90", "src", violations, files_checked)
+    call check_file("src/verify/ft_parity.f90", "src", violations, files_checked)
     call check_file("src/verify/ft_fixture_gen.f90", "src", violations, files_checked)
     call check_file("src/verify/ft_terminal_svg.f90", "src", violations, files_checked)
     call check_file("app/main.f90", "src", violations, files_checked)
@@ -37,6 +42,9 @@ program test_language_rule
     call check_file("test/test_bytes.f90", "src", violations, files_checked)
     call check_file("test/test_gguf.f90", "src", violations, files_checked)
     call check_file("test/test_tokenizer.f90", "src", violations, files_checked)
+    call check_file("test/test_kernels_ref.f90", "src", violations, files_checked)
+    call check_file("test/test_forward.f90", "src", violations, files_checked)
+    call check_file("test/test_parity.f90", "src", violations, files_checked)
     call check_file("test/test_language_rule.f90", "src", violations, files_checked)
   else
     idx = 1
