@@ -2,7 +2,7 @@
 
 A transformer inference engine written in 100% standard Fortran: a deeply crafted passion project built to honor seven decades of numerical Fortran with a modern take. Verified against llama.cpp, run on every CPU and GPU its compilers can target, and kept small enough to read end to end.
 
-**Status: Waves 1, 2 and 3 offline slices complete.** The 100% Fortran 2018 GGUF v3 inspector (`fortransformer info`), K0 unsigned-safe byte/endian primitives, SentencePiece tokenizer (`fortransformer tokenize`), F32 reference forward pass with minimal GQA, K10 KV cache, `--dump-ops`, one-token inspector, greedy decoding (`fortransformer run`), parity ladder report module (`ft_parity`), synthetic fixture generator, and static language-rule auditor all pass strict CI (`-std=f2018 -Wall -Wextra -Werror`, 0 array-temporary warnings). Next up: Wave 4 binary16 codec and Q8_0 / Q4_0 quantized inference. See [ROADMAP.md](ROADMAP.md).
+**Status: Waves 1 to 4 offline slices complete.** The 100% Fortran 2018 GGUF v3 inspector (`fortransformer info`), K0 unsigned-safe byte/endian primitives, K1 binary16 codec (all 65,536 patterns + 63,486 rounding boundaries), SentencePiece tokenizer (`fortransformer tokenize`), F32 / Q8_0 / Q4_0 reference forward pass with minimal GQA, K10 KV cache, `--dump-ops`, one-token inspector, greedy decoding (`fortransformer run`), parity ladder report module (`ft_parity`), synthetic fixture generator, and static language-rule auditor all pass strict CI (`-std=f2018 -Wall -Wextra -Werror`, 0 array-temporary warnings). Next up: Wave 5 byte-level BPE, NEOX RoPE, biases, and chat templates. See [ROADMAP.md](ROADMAP.md).
 
 ```
 > be FORTRAN
@@ -107,6 +107,8 @@ Captured from CI runs on GCC 16.2.0 and fpm 0.14.0 (rendered as crisp vector ter
 ![fortransformer Wave 2 SentencePiece tokenizer output](docs/screenshots/wave2-tokenizer.svg)
 
 ![fortransformer Wave 3 F32 forward pass, GQA and parity checks](docs/screenshots/wave3-forward-parity.svg)
+
+![fortransformer Wave 4 binary16 codec and Q8_0/Q4_0 quantized inference](docs/screenshots/wave4-quantized.svg)
 
 ![fortransformer Wave 1 offline tests and strict Fortran 2018 CI checks](docs/screenshots/wave1-ci-checks.svg)
 
