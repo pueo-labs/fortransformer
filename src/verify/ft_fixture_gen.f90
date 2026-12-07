@@ -840,7 +840,7 @@ contains
     logical :: ok
 
     dims(1) = int(n0, int64)
-    call append_tensor_info(b, name, 1_int32, dims, GGML_TYPE_F32, rel_off, is_le)
+    call append_tensor_header(b, name, dims, GGML_TYPE_F32, rel_off, is_le)
     nb = 4_int64 * dims(1)
     call ft_align_up_i64(rel_off + nb, align, next_off, ok)
     if (ok) rel_off = next_off
@@ -858,7 +858,7 @@ contains
 
     dims(1) = int(n0, int64)
     dims(2) = int(n1, int64)
-    call append_tensor_info(b, name, 2_int32, dims, GGML_TYPE_F32, rel_off, is_le)
+    call append_tensor_header(b, name, dims, GGML_TYPE_F32, rel_off, is_le)
     nb = 4_int64 * dims(1) * dims(2)
     call ft_align_up_i64(rel_off + nb, align, next_off, ok)
     if (ok) rel_off = next_off
