@@ -2,18 +2,22 @@
 !> Usage:
 !>   fortransformer                                      Banner & offline hint
 !>   fortransformer info [--split] <model.gguf>          Inspect GGUF v3 file
-!>   fortransformer tokenize [--no-bos] [--special] <model.gguf> <text>
+!>   fortransformer tokenize [--bos|--no-bos] [--special] [--ids|--count] [--file] <model.gguf> <text|file>
+!>   fortransformer tokenize --decode [--special] <model.gguf> <id1,id2,...>
+!>   fortransformer tokenize --vocab <model.gguf> <id|substring>
 !>   fortransformer run [--max-tokens N] [--temp T] [--top-k K] [--top-p P] [--min-p M]
 !>                      [--repeat-penalty R] [--seed S] [--gumbel] [--chat chatml|llama3]
-!>                      [--system MSG] [--plain] [--kv-f16] [--opt] [--par] <model.gguf> <prompt>
+!>                      [--system MSG] [--bos|--no-bos] [--plain] [--kv-f16] [--opt] [--par]
+!>                      [--deterministic] <model.gguf> <prompt>
 !>   fortransformer chat [--chat chatml|llama3] [--system MSG] [--temp T] [--seed S]
 !>                       [--plain] [--kv-f16] [--opt] [--par] <model.gguf>
-!>   fortransformer bench [--pp N] [--tg M] [--reps R] [--kv-f16] [--opt] [--par] <model.gguf>
+!>   fortransformer bench [--pp N] [--tg M] [--reps R] [--kv-f16] [--opt] [--par] [--compare] <model.gguf>
 program main
   use, intrinsic :: iso_fortran_env, only: input_unit, output_unit, error_unit
   use fortransformer, only: banner, ft_status_t, ft_is_ok, ft_status_name, &
                             ft_gguf_info_t, ft_gguf_split_t, ft_gguf_inspect, &
                             ft_gguf_inspect_split, ft_gguf_print_info, &
+                            ft_gguf_get_string, ft_gguf_get_int64, &
                             ft_gguf_free, ft_gguf_split_free, ft_tokenizer_t, &
                             ft_tokenizer_load_gguf, ft_tokenizer_free, &
                             ft_tokenizer_token_text, ft_tokenizer_encode, &
@@ -29,9 +33,11 @@ program main
                             ft_rng_t, ft_rng_seed, ft_sampler_params_t, &
                             ft_sampler_default, &
                             ft_model_accounting_t, ft_stream_result_t, &
-                            ft_bench_stats_t, ft_bench_row_t, &
+                            ft_bench_stats_t, ft_bench_row_t, ft_dist_drift_t, &
                             ft_model_account, ft_flops_per_token, ft_bytes_per_token, &
                             ft_stream_probe, ft_bench_compute_stats, ft_bench_print_table, &
+                            ft_bench_print_model_header, ft_compute_logit_drift, &
+                            ft_bench_print_drift_table, &
                             ft_ggml_type_name, int32, int64, real32, real64
   implicit none
 
@@ -51,10 +57,10 @@ program main
     print '(a)', ""
     print '(a)', "Subcommands:"
     print '(a)', "  fortransformer info <local-model.gguf>"
-    print '(a)', "  fortransformer tokenize <local-model.gguf> <text>"
+    print '(a)', "  fortransformer tokenize [--ids|--count|--decode|--vocab|--file] <model.gguf> <arg>"
     print '(a)', "  fortransformer run [--max-tokens N] [--temp T] [--seed S] [--plain] <model.gguf> <prompt>"
     print '(a)', "  fortransformer chat [--chat chatml|llama3] [--temp T] [--plain] <model.gguf>"
-    print '(a)', "  fortransformer bench [--pp N] [--tg M] [--reps R] [--opt|--par] <model.gguf>"
+    print '(a)', "  fortransformer bench [--pp N] [--tg M] [--reps R] [--opt|--par|--compare] <model.gguf>"
     print '(a)', "This program never uses the network."
     stop
   end if
@@ -98,12 +104,14 @@ program main
     print '(a)', "Usage:"
     print '(a)', "  fortransformer info <model.gguf>"
     print '(a)', "  fortransformer info --split <model-00001-of-0000N.gguf>"
-    print '(a)', "  fortransformer tokenize [--no-bos] [--special] <model.gguf> <text>"
+    print '(a)', "  fortransformer tokenize [--bos|--no-bos] [--special] [--ids|--count|--file] <model.gguf> <arg>"
+    print '(a)', "  fortransformer tokenize --decode [--special] <model.gguf> <id1,id2,...>"
+    print '(a)', "  fortransformer tokenize --vocab <model.gguf> <id|substring>"
     print '(a)', "  fortransformer run [--max-tokens N] [--temp T] [--top-k K] [--seed S] &
       &[--plain] <model.gguf> <prompt>"
     print '(a)', "  fortransformer chat [--chat chatml|llama3] [--temp T] [--seed S] &
       &[--plain] <model.gguf>"
-    print '(a)', "  fortransformer bench [--pp N] [--tg M] [--reps R] [--kv-f16] [--opt|--par] <model.gguf>"
+    print '(a)', "  fortransformer bench [--pp N] [--tg M] [--reps R] [--kv-f16] [--opt|--par|--compare] <model.gguf>"
     print '(a)', "  fortransformer --version"
   case default
     call print_usage_and_fail()
@@ -113,25 +121,44 @@ contains
 
   subroutine run_tokenize_cmd(total_args)
     integer, intent(in) :: total_args
-    integer :: idx, i
-    logical :: add_bos, parse_special
-    character(len=:), allocatable :: a, model_path, input_text, tok_piece, detok
+    integer :: idx, i, bos_mode, ios, n_shown, n_hits, q_id, u, fsize, k, p0, p1
+    integer(int64) :: ctx_len
+    logical :: add_bos, parse_special, ids_only, count_only, decode_mode, vocab_mode, from_file
+    logical :: found_arch, found_ctx, is_num
+    character(len=:), allocatable :: a, model_path, arg_val, input_text, tok_piece, detok, arch
     type(ft_gguf_info_t) :: ginfo
     type(ft_tokenizer_t) :: tok
     type(ft_status_t) :: st
-    integer(int32), allocatable :: ids(:)
+    integer(int32), allocatable :: ids(:), tmp_ids(:)
+    integer(int32) :: parsed_id
+    real(real64) :: bpt, ctx_pct
 
-    add_bos = .true.
+    bos_mode = -1
     parse_special = .false.
+    ids_only = .false.
+    count_only = .false.
+    decode_mode = .false.
+    vocab_mode = .false.
+    from_file = .false.
     idx = 2
     do while (idx <= total_args)
       call get_arg_alloc(idx, a)
       if (a == "--no-bos") then
-        add_bos = .false.
-        idx = idx + 1
+        bos_mode = 0; idx = idx + 1
+      else if (a == "--bos") then
+        bos_mode = 1; idx = idx + 1
       else if (a == "--special") then
-        parse_special = .true.
-        idx = idx + 1
+        parse_special = .true.; idx = idx + 1
+      else if (a == "--ids") then
+        ids_only = .true.; idx = idx + 1
+      else if (a == "--count") then
+        count_only = .true.; idx = idx + 1
+      else if (a == "--decode") then
+        decode_mode = .true.; idx = idx + 1
+      else if (a == "--vocab") then
+        vocab_mode = .true.; idx = idx + 1
+      else if (a == "--file") then
+        from_file = .true.; idx = idx + 1
       else
         exit
       end if
@@ -139,19 +166,176 @@ contains
 
     if (idx + 1 /= total_args) call print_usage_and_fail()
     call get_arg_alloc(idx, model_path)
-    call get_arg_alloc(idx + 1, input_text)
+    call get_arg_alloc(idx + 1, arg_val)
 
     call ft_gguf_inspect(model_path, ginfo, st)
     if (.not. ft_is_ok(st)) call fail_status(st)
+    ctx_len = 0_int64
+    call ft_gguf_get_string(ginfo, "general.architecture", arch, found_arch)
+    if (found_arch) then
+      call ft_gguf_get_int64(ginfo, arch // ".context_length", ctx_len, found_ctx)
+      if (.not. found_ctx) ctx_len = 0_int64
+    end if
     call ft_tokenizer_load_gguf(ginfo, tok, st)
     call ft_gguf_free(ginfo)
     if (.not. ft_is_ok(st)) call fail_status(st)
+
+    ! Mode 1: Vocabulary inspector / search (--vocab <id|substring>)
+    if (vocab_mode) then
+      read (arg_val, *, iostat=ios) q_id
+      is_num = (ios == 0 .and. len_trim(arg_val) > 0)
+      if (is_num) then
+        do i = 1, len_trim(arg_val)
+          if (arg_val(i:i) < '0' .or. arg_val(i:i) > '9') is_num = .false.
+        end do
+      end if
+      write (output_unit, '(a)') "=============================================================================="
+      write (output_unit, '(a,a,a,i0,a)') "FORTRANSFORMER VOCABULARY INSPECTOR (query=[", &
+        arg_val, "]  vocab=", tok%vocab_size, ")"
+      write (output_unit, '(a)') "------------------------------------------------------------------------------"
+      write (output_unit, '(a)') "        id   type      score   raw_piece"
+      write (output_unit, '(a)') "------------------------------------------------------------------------------"
+      n_hits = 0
+      n_shown = 0
+      if (is_num .and. q_id >= 0 .and. q_id < tok%vocab_size) then
+        call ft_tokenizer_token_text(tok, int(q_id, int32), tok_piece, st)
+        write (output_unit, '(2x,i8,3x,i4,1x,f10.3,3x,a)') q_id, tok%token_types(q_id + 1), &
+          tok%scores(q_id + 1), tok_piece
+        n_hits = 1
+        n_shown = 1
+      else
+        do i = 0, tok%vocab_size - 1
+          call ft_tokenizer_token_text(tok, int(i, int32), tok_piece, st)
+          if (index(tok_piece, arg_val) > 0) then
+            n_hits = n_hits + 1
+            if (n_shown < 25) then
+              write (output_unit, '(2x,i8,3x,i4,1x,f10.3,3x,a)') i, tok%token_types(i + 1), &
+                tok%scores(i + 1), tok_piece
+              n_shown = n_shown + 1
+            end if
+          end if
+        end do
+      end if
+      write (output_unit, '(a)') "------------------------------------------------------------------------------"
+      write (output_unit, '(a,i0,a,i0,a)') "  matches        ", n_hits, &
+        " (showing ", n_shown, ")"
+      write (output_unit, '(a)') "=============================================================================="
+      call ft_tokenizer_free(tok)
+      return
+    end if
+
+    ! Mode 2: Decode token IDs (--decode <id1,id2,...>)
+    if (decode_mode) then
+      allocate (tmp_ids(max(1, len(arg_val))))
+      k = 0
+      p0 = 1
+      do while (p0 <= len(arg_val))
+        do while (p0 <= len(arg_val))
+          if (arg_val(p0:p0) /= ',' .and. arg_val(p0:p0) /= ' ' .and. &
+              arg_val(p0:p0) /= '[' .and. arg_val(p0:p0) /= ']') exit
+          p0 = p0 + 1
+        end do
+        if (p0 > len(arg_val)) exit
+        p1 = p0
+        do while (p1 <= len(arg_val))
+          if (arg_val(p1:p1) == ',' .or. arg_val(p1:p1) == ' ' .or. &
+              arg_val(p1:p1) == ']') exit
+          p1 = p1 + 1
+        end do
+        read (arg_val(p0:p1 - 1), *, iostat=ios) parsed_id
+        if (ios /= 0 .or. parsed_id < 0_int32 .or. int(parsed_id) >= tok%vocab_size) then
+          write (error_unit, '(a,a)') "error: invalid token id in --decode: ", arg_val(p0:p1 - 1)
+          call ft_tokenizer_free(tok)
+          stop 1
+        end if
+        k = k + 1
+        tmp_ids(k) = parsed_id
+        p0 = p1 + 1
+      end do
+      allocate (ids(k))
+      if (k > 0) ids(1:k) = tmp_ids(1:k)
+      deallocate (tmp_ids)
+      call ft_tokenizer_detokenize(tok, ids, detok, st, include_special=parse_special)
+      if (.not. ft_is_ok(st)) then
+        call ft_tokenizer_free(tok)
+        call fail_status(st)
+      end if
+      write (output_unit, '(a)') detok
+      call ft_tokenizer_free(tok)
+      return
+    end if
+
+    ! Mode 3: Encode text (from CLI argument or --file via standard stream I/O)
+    if (from_file) then
+      open (newunit=u, file=arg_val, access="stream", form="unformatted", &
+            status="old", action="read", iostat=ios)
+      if (ios /= 0) then
+        write (error_unit, '(a,a)') "error: cannot open input file: ", arg_val
+        call ft_tokenizer_free(tok)
+        stop 1
+      end if
+      inquire (unit=u, size=fsize)
+      if (fsize < 0 .or. fsize > 16777216) then
+        close (u)
+        write (error_unit, '(a)') "error: input file size out of safe bounds (0..16 MiB)"
+        call ft_tokenizer_free(tok)
+        stop 1
+      end if
+      allocate (character(len=fsize) :: input_text)
+      if (fsize > 0) read (u, iostat=ios) input_text
+      close (u)
+      if (ios /= 0) then
+        write (error_unit, '(a,a)') "error: failed reading input file: ", arg_val
+        call ft_tokenizer_free(tok)
+        stop 1
+      end if
+    else
+      input_text = arg_val
+    end if
+
+    if (bos_mode == 1) then
+      add_bos = .true.
+    else if (bos_mode == 0) then
+      add_bos = .false.
+    else
+      add_bos = tok%add_bos_default
+    end if
 
     call ft_tokenizer_encode(tok, input_text, add_bos, parse_special, ids, st)
     if (.not. ft_is_ok(st)) then
       call ft_tokenizer_free(tok)
       call fail_status(st)
     end if
+
+    if (ids_only) then
+      write (output_unit, '(a)', advance='no') "["
+      do i = 1, size(ids)
+        if (i > 1) write (output_unit, '(a)', advance='no') ", "
+        write (output_unit, '(i0)', advance='no') ids(i)
+      end do
+      write (output_unit, '(a)') "]"
+      call ft_tokenizer_free(tok)
+      return
+    end if
+
+    if (count_only) then
+      if (size(ids) > 0) then
+        bpt = real(len(input_text), real64) / real(size(ids), real64)
+      else
+        bpt = 0.0_real64
+      end if
+      if (ctx_len > 0_int64) then
+        ctx_pct = 100.0_real64 * real(size(ids), real64) / real(ctx_len, real64)
+      else
+        ctx_pct = 0.0_real64
+      end if
+      write (output_unit, '(a,i0,a,i0,a,f5.2,a,f6.2,a,i0)') &
+        "tokens=", size(ids), "  bytes=", len(input_text), &
+        "  bytes/tok=", bpt, "  ctx_pct=", ctx_pct, "%  vocab=", tok%vocab_size
+      call ft_tokenizer_free(tok)
+      return
+    end if
+
     call ft_tokenizer_detokenize(tok, ids, detok, st, include_special=parse_special)
     if (.not. ft_is_ok(st)) then
       call ft_tokenizer_free(tok)
@@ -166,8 +350,8 @@ contains
     end if
     write (output_unit, '(a)') "=============================================================================="
     write (output_unit, '(a,a)') "  model          ", model_path
-    write (output_unit, '(a,i0,a,i0)') "  vocab_size     ", tok%vocab_size, &
-      "   token_count=", size(ids)
+    write (output_unit, '(a,i0,a,i0,a,i0)') "  vocab_size     ", tok%vocab_size, &
+      "   token_count=", size(ids), "   bytes=", len(input_text)
     write (output_unit, '(a,a)') "  input          ", input_text
     write (output_unit, '(a,a)') "  detokenized    ", detok
     write (output_unit, '(a)') "------------------------------------------------------------------------------"
@@ -183,7 +367,7 @@ contains
 
   subroutine run_generate_cmd(total_args)
     integer, intent(in) :: total_args
-    integer :: idx, max_new, ios, chat_fmt
+    integer :: idx, max_new, ios, chat_fmt, bos_mode, ctx_cap, run_ctx
     integer(int32) :: kv_mode
     integer(int64) :: seed
     logical :: add_bos, show_trace, dump_ops, use_opt, use_par, plain_mode, has_sys, det_mode
@@ -199,7 +383,8 @@ contains
     type(ft_status_t) :: st
     integer(int32), allocatable :: prompt_ids(:), gen_ids(:), all_ids(:)
 
-    add_bos = .true.
+    bos_mode = -1
+    ctx_cap = 4096
     show_trace = .false.
     dump_ops = .false.
     use_opt = .false.
@@ -216,7 +401,9 @@ contains
     do while (idx <= total_args)
       call get_arg_alloc(idx, a)
       if (a == "--no-bos") then
-        add_bos = .false.; idx = idx + 1
+        bos_mode = 0; idx = idx + 1
+      else if (a == "--bos") then
+        bos_mode = 1; idx = idx + 1
       else if (a == "--trace") then
         show_trace = .true.; idx = idx + 1
       else if (a == "--dump-ops") then
@@ -238,6 +425,12 @@ contains
         call get_arg_alloc(idx + 1, val_s)
         read (val_s, *, iostat=ios) max_new
         if (ios /= 0 .or. max_new < 0) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--ctx") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) ctx_cap
+        if (ios /= 0 .or. ctx_cap <= 0) call print_usage_and_fail()
         idx = idx + 2
       else if (a == "--temp") then
         if (idx + 1 > total_args) call print_usage_and_fail()
@@ -303,13 +496,14 @@ contains
     call ft_model_load(model_path, model, st)
     if (.not. ft_is_ok(st)) call fail_status(st)
 
+    run_ctx = min(model%hp%n_ctx, ctx_cap)
     call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, &
-                          model%hp%d_head, model%hp%n_ctx, st, kv_type=kv_mode)
+                          model%hp%d_head, run_ctx, st, kv_type=kv_mode)
     if (.not. ft_is_ok(st)) then
       call ft_model_free(model); call fail_status(st)
     end if
 
-    call ft_workspace_init(ws, model%hp, st)
+    call ft_workspace_init(ws, model%hp, st, max_ctx=run_ctx)
     if (.not. ft_is_ok(st)) then
       call ft_kv_cache_free(kv); call ft_model_free(model); call fail_status(st)
     end if
@@ -326,6 +520,13 @@ contains
       call ft_chat_format_tokens(model%tok, chat_fmt, msgs, .true., prompt_ids, st)
       deallocate (msgs)
     else
+      if (bos_mode == 1) then
+        add_bos = .true.
+      else if (bos_mode == 0) then
+        add_bos = .false.
+      else
+        add_bos = model%tok%add_bos_default
+      end if
       call ft_tokenizer_encode(model%tok, prompt_text, add_bos, .false., prompt_ids, st)
     end if
     if (.not. ft_is_ok(st)) then
@@ -397,7 +598,7 @@ contains
   !> Interactive offline chat REPL (plain screen-reader mode supported via --plain).
   subroutine run_chat_cmd(total_args)
     integer, intent(in) :: total_args
-    integer :: idx, max_new, ios, chat_fmt, n_msgs, i
+    integer :: idx, max_new, ios, chat_fmt, n_msgs, i, ctx_cap, run_ctx
     integer(int32) :: kv_mode
     integer(int64) :: seed
     logical :: use_opt, use_par, plain_mode, has_sys, det_mode
@@ -415,6 +616,7 @@ contains
     chat_fmt = FT_CHAT_CHATML
     kv_mode = FT_KV_F32
     max_new = 64
+    ctx_cap = 4096
     seed = 42_int64
     use_opt = .false.
     use_par = .false.
@@ -440,6 +642,12 @@ contains
         call get_arg_alloc(idx + 1, val_s)
         read (val_s, *, iostat=ios) max_new
         if (ios /= 0 .or. max_new <= 0) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--ctx") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) ctx_cap
+        if (ios /= 0 .or. ctx_cap <= 0) call print_usage_and_fail()
         idx = idx + 2
       else if (a == "--temp") then
         if (idx + 1 > total_args) call print_usage_and_fail()
@@ -479,10 +687,11 @@ contains
 
     call ft_model_load(model_path, model, st)
     if (.not. ft_is_ok(st)) call fail_status(st)
+    run_ctx = min(model%hp%n_ctx, ctx_cap)
     call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, &
-                          model%hp%d_head, model%hp%n_ctx, st, kv_type=kv_mode)
+                          model%hp%d_head, run_ctx, st, kv_type=kv_mode)
     if (.not. ft_is_ok(st)) call fail_status(st)
-    call ft_workspace_init(ws, model%hp, st)
+    call ft_workspace_init(ws, model%hp, st, max_ctx=run_ctx)
     if (.not. ft_is_ok(st)) call fail_status(st)
 
     call ft_rng_seed(rng, seed)
@@ -556,23 +765,28 @@ contains
 
   subroutine run_bench_cmd(total_args)
     integer, intent(in) :: total_args
-    integer :: idx, n_pp, n_tg, n_reps, ios, r, step
-    integer(int32) :: kv_mode
-    logical :: use_opt, use_par
+    integer :: idx, n_pp, n_tg, n_reps, ios, r, step, cfg, run_ctx
+    integer(int32) :: kv_mode, c_kv
+    logical :: use_opt, use_par, compare_mode, c_opt, c_par, c_det
     character(len=:), allocatable :: a, val_s, model_path
     character(len=16) :: pp_name, tg_name
     type(ft_model_t) :: model
     type(ft_kv_cache_t) :: kv
     type(ft_workspace_t) :: ws
     type(ft_status_t) :: st
-    type(ft_model_accounting_t) :: acct
+    type(ft_model_accounting_t) :: acct, acct_cfg
     type(ft_stream_result_t) :: stream_res
     type(ft_bench_stats_t) :: st_pp, st_tg
-    type(ft_bench_row_t) :: rows(2)
+    type(ft_bench_row_t) :: rows(2), cmp_rows(10)
+    type(ft_dist_drift_t) :: drifts(5)
     integer(int32), allocatable :: prompt_ids(:)
+    real(real32), allocatable :: ref_logits(:)
     real(real64), allocatable :: pp_rates(:), tg_rates(:)
+    real(real64) :: ref_tg_rate, speedup
     integer(int64) :: t0, t1, rate, dt, b_tok, f_tok
     real(real64) :: secs
+    character(len=12), parameter :: CMP_LABELS(5) = &
+      ["ref-f32kv   ", "opt-f32kv   ", "par-f32kv   ", "opt-f16kv   ", "det-par     "]
 
     n_pp = 16
     n_tg = 16
@@ -580,6 +794,7 @@ contains
     kv_mode = FT_KV_F32
     use_opt = .false.
     use_par = .false.
+    compare_mode = .false.
     idx = 2
     do while (idx <= total_args)
       call get_arg_alloc(idx, a)
@@ -591,6 +806,9 @@ contains
         idx = idx + 1
       else if (a == "--par") then
         use_par = .true.
+        idx = idx + 1
+      else if (a == "--compare") then
+        compare_mode = .true.
         idx = idx + 1
       else if (a == "--pp") then
         if (idx + 1 > total_args) call print_usage_and_fail()
@@ -625,105 +843,222 @@ contains
       n_tg = max(1, min(n_tg, model%hp%n_ctx - n_pp))
     end if
 
-    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, &
-                          model%hp%d_head, model%hp%n_ctx, st, kv_type=kv_mode)
-    if (.not. ft_is_ok(st)) call fail_status(st)
-    call ft_workspace_init(ws, model%hp, st)
+    run_ctx = min(model%hp%n_ctx, max(512, n_pp + n_tg + 16))
+    call ft_workspace_init(ws, model%hp, st, max_ctx=run_ctx)
     if (.not. ft_is_ok(st)) call fail_status(st)
 
     call ft_model_account(model, kv_mode, acct)
     call ft_stream_probe(262144_int64, 5, stream_res, st)
     if (.not. ft_is_ok(st)) call fail_status(st)
 
+    call ft_bench_print_model_header(model, acct, n_pp + n_tg / 2, kv_mode, output_unit)
+
     allocate (prompt_ids(n_pp), pp_rates(n_reps), tg_rates(n_reps))
     prompt_ids = max(0_int32, model%tok%bos_id)
-    call system_clock(count_rate=rate)
-
-    ! Warm-up (excluded from timed statistics)
-    call ft_kv_cache_reset(kv)
-    call ft_prefill_ref(model, kv, ws, prompt_ids, st, use_opt=use_opt, use_par=use_par)
-    if (.not. ft_is_ok(st)) call fail_status(st)
-
-    do r = 1, n_reps
-      call ft_kv_cache_reset(kv)
-      call system_clock(count=t0)
-      call ft_prefill_ref(model, kv, ws, prompt_ids, st, use_opt=use_opt, use_par=use_par)
-      call system_clock(count=t1)
-      if (.not. ft_is_ok(st)) call fail_status(st)
-      dt = t1 - t0
-      if (dt <= 0_int64) then
-        write (error_unit, '(a)') "error: system_clock returned non-positive delta in pp bench"
-        stop 1
-      end if
-      secs = real(dt, real64) / real(rate, real64)
-      pp_rates(r) = real(n_pp, real64) / secs
-
-      call system_clock(count=t0)
-      do step = 1, n_tg
-        call ft_forward_token_ref(model, kv, ws, prompt_ids(1), n_pp + step - 1, st, &
-                                  use_opt=use_opt, use_par=use_par)
-        if (.not. ft_is_ok(st)) call fail_status(st)
+    if (model%hp%n_vocab > 10) then
+      do step = 1, n_pp
+        prompt_ids(step) = int(mod(step * 17 + 3, min(model%hp%n_vocab - 1, 256)), int32)
       end do
-      call system_clock(count=t1)
-      dt = t1 - t0
-      if (dt <= 0_int64) then
-        write (error_unit, '(a)') "error: system_clock returned non-positive delta in tg bench"
-        stop 1
-      end if
-      secs = real(dt, real64) / real(rate, real64)
-      tg_rates(r) = real(n_tg, real64) / secs
-    end do
-
-    call ft_bench_compute_stats(pp_rates, n_reps, st_pp, st)
-    if (.not. ft_is_ok(st)) call fail_status(st)
-    call ft_bench_compute_stats(tg_rates, n_reps, st_tg, st)
-    if (.not. ft_is_ok(st)) call fail_status(st)
-
+    end if
+    call system_clock(count_rate=rate)
     write (pp_name, '(a,i0)') "pp", n_pp
     write (tg_name, '(a,i0)') "tg", n_tg
-    b_tok = ft_bytes_per_token(acct, n_pp + n_tg / 2)
-    f_tok = ft_flops_per_token(acct, n_pp + n_tg / 2)
 
-    if (use_par) then
-      rows(1)%label = "par-dc"
-      rows(2)%label = "par-dc"
-      rows(1)%parity_status = "PASS (T2/T3)"
-      rows(2)%parity_status = "PASS (T2/T3)"
-    else if (use_opt) then
-      rows(1)%label = "opt-single"
-      rows(2)%label = "opt-single"
-      rows(1)%parity_status = "PASS (T2/T3)"
-      rows(2)%parity_status = "PASS (T2/T3)"
+    if (compare_mode) then
+      allocate (ref_logits(model%hp%n_vocab))
+      ref_tg_rate = 1.0_real64
+      do cfg = 1, 5
+        c_opt = (cfg == 2 .or. cfg == 4)
+        c_par = (cfg == 3 .or. cfg == 5)
+        c_det = (cfg == 5)
+        c_kv  = FT_KV_F32
+        if (cfg == 4) c_kv = FT_KV_F16
+
+        call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, &
+                              model%hp%d_head, run_ctx, st, kv_type=c_kv)
+        if (.not. ft_is_ok(st)) call fail_status(st)
+        call ft_model_account(model, c_kv, acct_cfg)
+
+        ! Warm-up + capture full-vocab logits after prefill for live parity matrix
+        call ft_kv_cache_reset(kv)
+        call ft_prefill_ref(model, kv, ws, prompt_ids, st, use_opt=c_opt, use_par=c_par, &
+                            deterministic=c_det)
+        if (.not. ft_is_ok(st)) call fail_status(st)
+        if (cfg == 1) ref_logits = ws%logits
+
+        do r = 1, n_reps
+          call ft_kv_cache_reset(kv)
+          call system_clock(count=t0)
+          call ft_prefill_ref(model, kv, ws, prompt_ids, st, use_opt=c_opt, use_par=c_par, &
+                              deterministic=c_det)
+          call system_clock(count=t1)
+          if (.not. ft_is_ok(st)) call fail_status(st)
+          dt = t1 - t0
+          if (dt <= 0_int64) then
+            write (error_unit, '(a)') "error: system_clock returned non-positive delta in pp bench"
+            stop 1
+          end if
+          secs = real(dt, real64) / real(rate, real64)
+          pp_rates(r) = real(n_pp, real64) / secs
+
+          call system_clock(count=t0)
+          do step = 1, n_tg
+            call ft_forward_token_ref(model, kv, ws, prompt_ids(1), n_pp + step - 1, st, &
+                                      use_opt=c_opt, use_par=c_par, deterministic=c_det)
+            if (.not. ft_is_ok(st)) call fail_status(st)
+          end do
+          call system_clock(count=t1)
+          dt = t1 - t0
+          if (dt <= 0_int64) then
+            write (error_unit, '(a)') "error: system_clock returned non-positive delta in tg bench"
+            stop 1
+          end if
+          secs = real(dt, real64) / real(rate, real64)
+          tg_rates(r) = real(n_tg, real64) / secs
+        end do
+
+        call ft_bench_compute_stats(pp_rates, n_reps, st_pp, st)
+        if (.not. ft_is_ok(st)) call fail_status(st)
+        call ft_bench_compute_stats(tg_rates, n_reps, st_tg, st)
+        if (.not. ft_is_ok(st)) call fail_status(st)
+        if (cfg == 1) ref_tg_rate = st_tg%mean_tok_s
+        speedup = st_tg%mean_tok_s / max(1.0e-12_real64, ref_tg_rate)
+
+        ! Re-eval prefill once cleanly to capture exact logits for drift comparison
+        call ft_kv_cache_reset(kv)
+        call ft_prefill_ref(model, kv, ws, prompt_ids, st, use_opt=c_opt, use_par=c_par, &
+                            deterministic=c_det)
+        if (.not. ft_is_ok(st)) call fail_status(st)
+        call ft_compute_logit_drift(ref_logits, ws%logits, model%hp%n_vocab, &
+                                    trim(CMP_LABELS(cfg)), speedup, drifts(cfg))
+
+        b_tok = ft_bytes_per_token(acct_cfg, n_pp + n_tg / 2)
+        f_tok = ft_flops_per_token(acct_cfg, n_pp + n_tg / 2)
+
+        cmp_rows(2 * cfg - 1)%label            = trim(CMP_LABELS(cfg))
+        cmp_rows(2 * cfg - 1)%test_name        = trim(pp_name)
+        cmp_rows(2 * cfg - 1)%n_reps           = n_reps
+        cmp_rows(2 * cfg - 1)%warmup_reps      = 1
+        cmp_rows(2 * cfg - 1)%mean_tok_s       = st_pp%mean_tok_s
+        cmp_rows(2 * cfg - 1)%stdev_tok_s      = st_pp%stdev_tok_s
+        cmp_rows(2 * cfg - 1)%achieved_gb_s    = st_pp%mean_tok_s * real(b_tok, real64) / 1.0e9_real64
+        cmp_rows(2 * cfg - 1)%bw_fraction      = cmp_rows(2 * cfg - 1)%achieved_gb_s / stream_res%best_gb_s
+        cmp_rows(2 * cfg - 1)%intensity_flop_b = real(f_tok, real64) / real(b_tok, real64)
+        if (drifts(cfg)%max_abs <= 0.0_real64) then
+          cmp_rows(2 * cfg - 1)%parity_status = "PASS (T0)"
+        else if (drifts(cfg)%top1_match) then
+          cmp_rows(2 * cfg - 1)%parity_status = "PASS (T3)"
+        else
+          cmp_rows(2 * cfg - 1)%parity_status = "DIFF (top1)"
+        end if
+
+        cmp_rows(2 * cfg)%label            = trim(CMP_LABELS(cfg))
+        cmp_rows(2 * cfg)%test_name        = trim(tg_name)
+        cmp_rows(2 * cfg)%n_reps           = n_reps
+        cmp_rows(2 * cfg)%warmup_reps      = 1
+        cmp_rows(2 * cfg)%mean_tok_s       = st_tg%mean_tok_s
+        cmp_rows(2 * cfg)%stdev_tok_s      = st_tg%stdev_tok_s
+        cmp_rows(2 * cfg)%achieved_gb_s    = st_tg%mean_tok_s * real(b_tok, real64) / 1.0e9_real64
+        cmp_rows(2 * cfg)%bw_fraction      = cmp_rows(2 * cfg)%achieved_gb_s / stream_res%best_gb_s
+        cmp_rows(2 * cfg)%intensity_flop_b = real(f_tok, real64) / real(b_tok, real64)
+        cmp_rows(2 * cfg)%parity_status    = cmp_rows(2 * cfg - 1)%parity_status
+
+        call ft_kv_cache_free(kv)
+      end do
+
+      call ft_bench_print_table(cmp_rows, 10, stream_res, output_unit, st)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+      call ft_bench_print_drift_table(drifts, 5, output_unit)
+      deallocate (ref_logits)
     else
-      rows(1)%label = "ref-single"
-      rows(2)%label = "ref-single"
-      rows(1)%parity_status = "PASS (T0)"
-      rows(2)%parity_status = "PASS (T0)"
+      call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, &
+                            model%hp%d_head, run_ctx, st, kv_type=kv_mode)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+
+      ! Warm-up (excluded from timed statistics)
+      call ft_kv_cache_reset(kv)
+      call ft_prefill_ref(model, kv, ws, prompt_ids, st, use_opt=use_opt, use_par=use_par)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+
+      do r = 1, n_reps
+        call ft_kv_cache_reset(kv)
+        call system_clock(count=t0)
+        call ft_prefill_ref(model, kv, ws, prompt_ids, st, use_opt=use_opt, use_par=use_par)
+        call system_clock(count=t1)
+        if (.not. ft_is_ok(st)) call fail_status(st)
+        dt = t1 - t0
+        if (dt <= 0_int64) then
+          write (error_unit, '(a)') "error: system_clock returned non-positive delta in pp bench"
+          stop 1
+        end if
+        secs = real(dt, real64) / real(rate, real64)
+        pp_rates(r) = real(n_pp, real64) / secs
+
+        call system_clock(count=t0)
+        do step = 1, n_tg
+          call ft_forward_token_ref(model, kv, ws, prompt_ids(1), n_pp + step - 1, st, &
+                                    use_opt=use_opt, use_par=use_par)
+          if (.not. ft_is_ok(st)) call fail_status(st)
+        end do
+        call system_clock(count=t1)
+        dt = t1 - t0
+        if (dt <= 0_int64) then
+          write (error_unit, '(a)') "error: system_clock returned non-positive delta in tg bench"
+          stop 1
+        end if
+        secs = real(dt, real64) / real(rate, real64)
+        tg_rates(r) = real(n_tg, real64) / secs
+      end do
+
+      call ft_bench_compute_stats(pp_rates, n_reps, st_pp, st)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+      call ft_bench_compute_stats(tg_rates, n_reps, st_tg, st)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+
+      b_tok = ft_bytes_per_token(acct, n_pp + n_tg / 2)
+      f_tok = ft_flops_per_token(acct, n_pp + n_tg / 2)
+
+      if (use_par) then
+        rows(1)%label = "par-dc"
+        rows(2)%label = "par-dc"
+        rows(1)%parity_status = "PASS (T2/T3)"
+        rows(2)%parity_status = "PASS (T2/T3)"
+      else if (use_opt) then
+        rows(1)%label = "opt-single"
+        rows(2)%label = "opt-single"
+        rows(1)%parity_status = "PASS (T2/T3)"
+        rows(2)%parity_status = "PASS (T2/T3)"
+      else
+        rows(1)%label = "ref-single"
+        rows(2)%label = "ref-single"
+        rows(1)%parity_status = "PASS (T0)"
+        rows(2)%parity_status = "PASS (T0)"
+      end if
+      rows(1)%test_name        = trim(pp_name)
+      rows(1)%n_reps           = n_reps
+      rows(1)%warmup_reps      = 1
+      rows(1)%mean_tok_s       = st_pp%mean_tok_s
+      rows(1)%stdev_tok_s      = st_pp%stdev_tok_s
+      rows(1)%achieved_gb_s    = st_pp%mean_tok_s * real(b_tok, real64) / 1.0e9_real64
+      rows(1)%bw_fraction      = rows(1)%achieved_gb_s / stream_res%best_gb_s
+      rows(1)%intensity_flop_b = real(f_tok, real64) / real(b_tok, real64)
+
+      rows(2)%test_name        = trim(tg_name)
+      rows(2)%n_reps           = n_reps
+      rows(2)%warmup_reps      = 1
+      rows(2)%mean_tok_s       = st_tg%mean_tok_s
+      rows(2)%stdev_tok_s      = st_tg%stdev_tok_s
+      rows(2)%achieved_gb_s    = st_tg%mean_tok_s * real(b_tok, real64) / 1.0e9_real64
+      rows(2)%bw_fraction      = rows(2)%achieved_gb_s / stream_res%best_gb_s
+      rows(2)%intensity_flop_b = real(f_tok, real64) / real(b_tok, real64)
+
+      call ft_bench_print_table(rows, 2, stream_res, output_unit, st)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+      call ft_kv_cache_free(kv)
     end if
-    rows(1)%test_name        = trim(pp_name)
-    rows(1)%n_reps           = n_reps
-    rows(1)%warmup_reps      = 1
-    rows(1)%mean_tok_s       = st_pp%mean_tok_s
-    rows(1)%stdev_tok_s      = st_pp%stdev_tok_s
-    rows(1)%achieved_gb_s    = st_pp%mean_tok_s * real(b_tok, real64) / 1.0e9_real64
-    rows(1)%bw_fraction      = rows(1)%achieved_gb_s / stream_res%best_gb_s
-    rows(1)%intensity_flop_b = real(f_tok, real64) / real(b_tok, real64)
-
-    rows(2)%test_name        = trim(tg_name)
-    rows(2)%n_reps           = n_reps
-    rows(2)%warmup_reps      = 1
-    rows(2)%mean_tok_s       = st_tg%mean_tok_s
-    rows(2)%stdev_tok_s      = st_tg%stdev_tok_s
-    rows(2)%achieved_gb_s    = st_tg%mean_tok_s * real(b_tok, real64) / 1.0e9_real64
-    rows(2)%bw_fraction      = rows(2)%achieved_gb_s / stream_res%best_gb_s
-    rows(2)%intensity_flop_b = real(f_tok, real64) / real(b_tok, real64)
-
-    call ft_bench_print_table(rows, 2, stream_res, output_unit, st)
-    if (.not. ft_is_ok(st)) call fail_status(st)
 
     deallocate (prompt_ids, pp_rates, tg_rates)
     call ft_workspace_free(ws)
-    call ft_kv_cache_free(kv)
     call ft_model_free(model)
   end subroutine run_bench_cmd
 

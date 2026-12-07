@@ -9,13 +9,14 @@ module ft_model
                        FT_ERR_FORMAT, FT_ERR_UNSUPPORTED, FT_ERR_INVALID_ARG, &
                        FT_ERR_LIMIT
   use ft_gguf, only: ft_gguf_info_t, GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16, &
-                     GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, &
+                     GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q5_0, &
                      GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, &
                      ft_ggml_type_name, ft_gguf_inspect, ft_gguf_free, &
                      ft_gguf_get_string, ft_gguf_get_int64, ft_gguf_get_real64, &
                      ft_gguf_find_tensor, ft_gguf_read_tensor_f32, &
                      ft_gguf_read_tensor_bytes
-  use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES
+  use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES, &
+                          FT_QK5_0, FT_Q5_0_BYTES
   use ft_kquants_ref, only: FT_QK_K, FT_Q4_K_BYTES, FT_Q5_K_BYTES, FT_Q6_K_BYTES
   use ft_tokenizer, only: ft_tokenizer_t, ft_tokenizer_load_gguf, ft_tokenizer_free
   implicit none
@@ -60,6 +61,8 @@ module ft_model
 
   type :: ft_layer_t
     real(real32), allocatable :: attn_norm(:)
+    real(real32), allocatable :: attn_q_norm(:)
+    real(real32), allocatable :: attn_k_norm(:)
     type(ft_weight_2d_t) :: wq
     type(ft_weight_2d_t) :: wk
     type(ft_weight_2d_t) :: wv
@@ -131,7 +134,7 @@ contains
     type(ft_gguf_info_t) :: info
     character(len=:), allocatable :: arch, mname, prefix
     character(len=32) :: lnum
-    integer(int64) :: v_ctx, v_embd, v_layers, v_ff, v_heads, v_kv, v_rot, idx_out
+    integer(int64) :: v_ctx, v_embd, v_layers, v_ff, v_heads, v_kv, v_dhead, v_rot, idx_out
     real(real64) :: r_eps, r_base
     logical :: found
     integer :: l, q_dim, kv_dim
@@ -153,16 +156,16 @@ contains
       status = ft_status_err(FT_ERR_FORMAT, "missing general.architecture metadata")
       return
     end if
-    if (arch /= "llama" .and. arch /= "qwen2") then
+    if (arch /= "llama" .and. arch /= "qwen2" .and. arch /= "qwen3") then
       call ft_gguf_free(info)
       call ft_model_free(model)
       status = ft_status_err(FT_ERR_UNSUPPORTED, &
-        "Wave 5 loader supports llama and qwen2 architectures; got: " // arch)
+        "loader supports llama, qwen2, and qwen3 architectures; got: " // arch)
       return
     end if
 
     model%hp%arch = arch
-    model%hp%rope_is_neox = (arch == "qwen2")
+    model%hp%rope_is_neox = (arch == "qwen2" .or. arch == "qwen3")
     call ft_gguf_get_string(info, "general.name", mname, found)
     if (found) then
       model%hp%name = mname
@@ -187,13 +190,23 @@ contains
       status = ft_status_err(FT_ERR_FORMAT, "invalid attention.head_count_kv")
       goto 900
     end if
-    if (mod(v_embd, v_heads) /= 0_int64) then
-      status = ft_status_err(FT_ERR_FORMAT, "embedding_length not divisible by head_count")
-      goto 900
-    end if
     if (mod(v_heads, v_kv) /= 0_int64) then
       status = ft_status_err(FT_ERR_FORMAT, "head_count not divisible by head_count_kv")
       goto 900
+    end if
+
+    call ft_gguf_get_int64(info, arch // ".attention.key_length", v_dhead, found)
+    if (found) then
+      if (v_dhead <= 0_int64 .or. v_dhead > FT_MODEL_MAX_DIM) then
+        status = ft_status_err(FT_ERR_FORMAT, "invalid attention.key_length")
+        goto 900
+      end if
+    else
+      if (mod(v_embd, v_heads) /= 0_int64) then
+        status = ft_status_err(FT_ERR_FORMAT, "embedding_length not divisible by head_count")
+        goto 900
+      end if
+      v_dhead = v_embd / v_heads
     end if
 
     model%hp%n_vocab    = int(model%tok%vocab_size)
@@ -203,7 +216,7 @@ contains
     model%hp%n_ff       = int(v_ff)
     model%hp%n_heads    = int(v_heads)
     model%hp%n_kv_heads = int(v_kv)
-    model%hp%d_head     = model%hp%n_embd / model%hp%n_heads
+    model%hp%d_head     = int(v_dhead)
 
     call ft_gguf_get_int64(info, arch // ".rope.dimension_count", v_rot, found)
     if (.not. found) v_rot = int(model%hp%d_head, int64)
@@ -290,6 +303,12 @@ contains
       call load_optional_f32_1d(info, prefix // "attn_output.bias", model%hp%n_embd, &
                                 model%layers(l)%bo, status)
       if (.not. ft_is_ok(status)) goto 900
+      call load_optional_f32_1d(info, prefix // "attn_q_norm.weight", model%hp%d_head, &
+                                model%layers(l)%attn_q_norm, status)
+      if (.not. ft_is_ok(status)) goto 900
+      call load_optional_f32_1d(info, prefix // "attn_k_norm.weight", model%hp%d_head, &
+                                model%layers(l)%attn_k_norm, status)
+      if (.not. ft_is_ok(status)) goto 900
 
       call load_f32_1d(info, prefix // "ffn_norm.weight", model%hp%n_embd, &
                        model%layers(l)%ffn_norm, status)
@@ -361,6 +380,8 @@ contains
     if (allocated(model%layers)) then
       do l = 1, size(model%layers)
         if (allocated(model%layers(l)%attn_norm)) deallocate (model%layers(l)%attn_norm)
+        if (allocated(model%layers(l)%attn_q_norm)) deallocate (model%layers(l)%attn_q_norm)
+        if (allocated(model%layers(l)%attn_k_norm)) deallocate (model%layers(l)%attn_k_norm)
         call free_weight_2d(model%layers(l)%wq)
         call free_weight_2d(model%layers(l)%wk)
         call free_weight_2d(model%layers(l)%wv)
@@ -381,17 +402,27 @@ contains
     end if
   end subroutine ft_model_free
 
-  subroutine ft_workspace_init(ws, hp, status)
+  subroutine ft_workspace_init(ws, hp, status, max_ctx)
     type(ft_workspace_t), intent(out) :: ws
     type(ft_hparams_t), intent(in) :: hp
     type(ft_status_t), intent(out) :: status
-    integer :: q_dim, kv_dim, n_pairs, max_in, max_q8_blocks, max_qk_blocks
+    integer, intent(in), optional :: max_ctx
+    integer :: q_dim, kv_dim, n_pairs, max_in, max_q8_blocks, max_qk_blocks, ctx_len
 
     if (hp%n_embd <= 0 .or. hp%n_ff <= 0 .or. hp%n_vocab <= 0 .or. &
         hp%n_ctx <= 0 .or. hp%n_heads <= 0 .or. hp%n_kv_heads <= 0 .or. &
         hp%d_head <= 0 .or. hp%n_rot <= 0) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "invalid model hyperparameters for workspace")
       return
+    end if
+
+    ctx_len = hp%n_ctx
+    if (present(max_ctx)) then
+      if (max_ctx <= 0 .or. max_ctx > hp%n_ctx) then
+        status = ft_status_err(FT_ERR_INVALID_ARG, "max_ctx must be in 1..model context_length")
+        return
+      end if
+      ctx_len = max_ctx
     end if
 
     q_dim   = hp%n_heads * hp%d_head
@@ -414,10 +445,10 @@ contains
     allocate (ws%logits(hp%n_vocab))
     allocate (ws%rope_cs(n_pairs))
     allocate (ws%rope_sn(n_pairs))
-    allocate (ws%att_scores(hp%n_ctx))
-    allocate (ws%att_probs(hp%n_ctx))
-    allocate (ws%att_scores_2d(hp%n_ctx, hp%n_heads))
-    allocate (ws%att_probs_2d(hp%n_ctx, hp%n_heads))
+    allocate (ws%att_scores(ctx_len))
+    allocate (ws%att_probs(ctx_len))
+    allocate (ws%att_scores_2d(ctx_len, hp%n_heads))
+    allocate (ws%att_probs_2d(ctx_len, hp%n_heads))
     allocate (ws%act_q8_scales(max_q8_blocks))
     allocate (ws%act_q8_vals(max_q8_blocks * FT_QK8_0))
     allocate (ws%act_qk_scales(max_qk_blocks))
@@ -427,7 +458,7 @@ contains
     ws%n_embd  = hp%n_embd
     ws%n_ff    = hp%n_ff
     ws%n_vocab = hp%n_vocab
-    ws%n_ctx   = hp%n_ctx
+    ws%n_ctx   = ctx_len
     ws%q_dim   = q_dim
     ws%kv_dim  = kv_dim
     ws%n_rot   = hp%n_rot
@@ -575,18 +606,21 @@ contains
         return
       end if
       call ft_gguf_read_tensor_bytes(info, tidx, w%raw, status)
-    case (GGML_TYPE_Q8_0, GGML_TYPE_Q4_0)
+    case (GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q5_0)
       if (mod(n0, FT_QK8_0) /= 0) then
         status = ft_status_err(FT_ERR_FORMAT, &
           "quantized tensor inner dim is not a multiple of 32: " // name)
         return
       end if
-      if (gtype == GGML_TYPE_Q8_0) then
+      select case (gtype)
+      case (GGML_TYPE_Q8_0)
         blk_bytes = int(FT_Q8_0_BYTES, int64)
-      else
+      case (GGML_TYPE_Q5_0)
+        blk_bytes = int(FT_Q5_0_BYTES, int64)
+      case default
         blk_bytes = int(FT_Q4_0_BYTES, int64)
-      end if
-      exp_bytes = int(n0 / FT_QK4_0, int64) * blk_bytes * int(n1, int64)
+      end select
+      exp_bytes = int(n0 / FT_QK5_0, int64) * blk_bytes * int(n1, int64)
       if (info%tensors(tidx)%n_bytes /= exp_bytes) then
         status = ft_status_err(FT_ERR_FORMAT, "unexpected byte size for quantized tensor: " // name)
         return

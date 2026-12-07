@@ -13,18 +13,19 @@ program test_par_dc
   use ft_gguf, only: GGML_TYPE_Q4_K, GGML_TYPE_Q6_K
   use ft_kernels_ref, only: ft_attention_gqa_f32_ref
   use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES, &
+                          FT_QK5_0, FT_Q5_0_BYTES, &
                           ft_quantize_q8_0_ref, ft_quantize_q8_0_bytes_ref, &
-                          ft_quantize_q4_0_bytes_ref
+                          ft_quantize_q4_0_bytes_ref, ft_quantize_q5_0_bytes_ref
   use ft_kquants_ref, only: FT_QK_K, FT_Q4_K_BYTES, FT_Q5_K_BYTES, FT_Q6_K_BYTES, &
                             ft_quantize_q8_k_ref, &
                             ft_pack_q4_k_block_ref, ft_pack_q5_k_block_ref, &
                             ft_pack_q6_k_block_ref
   use ft_kernels_opt, only: ft_matvec_f32_opt, ft_matvec_f16_opt, ft_matvec_bf16_opt, &
-                            ft_matvec_q8_0_opt, ft_matvec_q4_0_opt, &
+                            ft_matvec_q8_0_opt, ft_matvec_q4_0_opt, ft_matvec_q5_0_opt, &
                             ft_matvec_q4_k_opt, ft_matvec_q5_k_opt, ft_matvec_q6_k_opt
   use ft_kernels_par, only: ft_matvec_f32_dc, ft_matvec_qkv_f32_dc, ft_matvec_gate_up_f32_dc, &
                             ft_matvec_f16_dc, ft_matvec_bf16_dc, &
-                            ft_matvec_q8_0_dc, ft_matvec_q4_0_dc, &
+                            ft_matvec_q8_0_dc, ft_matvec_q4_0_dc, ft_matvec_q5_0_dc, &
                             ft_matvec_q4_k_dc, ft_matvec_q5_k_dc, ft_matvec_q6_k_dc, &
                             ft_attention_gqa_f32_dc, ft_repack_w_gpu_f32, ft_matvec_f32_gpu_dc
   use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_init, ft_kv_cache_reset, ft_kv_cache_free
@@ -77,6 +78,7 @@ contains
     integer(int8) :: w_f16(2 * N_IN * N_OUT), w_bf16(2 * N_IN * N_OUT)
     integer(int8) :: w_q8((N_IN / FT_QK8_0) * FT_Q8_0_BYTES * N_OUT)
     integer(int8) :: w_q4((N_IN / FT_QK4_0) * FT_Q4_0_BYTES * N_OUT)
+    integer(int8) :: w_q5((N_IN / FT_QK5_0) * FT_Q5_0_BYTES * N_OUT)
     integer(int8) :: w_q4k((N_IN / FT_QK_K) * FT_Q4_K_BYTES * N_OUT)
     integer(int8) :: w_q5k((N_IN / FT_QK_K) * FT_Q5_K_BYTES * N_OUT)
     integer(int8) :: w_q6k((N_IN / FT_QK_K) * FT_Q6_K_BYTES * N_OUT)
@@ -94,6 +96,8 @@ contains
       call ft_quantize_q8_0_bytes_ref(w(:, j), N_IN, w_q8, roff, .true.)
       roff = int(j - 1, int64) * int((N_IN / FT_QK4_0) * FT_Q4_0_BYTES, int64) + 1_int64
       call ft_quantize_q4_0_bytes_ref(w(:, j), N_IN, w_q4, roff, .true.)
+      roff = int(j - 1, int64) * int((N_IN / FT_QK5_0) * FT_Q5_0_BYTES, int64) + 1_int64
+      call ft_quantize_q5_0_bytes_ref(w(:, j), N_IN, w_q5, roff, .true.)
       do sb = 0, N_IN / FT_QK_K - 1
         roff = int((j - 1) * (N_IN / FT_QK_K) + sb, int64) * int(FT_Q4_K_BYTES, int64) + 1_int64
         call ft_pack_q4_k_block_ref(w(sb * FT_QK_K + 1:(sb + 1) * FT_QK_K, j), w_q4k, roff, .true.)
@@ -127,6 +131,10 @@ contains
     call ft_matvec_q4_0_opt(y_opt, w_q4, N_IN, N_OUT, .true., a8_sc, a8_q)
     call ft_matvec_q4_0_dc(y_dc, w_q4, N_IN, N_OUT, .true., a8_sc, a8_q)
     call assert_bits_eq(y_opt, y_dc, "FAIL: Q4_0 dc != opt")
+
+    call ft_matvec_q5_0_opt(y_opt, w_q5, N_IN, N_OUT, .true., a8_sc, a8_q)
+    call ft_matvec_q5_0_dc(y_dc, w_q5, N_IN, N_OUT, .true., a8_sc, a8_q)
+    call assert_bits_eq(y_opt, y_dc, "FAIL: Q5_0 dc != opt")
 
     call ft_matvec_q4_k_opt(y_opt, w_q4k, N_IN, N_OUT, .true., ak_sc, ak_q, ak_bs)
     call ft_matvec_q4_k_dc(y_dc, w_q4k, N_IN, N_OUT, .true., ak_sc, ak_q, ak_bs)

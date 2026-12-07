@@ -122,3 +122,30 @@ FORTRANSFORMER PARITY REPORT
 
 - **Default `fpm test` (every commit in CI):** 100% offline, zero downloads, zero llama.cpp. Runs unit tests, Fortran synthetic fixture round-trips, analytical numerical checks, language-rule static checks, and small checked-in golden comparisons.
 - **Oracle parity workflow (developer / opt-in CI):** fetches fixtures by SHA-256 outside the repo, invokes the pinned llama.cpp build to produce or verify golden files, runs `fortransformer` against those goldens, and emits the parity report above.
+
+## 7. Verified local oracle receipts (pinned `llama.cpp` `b13043` R2)
+
+Executed locally on AMD Ryzen 9 5950X (Linux x86-64 WSL2) against `llama.cpp` commit `6606b17dd38199a6320ea788536ab14007ebe60c` (`b13043`), built with `g++-12 12.5.0` and `-march=x86-64 -ffp-contract=off -DGGML_NATIVE=OFF -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF -DGGML_BMI2=OFF -DGGML_LLAMAFILE=OFF -DGGML_CPU_REPACK=OFF -DGGML_BLAS=OFF -DGGML_OPENMP=OFF`.
+
+### Compiler ISA macro receipt (Issue #18)
+
+`echo | g++-12 -march=x86-64 -dM -E - | grep -E 'SSE|AVX|FMA|F16C|BMI'` defines `__SSE2__ 1` only (`__SSE3__`, `__AVX__`, `__AVX2__`, `__FMA__`, `__F16C__`, `__BMI2__` all absent), confirming exact scalar R2 code paths.
+
+### Verified fixture SHA-256 manifest (never committed to repo)
+
+| File | Bytes | SHA-256 | GGUF `info` | Tokenizer vs `llama-tokenize` | Greedy vs `llama-completion` R2 |
+|---|---:|---|---|---|---|
+| `stories260K.gguf` | `1,185,376` | `270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d` | PASS (`19` KVs, `48` tensors, `exact=YES`) | PASS (100%) | **48/48 EXACT MATCH** (`result_norm`/`result_output` match `llama-eval-callback` to 4 sig figs) |
+| `stories15M-q8_0.gguf` | `26,671,328` | `2eda49203f2f044f3dddf29a7dd7cc861ef5a0340f518a19613d73ba6d9c06b6` | PASS (`20` KVs, `57` tensors, `exact=YES`) | PASS (**29/29** multilingual + **45/45** official `ggml-vocab-llama-spm.gguf.inp`) | **48/48 EXACT MATCH** |
+| `stories15M-q4_0.gguf` | `19,077,344` | `66967fbece6dbe97886593fdbb73589584927e29119ec31f08090732d1861739` | PASS (`20` KVs, `57` tensors, `exact=YES`) | PASS (SPM 32k) | **48/48 EXACT MATCH** |
+| `smollm2-135m-instruct-q8_0.gguf` | `144,811,360` | Hugging Face `SmolLM2-135M-Instruct-Q8_0` | PASS (`37` KVs, `272` tensors, `exact=YES`) | PASS (**29/29** multilingual BPE 49k) | **32/32 EXACT MATCH** (ChatML) |
+| `qwen2.5-0.5b-instruct-q4_k_m.gguf` | `491,400,032` | `74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db` | PASS (`26` KVs, `291` tensors, `exact=YES`) | PASS (**29/29** multilingual BPE 151k) | **EXACT MATCH** (`ref == opt == par == R2`, ChatML, mixed `F32/Q5_0/Q4_K/Q6_K/Q8_0`) |
+| `Qwen3-0.6B-Q4_K_M.gguf` | `396,705,472` | `ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a` | PASS (`28` KVs, `310` tensors, `exact=YES`) | PASS (**29/29** multilingual BPE 151k) | **32/32 EXACT MATCH** (`gfortran 1T == flang 1T == flang 16T == R2`, QK-Norm, `d_head=128`) |
+| `Qwen3-0.6B-Q8_0.gguf` | `639,446,688` | `9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031` | PASS (`28` KVs, `310` tensors, `exact=YES`) | PASS (BPE 151k) | `ref == opt == par` exact; diverged at free-running step 16 vs R2 (`"start"` vs `"recall"`; teacher-forced prefix matches `"recall"` with margin `1.266`) |
+
+### `stories260K.gguf` per-op numerical check vs `llama-eval-callback` R2
+
+Prompt `"Once upon a time"` (`5` tokens, `P=0..4`):
+- `L=0 P=0 attn_norm`: `llama.cpp` `[-0.4394, -1.2589, 1.7686]` vs `fortransformer` `[-4.394E-01, -1.259E+00, 1.769E+00]`
+- `P=4 result_norm`: `llama.cpp` `[0.3868, -1.0253, -1.8844]` vs `fortransformer` `[3.868E-01, -1.025E+00, -1.884E+00]`
+- `P=4 result_output` (`512` logits): `llama.cpp` `[-10.1366, -5.3295, -10.1381]` vs `fortransformer` `[-1.014E+01, -5.329E+00, -1.014E+01]`
