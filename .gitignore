@@ -10,6 +10,7 @@
 
 # Local benchmark output and scratch
 /bench-out/
+/.agents/
 *.log
 *.tmp
 
