@@ -65,4 +65,4 @@ Other people have already put LLM inference into Fortran. What exists, and how t
 
 ## License
 
-Not decided yet.
+Apache License 2.0. See [LICENSE](LICENSE).
