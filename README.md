@@ -112,6 +112,8 @@ Captured from CI runs on GCC 16.2.0 and fpm 0.14.0 (rendered as crisp vector ter
 
 ![fortransformer Wave 5 Byte-level BPE, NEOX RoPE, Qwen2 biases and ChatML](docs/screenshots/wave5-bpe-qwen2.svg)
 
+![fortransformer Wave 6 and 7 F16/BF16 weights, F16 KV cache and K-quants](docs/screenshots/wave7-kquants.svg)
+
 ![fortransformer Wave 1 offline tests and strict Fortran 2018 CI checks](docs/screenshots/wave1-ci-checks.svg)
 
 ## Build

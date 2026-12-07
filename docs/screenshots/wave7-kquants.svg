@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="460" viewBox="0 0 820 460">
+  <rect x="1" y="1" width="818" height="458" rx="10" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+  <path d="M11 1 H809 Q819 1 819 11 V38 H1 V11 Q1 1 11 1 Z" fill="#161b22"/>
+  <line x1="1" y1="38" x2="819" y2="38" stroke="#30363d" stroke-width="1"/>
+  <circle cx="22" cy="20" r="5.5" fill="#ff5f56"/>
+  <circle cx="40" cy="20" r="5.5" fill="#ffbd2e"/>
+  <circle cx="58" cy="20" r="5.5" fill="#27c93f"/>
+  <text x="410" y="24" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">Wave 6 &amp; 7: F16/BF16 Weights, F16 KV Cache, Q4_K / Q5_K / Q6_K &amp; Q8_K</text>
+  <text x="20" y="66" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ fpm test --profile strict</text>
+  <text x="20" y="92" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">==============================================================================</text>
+  <text x="20" y="112" xml:space="preserve" fill="#d2a8ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">FORTRANSFORMER WAVE 6 &amp; 7 PRECISION + K-QUANTS VERIFICATION</text>
+  <text x="20" y="132" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">==============================================================================</text>
+  <text x="20" y="156" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">16-bit weights vs F32 max|dlogit|: F16= 3.611E-03   BF16= 2.567E-02</text>
+  <text x="20" y="176" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">F16 KV vs F32 KV max|dlogit|= 1.114E-03   KV bytes: F32=8192 vs F16=4096 (2.0x)</text>
+  <text x="20" y="198" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">test_f16_bf16_kv: all Wave 6 BF16, F16/BF16 weights and F16 KV checks passed</text>
+  <text x="20" y="226" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">------------------------------------------------------------------------------</text>
+  <text x="20" y="250" xml:space="preserve" fill="#ffa657" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">K-quant weight recon RMS: Q4_K= 4.551E-02   Q5_K= 2.243E-02   Q6_K= 1.274E-02</text>
+  <text x="20" y="272" xml:space="preserve" fill="#ffa657" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">K-quants pos=0 RMS|dlogit|: Q4_K_M= 4.596E-01   Q5_K= 2.384E-01   Q6_K= 1.240E-01</text>
+  <text x="20" y="294" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">K-quants pos=2 max|dlogit|: Q4_K_M= 1.680E+00   Q5_K= 1.768E+00   Q6_K= 5.372E-01</text>
+  <text x="20" y="318" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">test_kquants: all Wave 7 Q4_K, Q5_K, Q6_K and Q8_K checks passed</text>
+  <text x="20" y="344" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">language rule checks passed (35 files scanned)</text>
+  <text x="20" y="366" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">Array temporary warnings reported: 0</text>
+  <line x1="20" y1="414" x2="800" y2="414" stroke="#21262d" stroke-width="1"/>
+  <text x="20" y="436" fill="#6e7681" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11">Exact 6 dB/bit K-quant curve | 8-lane int32 dots | 100% standard Fortran 2018 | GCC 16.2.0</text>
+</svg>
