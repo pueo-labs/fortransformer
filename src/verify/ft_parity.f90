@@ -111,6 +111,7 @@ contains
     type(ft_op_diff_t), intent(out) :: diff
     real(real64) :: d, max_d, sum_sq_d, sum_sq_r
     integer :: i, n, worst
+    logical :: has_nan
 
     diff%name = name
     diff%layer = layer
@@ -130,15 +131,27 @@ contains
     sum_sq_d = 0.0_real64
     sum_sq_r = 0.0_real64
     worst = 1
+    has_nan = .false.
     do i = 1, n
       d = abs(real(ours(i), real64) - real(ref(i), real64))
-      if (d > max_d) then
+      if (ieee_is_nan(d)) then
+        if (.not. has_nan) worst = i
+        has_nan = .true.
+      else if (d > max_d .and. .not. has_nan) then
         max_d = d
         worst = i
       end if
       sum_sq_d = sum_sq_d + d * d
       sum_sq_r = sum_sq_r + real(ref(i), real64) * real(ref(i), real64)
     end do
+
+    if (has_nan) then
+      diff%max_abs = huge(1.0_real64)
+      diff%rel_l2 = huge(1.0_real64)
+      diff%worst_idx = worst
+      diff%passed = .false.
+      return
+    end if
 
     diff%max_abs = max_d
     diff%worst_idx = worst
@@ -183,6 +196,7 @@ contains
     integer(int32) :: ref_id1, ref_id2, ours_id1, ours_id2
     real(real32) :: ref_v1, ref_v2, ours_v1, ours_v2
     integer :: i, n
+    logical :: has_nan
 
     n = min(size(ours), size(ref))
     stats%n_vocab = n
@@ -199,14 +213,30 @@ contains
     sum_sq_r = 0.0_real64
     mx_r = real(ref(1), real64)
     mx_o = real(ours(1), real64)
+    has_nan = .false.
     do i = 1, n
       d = abs(real(ours(i), real64) - real(ref(i), real64))
-      if (d > max_d) max_d = d
+      if (ieee_is_nan(d) .or. ieee_is_nan(ours(i)) .or. ieee_is_nan(ref(i))) then
+        has_nan = .true.
+      else if (d > max_d) then
+        max_d = d
+      end if
       sum_sq_d = sum_sq_d + d * d
       sum_sq_r = sum_sq_r + real(ref(i), real64) * real(ref(i), real64)
       if (real(ref(i), real64) > mx_r) mx_r = real(ref(i), real64)
       if (real(ours(i), real64) > mx_o) mx_o = real(ours(i), real64)
     end do
+
+    if (has_nan) then
+      stats%max_abs = huge(1.0_real64)
+      stats%rel_l2 = huge(1.0_real64)
+      stats%kl_full = huge(1.0_real64)
+      stats%kl_trunc16 = huge(1.0_real64)
+      stats%top1_agree = .false.
+      stats%logit_gate_pass = .false.
+      stats%tie_class = FT_TIE_FAILURE
+      return
+    end if
 
     stats%max_abs = max_d
     if (sum_sq_r > 0.0_real64) then

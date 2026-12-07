@@ -78,14 +78,9 @@ contains
       return
     end if
 
-    do_dump = .false.
+    do_dump = present(dump_unit)
     du = -1
-    if (present(dump_unit)) then
-      if (dump_unit >= 0) then
-        do_dump = .true.
-        du = dump_unit
-      end if
-    end if
+    if (do_dump) du = dump_unit
     do_trace = present(trace)
 
     d      = model%hp%n_embd

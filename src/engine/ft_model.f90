@@ -2,6 +2,7 @@
 !> zero-allocation pre-allocated decode workspace.
 !> Weights are stored in GGUF column-contiguous order W(n_in, n_out) with zero transpose.
 module ft_model
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use ft_kinds, only: int32, int64, real32, real64
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
                        FT_ERR_FORMAT, FT_ERR_UNSUPPORTED, FT_ERR_INVALID_ARG, &
@@ -179,8 +180,8 @@ contains
 
     call ft_gguf_get_real64(info, arch // ".attention.layer_norm_rms_epsilon", r_eps, found)
     if (found) then
-      if (.not. (r_eps > 0.0_real64)) then
-        status = ft_status_err(FT_ERR_FORMAT, "layer_norm_rms_epsilon must be positive")
+      if (.not. (ieee_is_finite(r_eps) .and. r_eps > 0.0_real64)) then
+        status = ft_status_err(FT_ERR_FORMAT, "layer_norm_rms_epsilon must be finite and positive")
         goto 900
       end if
       model%hp%rms_eps = real(r_eps, real32)
@@ -190,8 +191,8 @@ contains
 
     call ft_gguf_get_real64(info, arch // ".rope.freq_base", r_base, found)
     if (found) then
-      if (.not. (r_base > 0.0_real64)) then
-        status = ft_status_err(FT_ERR_FORMAT, "rope.freq_base must be positive")
+      if (.not. (ieee_is_finite(r_base) .and. r_base > 0.0_real64)) then
+        status = ft_status_err(FT_ERR_FORMAT, "rope.freq_base must be finite and positive")
         goto 900
       end if
       model%hp%rope_freq_base = real(r_base, real32)

@@ -2,6 +2,7 @@
 !> full vs -16 truncated KL divergence (#20), flip-lemma tie classifier,
 !> analytical T2 matvec bound, and 80-column parity report receipt (#7).
 program test_parity
+  use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
   use ft_kinds, only: real32, real64
   use ft_parity, only: FT_TIE_MATCH, FT_TIE_CERTIFIED, FT_TIE_FAILURE, &
                        ft_op_diff_t, ft_logit_stats_t, ft_parity_report_t, &
@@ -40,6 +41,14 @@ contains
 
     first = ft_find_first_drift(diffs)
     if (first /= 3) error stop "FAIL: first_drift must identify op 3"
+
+    ! NaN inside tensor must fail even with huge tolerance and report exact worst_idx
+    c = a
+    c(2) = ieee_value(0.0_real32, ieee_quiet_nan)
+    call ft_compare_tensors("nan_check", 0, c, a, 1.0e6_real64, diffs(3))
+    if (diffs(3)%passed .or. diffs(3)%worst_idx /= 2) then
+      error stop "FAIL: NaN in tensor must fail with worst_idx=2"
+    end if
   end subroutine test_tensor_diffs_and_drift
 
   subroutine test_logits_and_flip_lemma()
@@ -79,6 +88,14 @@ contains
     call ft_compare_logits(ours, ref, 1.0e-3_real64, st)
     if (st%tie_class /= FT_TIE_FAILURE .or. st%logit_gate_pass) then
       error stop "FAIL: perturbation > eps_T3 must be FAILURE"
+    end if
+
+    ! 5. NaN in ours must NEVER silently pass tensor or logit gates
+    ours = ref
+    ours(3) = ieee_value(0.0_real32, ieee_quiet_nan)
+    call ft_compare_logits(ours, ref, 100.0_real64, st)
+    if (st%tie_class /= FT_TIE_FAILURE .or. st%logit_gate_pass) then
+      error stop "FAIL: NaN in logits must be FAILURE"
     end if
   end subroutine test_logits_and_flip_lemma
 

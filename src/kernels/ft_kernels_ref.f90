@@ -189,6 +189,7 @@ contains
     integer :: i, d
 
     d = size(x)
+    if (d <= 0) return
     acc = 0.0_real64
     do i = 1, d
       sq = x(i) * x(i)
@@ -211,6 +212,7 @@ contains
     real(real32) :: theta, theta_scale
     integer :: k, n_pairs
 
+    if (n_rot < 2) return
     n_pairs = n_rot / 2
     theta_scale = freq_base ** (-2.0_real32 / real(n_rot, real32))
     theta = real(pos0, real32)
@@ -348,6 +350,7 @@ contains
     real(real32) :: scale_val, prod
     integer :: h, kv_h, g_ratio, t, c, base
 
+    if (n_pos <= 0 .or. n_heads <= 0 .or. n_kv_heads <= 0 .or. d_h <= 0) return
     g_ratio = n_heads / n_kv_heads
     scale_val = 1.0_real32 / sqrt(real(d_h, real32))
 

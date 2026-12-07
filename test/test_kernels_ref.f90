@@ -98,9 +98,15 @@ contains
     if (ieee_is_finite(y) .or. ieee_is_nan(y) .or. .not. (y > 0.0_real32)) then
       error stop "FAIL: SSE2 expf(+140) must be +Inf"
     end if
+    ! x = 88.5 enters 126 < n <= 192 special branch and stays finite (< huge(1.0_real32))
     y = ft_v_expf_sse2_ref(88.5_real32)
+    if (.not. (ieee_is_finite(y) .and. y > 2.5e38_real32)) then
+      error stop "FAIL: SSE2 expf(+88.5) must be finite near 2.72e38"
+    end if
+    ! x = 89.0 (> ln(FLT_MAX) = 88.723) overflows to +Inf in 126 < n <= 192 branch
+    y = ft_v_expf_sse2_ref(89.0_real32)
     if (ieee_is_finite(y) .or. ieee_is_nan(y)) then
-      error stop "FAIL: SSE2 expf(+88.5) must flush to +Inf"
+      error stop "FAIL: SSE2 expf(+89.0) must flush to +Inf"
     end if
 
     ! NaN propagates as NaN

@@ -154,7 +154,7 @@ contains
 
   subroutine run_generate_cmd(total_args)
     integer, intent(in) :: total_args
-    integer :: idx, max_new, ios, dump_u
+    integer :: idx, max_new, ios
     logical :: add_bos, show_trace, dump_ops
     character(len=:), allocatable :: a, val_s, model_path, prompt_text
     character(len=:), allocatable :: p1, p2, detok_gen, detok_all
@@ -222,13 +222,12 @@ contains
     end if
 
     if (dump_ops) then
-      dump_u = output_unit
+      call ft_generate_greedy_ref(model, kv, ws, prompt_ids, max_new, gen_ids, st, &
+                                  dump_unit=output_unit, first_trace=trace)
     else
-      dump_u = -1
+      call ft_generate_greedy_ref(model, kv, ws, prompt_ids, max_new, gen_ids, st, &
+                                  first_trace=trace)
     end if
-
-    call ft_generate_greedy_ref(model, kv, ws, prompt_ids, max_new, gen_ids, st, &
-                                dump_unit=dump_u, first_trace=trace)
     if (.not. ft_is_ok(st)) then
       call ft_workspace_free(ws)
       call ft_kv_cache_free(kv)
