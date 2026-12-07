@@ -224,6 +224,12 @@ contains
                         (.not. is_unicode_number(cp))
   end function is_other_nonspace
 
+  pure logical function is_newline(cp)
+    integer(int32), intent(in) :: cp
+
+    is_newline = (cp == 10_int32 .or. cp == 13_int32)
+  end function is_newline
+
   !> Check GPT-2 English contraction at 1-based code-point index idx:
   !>   's | 't | 're | 've | 'm | 'll | 'd   (case-insensitive when ci is true)
   pure integer function match_contraction(cps, n_cp, idx, ci) result(clen)
@@ -274,9 +280,9 @@ contains
     character(len=*), intent(in) :: text, pre_name
     integer, allocatable, intent(out) :: starts(:), lens(:)
     integer, intent(out) :: n_chunks
-    integer :: n_bytes, n_cp, pos, idx, end_idx, clen, b_start, b_end
+    integer :: n_bytes, n_cp, pos, idx, end_idx, clen, b_start, b_end, last_nl, k, max_dig
     integer(int32) :: cp, step
-    logical :: valid, single_digit, ci_contraction
+    logical :: valid, is_qwen_llama, is_smollm, ci_contraction
     integer(int32), allocatable :: cps(:)
     integer, allocatable :: cp_off(:), cp_len(:)
 
@@ -287,9 +293,9 @@ contains
       return
     end if
 
-    single_digit = (pre_name == "smollm" .or. pre_name == "llama-bpe" .or. &
-                    pre_name == "llama3" .or. pre_name == "qwen2")
-    ci_contraction = single_digit
+    is_qwen_llama = (pre_name == "qwen2" .or. pre_name == "llama3" .or. pre_name == "llama-bpe")
+    is_smollm = (pre_name == "smollm")
+    ci_contraction = is_qwen_llama
 
     ! Decode text into parallel code-point & byte-offset arrays
     allocate (cps(n_bytes), cp_off(n_bytes), cp_len(n_bytes))
@@ -314,73 +320,134 @@ contains
     allocate (starts(n_cp), lens(n_cp))
     idx = 1
     do while (idx <= n_cp)
-      ! 1. Contractions ('s, 't, 're, 've, 'm, 'll, 'd)
-      clen = match_contraction(cps, n_cp, idx, ci_contraction)
-      if (clen > 0) then
-        end_idx = idx + clen - 1
-      else if (single_digit .and. is_unicode_number(cps(idx))) then
-        ! 2a. SmolLM/Qwen2 single-digit pass: \p{N}
-        end_idx = idx
-      else if (cps(idx) == 32_int32 .and. idx + 1 <= n_cp .and. &
-               is_unicode_letter(cps(idx + 1))) then
-        ! 3. Optional leading space + letters: " ?\p{L}+"
-        end_idx = idx + 1
-        do while (end_idx + 1 <= n_cp)
-          if (.not. is_unicode_letter(cps(end_idx + 1))) exit
-          end_idx = end_idx + 1
-        end do
-      else if (is_unicode_letter(cps(idx))) then
-        end_idx = idx
-        do while (end_idx + 1 <= n_cp)
-          if (.not. is_unicode_letter(cps(end_idx + 1))) exit
-          end_idx = end_idx + 1
-        end do
-      else if ((.not. single_digit) .and. cps(idx) == 32_int32 .and. &
-               idx + 1 <= n_cp .and. is_unicode_number(cps(idx + 1))) then
-        ! 4. GPT-2 optional leading space + digits: " ?\p{N}+"
-        end_idx = idx + 1
-        do while (end_idx + 1 <= n_cp)
-          if (.not. is_unicode_number(cps(end_idx + 1))) exit
-          end_idx = end_idx + 1
-        end do
-      else if ((.not. single_digit) .and. is_unicode_number(cps(idx))) then
-        end_idx = idx
-        do while (end_idx + 1 <= n_cp)
-          if (.not. is_unicode_number(cps(end_idx + 1))) exit
-          end_idx = end_idx + 1
-        end do
-      else if (cps(idx) == 32_int32 .and. idx + 1 <= n_cp .and. &
-               is_other_nonspace(cps(idx + 1))) then
-        ! 5. Optional leading space + punctuation/symbols: " ?[^\s\p{L}\p{N}]+"
-        end_idx = idx + 1
-        do while (end_idx + 1 <= n_cp)
-          if (.not. is_other_nonspace(cps(end_idx + 1))) exit
-          end_idx = end_idx + 1
-        end do
-      else if (is_other_nonspace(cps(idx))) then
-        end_idx = idx
-        do while (end_idx + 1 <= n_cp)
-          if (.not. is_other_nonspace(cps(end_idx + 1))) exit
-          end_idx = end_idx + 1
-        end do
-      else if (is_unicode_space(cps(idx))) then
-        ! 6. Whitespace run with lookahead \s+(?!\S):
-        !    if followed by non-space and run length >= 2, give up the last space
-        !    so it attaches as the leading space of the next word.
-        end_idx = idx
-        do while (end_idx + 1 <= n_cp)
-          if (.not. is_unicode_space(cps(end_idx + 1))) exit
-          end_idx = end_idx + 1
-        end do
-        if (end_idx > idx .and. end_idx < n_cp) then
-          if (cps(end_idx) == 32_int32) end_idx = end_idx - 1
+      if (is_qwen_llama) then
+        ! Qwen2 / Llama-3 regex (llama-vocab.cpp):
+        ! (?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+
+        clen = match_contraction(cps, n_cp, idx, ci_contraction)
+        if (clen > 0) then
+          end_idx = idx + clen - 1
+        else if ((.not. is_newline(cps(idx))) .and. &
+                 (.not. is_unicode_letter(cps(idx))) .and. &
+                 (.not. is_unicode_number(cps(idx))) .and. &
+                 idx + 1 <= n_cp .and. is_unicode_letter(cps(idx + 1))) then
+          end_idx = idx + 1
+          do while (end_idx + 1 <= n_cp)
+            if (.not. is_unicode_letter(cps(end_idx + 1))) exit
+            end_idx = end_idx + 1
+          end do
+        else if (is_unicode_letter(cps(idx))) then
+          end_idx = idx
+          do while (end_idx + 1 <= n_cp)
+            if (.not. is_unicode_letter(cps(end_idx + 1))) exit
+            end_idx = end_idx + 1
+          end do
+        else if (is_unicode_number(cps(idx))) then
+          max_dig = 3
+          if (pre_name == "qwen2") max_dig = 1
+          end_idx = idx
+          do while (end_idx + 1 <= n_cp .and. (end_idx - idx + 1) < max_dig)
+            if (.not. is_unicode_number(cps(end_idx + 1))) exit
+            end_idx = end_idx + 1
+          end do
+        else if ((cps(idx) == 32_int32 .and. idx + 1 <= n_cp .and. &
+                  is_other_nonspace(cps(idx + 1))) .or. &
+                 is_other_nonspace(cps(idx))) then
+          if (cps(idx) == 32_int32) then
+            end_idx = idx + 1
+          else
+            end_idx = idx
+          end if
+          do while (end_idx + 1 <= n_cp)
+            if (.not. is_other_nonspace(cps(end_idx + 1))) exit
+            end_idx = end_idx + 1
+          end do
+          do while (end_idx + 1 <= n_cp)
+            if (.not. is_newline(cps(end_idx + 1))) exit
+            end_idx = end_idx + 1
+          end do
+        else if (is_unicode_space(cps(idx))) then
+          end_idx = idx
+          last_nl = 0
+          if (is_newline(cps(idx))) last_nl = idx
+          do while (end_idx + 1 <= n_cp)
+            if (.not. is_unicode_space(cps(end_idx + 1))) exit
+            end_idx = end_idx + 1
+            if (is_newline(cps(end_idx))) last_nl = end_idx
+          end do
+          if (last_nl > 0) then
+            end_idx = last_nl
+          else if (end_idx > idx .and. end_idx < n_cp) then
+            end_idx = end_idx - 1
+          end if
+        else
+          end_idx = idx
         end if
       else
-        end_idx = idx
+        ! SmolLM (\p{N} split + GPT-2) and GPT-2 / default:
+        ! 's|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+
+        clen = match_contraction(cps, n_cp, idx, .false.)
+        if (is_smollm .and. is_unicode_number(cps(idx))) then
+          end_idx = idx
+        else if (clen > 0) then
+          end_idx = idx + clen - 1
+        else if (cps(idx) == 32_int32 .and. idx + 1 <= n_cp .and. &
+                 is_unicode_letter(cps(idx + 1))) then
+          end_idx = idx + 1
+          do while (end_idx + 1 <= n_cp)
+            if (.not. is_unicode_letter(cps(end_idx + 1))) exit
+            end_idx = end_idx + 1
+          end do
+        else if (is_unicode_letter(cps(idx))) then
+          end_idx = idx
+          do while (end_idx + 1 <= n_cp)
+            if (.not. is_unicode_letter(cps(end_idx + 1))) exit
+            end_idx = end_idx + 1
+          end do
+        else if ((.not. is_smollm) .and. cps(idx) == 32_int32 .and. &
+                 idx + 1 <= n_cp .and. is_unicode_number(cps(idx + 1))) then
+          end_idx = idx + 1
+          do while (end_idx + 1 <= n_cp)
+            if (.not. is_unicode_number(cps(end_idx + 1))) exit
+            end_idx = end_idx + 1
+          end do
+        else if ((.not. is_smollm) .and. is_unicode_number(cps(idx))) then
+          end_idx = idx
+          do while (end_idx + 1 <= n_cp)
+            if (.not. is_unicode_number(cps(end_idx + 1))) exit
+            end_idx = end_idx + 1
+          end do
+        else if (cps(idx) == 32_int32 .and. idx + 1 <= n_cp .and. &
+                 is_other_nonspace(cps(idx + 1))) then
+          end_idx = idx + 1
+          do while (end_idx + 1 <= n_cp)
+            if (.not. is_other_nonspace(cps(end_idx + 1))) exit
+            end_idx = end_idx + 1
+          end do
+        else if (is_other_nonspace(cps(idx))) then
+          end_idx = idx
+          do while (end_idx + 1 <= n_cp)
+            if (.not. is_other_nonspace(cps(end_idx + 1))) exit
+            end_idx = end_idx + 1
+          end do
+        else if (is_unicode_space(cps(idx))) then
+          end_idx = idx
+          do while (end_idx + 1 <= n_cp)
+            if (.not. is_unicode_space(cps(end_idx + 1))) exit
+            end_idx = end_idx + 1
+          end do
+          if (end_idx > idx .and. end_idx < n_cp) then
+            if (.not. (is_smollm .and. is_unicode_number(cps(end_idx + 1)))) then
+              end_idx = end_idx - 1
+            end if
+          end if
+        else
+          end_idx = idx
+        end if
       end if
 
+      k = end_idx
       b_start = cp_off(idx)
-      b_end = cp_off(end_idx) + cp_len(end_idx) - 1
+      b_end = cp_off(k) + cp_len(k) - 1
       n_chunks = n_chunks + 1
       starts(n_chunks) = b_start
       lens(n_chunks) = b_end - b_start + 1

@@ -9,22 +9,27 @@
 !>   - Rows without a non-empty parity_status are rejected by ft_bench_print_table.
 !>   - Achieved bandwidth fraction = tg * B(t) / B_mem; intensity = F(t) / B(t).
 module ft_bench
-  use ft_kinds, only: int64, real64
+  use ft_kinds, only: int32, int64, real32, real64
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, &
                        FT_ERR_INVALID_ARG, FT_ERR_LIMIT
   use ft_gguf, only: GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16, &
-                     GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, &
-                     GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K
-  use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES
+                     GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q5_0, &
+                     GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, &
+                     ft_ggml_type_name
+  use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES, &
+                          FT_QK5_0, FT_Q5_0_BYTES
   use ft_kquants_ref, only: FT_QK_K, FT_Q4_K_BYTES, FT_Q5_K_BYTES, FT_Q6_K_BYTES
   use ft_kv_cache, only: FT_KV_F16
   use ft_model, only: ft_model_t, ft_weight_2d_t
   implicit none
   private
 
-  public :: ft_model_accounting_t, ft_stream_result_t, ft_bench_stats_t, ft_bench_row_t
+  public :: ft_model_accounting_t, ft_stream_result_t, ft_bench_stats_t, &
+            ft_bench_row_t, ft_dist_drift_t
   public :: ft_model_account, ft_flops_per_token, ft_bytes_per_token
-  public :: ft_stream_probe, ft_bench_compute_stats, ft_bench_print_table
+  public :: ft_stream_probe, ft_bench_compute_stats, ft_bench_print_table, &
+            ft_bench_print_model_header, ft_compute_logit_drift, &
+            ft_bench_print_drift_table
 
   type :: ft_model_accounting_t
     integer(int64) :: n_params = 0_int64
@@ -33,7 +38,21 @@ module ft_bench
     integer(int64) :: kv_bytes_per_pos = 0_int64
     integer(int64) :: attn_flops_per_pos = 0_int64
     real(real64)   :: crossover_pos = 0.0_real64
+    real(real64)   :: kv_crossover_pos = 0.0_real64
+    real(real64)   :: effective_bpw = 0.0_real64
   end type ft_model_accounting_t
+
+  type :: ft_dist_drift_t
+    character(len=:), allocatable :: label
+    real(real64)   :: max_abs = 0.0_real64
+    real(real64)   :: rms = 0.0_real64
+    real(real64)   :: one_minus_cos = 0.0_real64
+    real(real64)   :: kl_div = 0.0_real64
+    integer(int32) :: top1_id = -1_int32
+    real(real32)   :: margin = 0.0_real32
+    logical        :: top1_match = .false.
+    real(real64)   :: speedup = 1.0_real64
+  end type ft_dist_drift_t
 
   type :: ft_stream_result_t
     integer(int64) :: n_elems = 0_int64
@@ -82,6 +101,8 @@ contains
       nb = int(w%n_in / FT_QK8_0, int64) * int(FT_Q8_0_BYTES, int64) * int(w%n_out, int64)
     case (GGML_TYPE_Q4_0)
       nb = int(w%n_in / FT_QK4_0, int64) * int(FT_Q4_0_BYTES, int64) * int(w%n_out, int64)
+    case (GGML_TYPE_Q5_0)
+      nb = int(w%n_in / FT_QK5_0, int64) * int(FT_Q5_0_BYTES, int64) * int(w%n_out, int64)
     case (GGML_TYPE_Q4_K)
       nb = int(w%n_in / FT_QK_K, int64) * int(FT_Q4_K_BYTES, int64) * int(w%n_out, int64)
     case (GGML_TYPE_Q5_K)
@@ -157,6 +178,14 @@ contains
         p_layer = p_layer + int(size(model%layers(l)%bup), int64)
         b_weights = b_weights + 4_int64 * int(size(model%layers(l)%bup), int64)
       end if
+      if (allocated(model%layers(l)%attn_q_norm)) then
+        p_layer = p_layer + int(size(model%layers(l)%attn_q_norm), int64)
+        b_weights = b_weights + 4_int64 * int(size(model%layers(l)%attn_q_norm), int64)
+      end if
+      if (allocated(model%layers(l)%attn_k_norm)) then
+        p_layer = p_layer + int(size(model%layers(l)%attn_k_norm), int64)
+        b_weights = b_weights + 4_int64 * int(size(model%layers(l)%attn_k_norm), int64)
+      end if
       if (allocated(model%layers(l)%bdown)) then
         p_layer = p_layer + int(size(model%layers(l)%bdown), int64)
         b_weights = b_weights + 4_int64 * int(size(model%layers(l)%bdown), int64)
@@ -187,6 +216,16 @@ contains
       acct%crossover_pos = real(2_int64 * acct%n_matvec_elems, real64) / real(acct%attn_flops_per_pos, real64)
     else
       acct%crossover_pos = 0.0_real64
+    end if
+    if (acct%kv_bytes_per_pos > 0_int64) then
+      acct%kv_crossover_pos = real(acct%weights_read_bytes, real64) / real(acct%kv_bytes_per_pos, real64)
+    else
+      acct%kv_crossover_pos = 0.0_real64
+    end if
+    if (acct%n_matvec_elems > 0_int64) then
+      acct%effective_bpw = 8.0_real64 * real(acct%weights_read_bytes, real64) / real(acct%n_matvec_elems, real64)
+    else
+      acct%effective_bpw = 0.0_real64
     end if
   end subroutine ft_model_account
 
@@ -357,9 +396,9 @@ contains
     write (unit, '(a,f7.2,a,f7.2,a,f6.1,a)') &
       "  STREAM probe   copy=", stream_res%copy_gb_s, " GB/s   triad=", stream_res%triad_gb_s, &
       " GB/s   clock=", stream_res%clock_res_ns, " ns"
-    write (unit, '(a)') "------------------------------------------------------------------------------"
-    write (unit, '(a)') "  path           test     tok/s (mean+-sd)  GB/s  %BW   I(F/B) parity"
-    write (unit, '(a)') "------------------------------------------------------------------------------"
+    write (unit, '(a)') "--------------------------------------------------------------------------------"
+    write (unit, '(a)') "  path           test     tok/s (mean+-sd)    GB/s   %BW   I(F/B) parity"
+    write (unit, '(a)') "--------------------------------------------------------------------------------"
     do i = 1, n_rows
       lbl_col = "unknown"
       if (allocated(rows(i)%label)) lbl_col = rows(i)%label
@@ -371,13 +410,163 @@ contains
       else
         pub_tag = " [n5]"
       end if
-      write (unit, '(2x,a14,1x,a7,1x,f8.1,a,f5.1,1x,f5.2,1x,f5.1,a,1x,f5.2,1x,a12,a)') &
+      write (unit, '(2x,a14,1x,a7,1x,f8.1,a,f6.1,1x,f6.2,1x,f5.1,a,1x,f5.2,1x,a12,a)') &
         lbl_col, tst_col, rows(i)%mean_tok_s, "+-", rows(i)%stdev_tok_s, &
         rows(i)%achieved_gb_s, rows(i)%bw_fraction * 100.0_real64, "%", &
         rows(i)%intensity_flop_b, par_col, trim(pub_tag)
     end do
-    write (unit, '(a)') "=============================================================================="
+    write (unit, '(a)') "================================================================================"
     status = ft_status_ok()
   end subroutine ft_bench_print_table
+
+  !> Print exact model roofline & memory-hierarchy accounting header.
+  subroutine ft_bench_print_model_header(model, acct, ctx_t, kv_dtype, unit)
+    type(ft_model_t), intent(in) :: model
+    type(ft_model_accounting_t), intent(in) :: acct
+    integer, intent(in) :: ctx_t, kv_dtype, unit
+    integer(int64) :: f_tok, b_tok
+    real(real64) :: comp_ratio
+    character(len=3) :: kv_lbl
+
+    f_tok = ft_flops_per_token(acct, ctx_t)
+    b_tok = ft_bytes_per_token(acct, ctx_t)
+    if (acct%effective_bpw > 0.0_real64) then
+      comp_ratio = 32.0_real64 / acct%effective_bpw
+    else
+      comp_ratio = 1.0_real64
+    end if
+    if (kv_dtype == FT_KV_F16) then
+      kv_lbl = "F16"
+    else
+      kv_lbl = "F32"
+    end if
+
+    write (unit, '(a)') "=============================================================================="
+    write (unit, '(a)') "FORTRANSFORMER MODEL ROOFLINE & ACCOUNTING SUMMARY"
+    write (unit, '(a)') "=============================================================================="
+    write (unit, '(a,a,a,a,a,a)') "  model          ", model%hp%name, &
+      "   arch=", model%hp%arch, "   embd=", ft_ggml_type_name(model%token_embd%ggml_type)
+    write (unit, '(a,i0,a,i0,a,i0,a,i0,a,i0,a,i0,a,i0)') "  geometry       L=", &
+      model%hp%n_layers, "  d=", model%hp%n_embd, "  H=", model%hp%n_heads, &
+      ":", model%hp%n_kv_heads, "  d_h=", model%hp%d_head, &
+      "  d_ff=", model%hp%n_ff, "  V=", model%hp%n_vocab
+    write (unit, '(a,f8.2,a,f8.2,a,f5.2,a,f4.2,a)') "  params / size  P=", &
+      real(acct%n_params, real64) / 1.0e6_real64, " M   read=", &
+      real(acct%weights_read_bytes, real64) / 1.0e6_real64, " MB   eff=", &
+      acct%effective_bpw, " bpw (", comp_ratio, "x vs F32)"
+    write (unit, '(a,f8.2,a,f8.2,a,f5.2,a)') "  work / token   F(t)=", &
+      real(f_tok, real64) / 1.0e6_real64, " MFLOP   B(t)=", &
+      real(b_tok, real64) / 1.0e6_real64, " MB   I=F/B=", &
+      real(f_tok, real64) / real(max(1_int64, b_tok), real64), " FLOP/B"
+    write (unit, '(a,a,a,f7.1,a,f8.0,a,f8.0,a)') "  crossover      kv=", kv_lbl, &
+      " (", real(acct%kv_bytes_per_pos, real64) / 1024.0_real64, " KiB/tok)   t*(FLOP)=", &
+      acct%crossover_pos, "   t*(KV)=", acct%kv_crossover_pos, " tok"
+  end subroutine ft_bench_print_model_header
+
+  !> Compute exact logit-space & softmax distribution drift metrics vs reference logits:
+  !> max|du|, RMS(du), 1 - cos(u,v), KL(p_ref || p_test) in nats, top-1 id and margin.
+  pure subroutine ft_compute_logit_drift(ref_logits, test_logits, n, label, speedup, drift)
+    real(real32), contiguous, intent(in) :: ref_logits(:), test_logits(:)
+    integer, intent(in) :: n
+    character(len=*), intent(in) :: label
+    real(real64), intent(in) :: speedup
+    type(ft_dist_drift_t), intent(out) :: drift
+    integer :: i
+    integer(int32) :: r_top1, t_top1
+    real(real32) :: r_m1, t_m1, t_m2
+    real(real64) :: d, max_d, sum_sq, dot_uv, norm_u, norm_v, cos_uv
+    real(real64) :: max_r, max_t, zr, zt, pr, pt, kl
+
+    drift%label = label
+    drift%speedup = speedup
+    if (n <= 0) return
+
+    max_d = 0.0_real64
+    sum_sq = 0.0_real64
+    dot_uv = 0.0_real64
+    norm_u = 0.0_real64
+    norm_v = 0.0_real64
+    max_r = real(ref_logits(1), real64)
+    max_t = real(test_logits(1), real64)
+    r_top1 = 0_int32; r_m1 = ref_logits(1)
+    t_top1 = 0_int32; t_m1 = test_logits(1); t_m2 = -huge(1.0_real32)
+
+    do i = 1, n
+      d = real(test_logits(i), real64) - real(ref_logits(i), real64)
+      if (abs(d) > max_d) max_d = abs(d)
+      sum_sq = sum_sq + d * d
+      dot_uv = dot_uv + real(ref_logits(i), real64) * real(test_logits(i), real64)
+      norm_u = norm_u + real(ref_logits(i), real64) * real(ref_logits(i), real64)
+      norm_v = norm_v + real(test_logits(i), real64) * real(test_logits(i), real64)
+      if (real(ref_logits(i), real64) > max_r) max_r = real(ref_logits(i), real64)
+      if (real(test_logits(i), real64) > max_t) max_t = real(test_logits(i), real64)
+      if (ref_logits(i) > r_m1) then
+        r_m1 = ref_logits(i); r_top1 = int(i - 1, int32)
+      end if
+      if (i > 1) then
+        if (test_logits(i) > t_m1) then
+          t_m2 = t_m1; t_m1 = test_logits(i); t_top1 = int(i - 1, int32)
+        else if (test_logits(i) > t_m2) then
+          t_m2 = test_logits(i)
+        end if
+      end if
+    end do
+
+    zr = 0.0_real64; zt = 0.0_real64
+    do i = 1, n
+      zr = zr + exp(real(ref_logits(i), real64) - max_r)
+      zt = zt + exp(real(test_logits(i), real64) - max_t)
+    end do
+    kl = 0.0_real64
+    do i = 1, n
+      pr = exp(real(ref_logits(i), real64) - max_r) / zr
+      if (pr > 1.0e-30_real64) then
+        pt = exp(real(test_logits(i), real64) - max_t) / zt
+        if (pt > 1.0e-300_real64) then
+          kl = kl + pr * log(pr / pt)
+        end if
+      end if
+    end do
+
+    if (norm_u > 0.0_real64 .and. norm_v > 0.0_real64) then
+      cos_uv = dot_uv / (sqrt(norm_u) * sqrt(norm_v))
+    else
+      cos_uv = 1.0_real64
+    end if
+
+    drift%max_abs       = max_d
+    drift%rms           = sqrt(sum_sq / real(n, real64))
+    drift%one_minus_cos = max(0.0_real64, 1.0_real64 - cos_uv)
+    drift%kl_div        = max(0.0_real64, kl)
+    drift%top1_id       = t_top1
+    drift%margin        = t_m1 - t_m2
+    drift%top1_match    = (t_top1 == r_top1)
+  end subroutine ft_compute_logit_drift
+
+  !> Print live logit & KL-divergence parity matrix alongside speedup vs reference.
+  subroutine ft_bench_print_drift_table(drifts, n_rows, unit)
+    type(ft_dist_drift_t), intent(in) :: drifts(:)
+    integer, intent(in) :: n_rows, unit
+    integer :: i
+    character(len=12) :: lbl
+    character(len=5) :: tag
+
+    write (unit, '(a)') "NUMERICAL PARITY & DISTRIBUTION DRIFT MATRIX (vs ref-f32kv, full vocab)"
+    write (unit, '(a)') "------------------------------------------------------------------------------"
+    write (unit, '(a)') "  path          max|dlogit|  RMS(dlogit)  1-cos      KL(p||q)   top1   margin"
+    write (unit, '(a)') "------------------------------------------------------------------------------"
+    do i = 1, n_rows
+      lbl = drifts(i)%label
+      if (drifts(i)%top1_match) then
+        tag = "MATCH"
+      else
+        tag = "DIFF "
+      end if
+      write (unit, '(2x,a12,2x,es10.3,3x,es10.3,3x,es9.2,2x,es9.2,1x,a5,1x,f6.3,1x,f4.2,a)') &
+        lbl, drifts(i)%max_abs, drifts(i)%rms, drifts(i)%one_minus_cos, &
+        drifts(i)%kl_div, tag, drifts(i)%margin, drifts(i)%speedup, "x"
+    end do
+    write (unit, '(a)') "=============================================================================="
+  end subroutine ft_bench_print_drift_table
 
 end module ft_bench

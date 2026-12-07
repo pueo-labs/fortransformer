@@ -5,7 +5,7 @@ module ft_forward
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
                        FT_ERR_INVALID_ARG, FT_ERR_LIMIT
   use ft_gguf, only: GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16, &
-                     GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, &
+                     GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q5_0, &
                      GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K
   use ft_kernels_ref, only: ft_embed_f32_ref, ft_matvec_f32_ref, ft_rmsnorm_f32_ref, &
                             ft_rope_table_ref, ft_rope_apply_normal_ref, &
@@ -13,20 +13,23 @@ module ft_forward
                             ft_attention_gqa_f16kv_ref, ft_swiglu_f32_ref, &
                             ft_residual_add_f32_ref, ft_bias_add_f32_ref, ft_argmax_f32_ref
   use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES, &
+                          FT_QK5_0, FT_Q5_0_BYTES, &
                           ft_dequant_f16_row_ref, ft_dequant_bf16_row_ref, &
                           ft_matvec_f16_ref, ft_matvec_bf16_ref, &
                           ft_dequant_q8_0_row_ref, ft_dequant_q4_0_row_ref, &
-                          ft_quantize_q8_0_ref, ft_matvec_q8_0_ref, ft_matvec_q4_0_ref
+                          ft_dequant_q5_0_row_ref, &
+                          ft_quantize_q8_0_ref, ft_matvec_q8_0_ref, &
+                          ft_matvec_q4_0_ref, ft_matvec_q5_0_ref
   use ft_kquants_ref, only: FT_QK_K, FT_Q4_K_BYTES, FT_Q5_K_BYTES, FT_Q6_K_BYTES, &
                             ft_dequant_q4_k_row_ref, ft_dequant_q5_k_row_ref, &
                             ft_dequant_q6_k_row_ref, ft_quantize_q8_k_ref, &
                             ft_matvec_q4_k_ref, ft_matvec_q5_k_ref, ft_matvec_q6_k_ref
   use ft_kernels_opt, only: ft_matvec_f32_opt, ft_matvec_f16_opt, ft_matvec_bf16_opt, &
-                            ft_matvec_q8_0_opt, ft_matvec_q4_0_opt, &
+                            ft_matvec_q8_0_opt, ft_matvec_q4_0_opt, ft_matvec_q5_0_opt, &
                             ft_matvec_q4_k_opt, ft_matvec_q5_k_opt, ft_matvec_q6_k_opt
   use ft_kernels_par, only: ft_matvec_f32_dc, ft_matvec_qkv_f32_dc, ft_matvec_gate_up_f32_dc, &
                             ft_matvec_f16_dc, ft_matvec_bf16_dc, &
-                            ft_matvec_q8_0_dc, ft_matvec_q4_0_dc, &
+                            ft_matvec_q8_0_dc, ft_matvec_q4_0_dc, ft_matvec_q5_0_dc, &
                             ft_matvec_q4_k_dc, ft_matvec_q5_k_dc, ft_matvec_q6_k_dc, &
                             ft_attention_gqa_f32_dc
   use ft_math_portable, only: ft_swiglu_portable, ft_attention_gqa_portable
@@ -86,12 +89,12 @@ contains
       return
     end if
     if (kv%n_layers /= model%hp%n_layers .or. kv%n_kv_heads /= model%hp%n_kv_heads .or. &
-        kv%d_h /= model%hp%d_head .or. kv%n_ctx /= model%hp%n_ctx) then
+        kv%d_h /= model%hp%d_head .or. kv%n_ctx <= 0 .or. kv%n_ctx > model%hp%n_ctx) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "KV cache shape does not match model")
       return
     end if
     if (ws%n_embd /= model%hp%n_embd .or. ws%n_ff /= model%hp%n_ff .or. &
-        ws%n_vocab /= model%hp%n_vocab .or. ws%n_ctx /= model%hp%n_ctx) then
+        ws%n_vocab /= model%hp%n_vocab .or. ws%n_ctx < kv%n_ctx) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "workspace shape does not match model")
       return
     end if
@@ -99,8 +102,8 @@ contains
       status = ft_status_err(FT_ERR_INVALID_ARG, "token_id out of vocabulary range")
       return
     end if
-    if (pos0 < 0 .or. pos0 >= model%hp%n_ctx) then
-      status = ft_status_err(FT_ERR_LIMIT, "position exceeds model context_length")
+    if (pos0 < 0 .or. pos0 >= kv%n_ctx) then
+      status = ft_status_err(FT_ERR_LIMIT, "position exceeds active context_length")
       return
     end if
 
@@ -159,6 +162,16 @@ contains
       if (allocated(model%layers(l)%bq)) call ft_bias_add_f32_ref(ws%q, model%layers(l)%bq, q_dim)
       if (allocated(model%layers(l)%bk)) call ft_bias_add_f32_ref(ws%k, model%layers(l)%bk, kv_dim)
       if (allocated(model%layers(l)%bv)) call ft_bias_add_f32_ref(ws%v, model%layers(l)%bv, kv_dim)
+
+      ! Qwen3 per-head QK RMSNorm (applied per head before RoPE, matching qwen3.cpp)
+      if (allocated(model%layers(l)%attn_q_norm)) then
+        call rmsnorm_heads_inplace(ws%q, model%hp%n_heads, model%hp%d_head, &
+                                   model%layers(l)%attn_q_norm, model%hp%rms_eps)
+      end if
+      if (allocated(model%layers(l)%attn_k_norm)) then
+        call rmsnorm_heads_inplace(ws%k, model%hp%n_kv_heads, model%hp%d_head, &
+                                   model%layers(l)%attn_k_norm, model%hp%rms_eps)
+      end if
 
       ! K8: RoPE (NORMAL for Llama, NEOX half-split for Qwen2) on Q and K
       if (model%hp%rope_is_neox) then
@@ -299,8 +312,8 @@ contains
       status = ft_status_err(FT_ERR_INVALID_ARG, "prompt_ids must not be empty")
       return
     end if
-    if (n_prompt > model%hp%n_ctx) then
-      status = ft_status_err(FT_ERR_LIMIT, "prompt length exceeds model context_length")
+    if (n_prompt > kv%n_ctx) then
+      status = ft_status_err(FT_ERR_LIMIT, "prompt length exceeds active context_length")
       return
     end if
 
@@ -354,9 +367,9 @@ contains
       status = ft_status_err(FT_ERR_INVALID_ARG, "max_new_tokens must be non-negative")
       return
     end if
-    if (int(n_prompt, int64) + int(max_new_tokens, int64) > int(model%hp%n_ctx, int64)) then
+    if (int(n_prompt, int64) + int(max_new_tokens, int64) > int(kv%n_ctx, int64)) then
       status = ft_status_err(FT_ERR_LIMIT, &
-        "prompt_len + max_new_tokens exceeds declared context_length")
+        "prompt_len + max_new_tokens exceeds active context_length")
       return
     end if
 
@@ -433,9 +446,9 @@ contains
       status = ft_status_err(FT_ERR_INVALID_ARG, "max_new_tokens must be non-negative")
       return
     end if
-    if (int(n_prompt, int64) + int(max_new_tokens, int64) > int(model%hp%n_ctx, int64)) then
+    if (int(n_prompt, int64) + int(max_new_tokens, int64) > int(kv%n_ctx, int64)) then
       status = ft_status_err(FT_ERR_LIMIT, &
-        "prompt_len + max_new_tokens exceeds declared context_length")
+        "prompt_len + max_new_tokens exceeds active context_length")
       return
     end if
 
@@ -549,6 +562,10 @@ contains
       row_bytes = int(emb%n_in / FT_QK4_0, int64) * int(FT_Q4_0_BYTES, int64)
       row_off = int(token_id, int64) * row_bytes + 1_int64
       call ft_dequant_q4_0_row_ref(out, emb%raw, row_off, emb%n_in, emb%is_le)
+    case (GGML_TYPE_Q5_0)
+      row_bytes = int(emb%n_in / FT_QK5_0, int64) * int(FT_Q5_0_BYTES, int64)
+      row_off = int(token_id, int64) * row_bytes + 1_int64
+      call ft_dequant_q5_0_row_ref(out, emb%raw, row_off, emb%n_in, emb%is_le)
     case (GGML_TYPE_Q4_K)
       row_bytes = int(emb%n_in / FT_QK_K, int64) * int(FT_Q4_K_BYTES, int64)
       row_off = int(token_id, int64) * row_bytes + 1_int64
@@ -588,6 +605,9 @@ contains
       case (GGML_TYPE_Q4_0)
         call ft_quantize_q8_0_ref(x, w%n_in, act_scales, act_q)
         call ft_matvec_q4_0_dc(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
+      case (GGML_TYPE_Q5_0)
+        call ft_quantize_q8_0_ref(x, w%n_in, act_scales, act_q)
+        call ft_matvec_q5_0_dc(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
       case (GGML_TYPE_Q4_K)
         call ft_quantize_q8_k_ref(x, w%n_in, qk_scales, qk_q, qk_bsums)
         call ft_matvec_q4_k_dc(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q, qk_bsums)
@@ -612,6 +632,9 @@ contains
       case (GGML_TYPE_Q4_0)
         call ft_quantize_q8_0_ref(x, w%n_in, act_scales, act_q)
         call ft_matvec_q4_0_opt(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
+      case (GGML_TYPE_Q5_0)
+        call ft_quantize_q8_0_ref(x, w%n_in, act_scales, act_q)
+        call ft_matvec_q5_0_opt(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
       case (GGML_TYPE_Q4_K)
         call ft_quantize_q8_k_ref(x, w%n_in, qk_scales, qk_q, qk_bsums)
         call ft_matvec_q4_k_opt(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q, qk_bsums)
@@ -636,6 +659,9 @@ contains
       case (GGML_TYPE_Q4_0)
         call ft_quantize_q8_0_ref(x, w%n_in, act_scales, act_q)
         call ft_matvec_q4_0_ref(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
+      case (GGML_TYPE_Q5_0)
+        call ft_quantize_q8_0_ref(x, w%n_in, act_scales, act_q)
+        call ft_matvec_q5_0_ref(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
       case (GGML_TYPE_Q4_K)
         call ft_quantize_q8_k_ref(x, w%n_in, qk_scales, qk_q, qk_bsums)
         call ft_matvec_q4_k_ref(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q, qk_bsums)
@@ -648,6 +674,29 @@ contains
       end select
     end if
   end subroutine matvec_weight_dispatch
+
+  pure subroutine rmsnorm_heads_inplace(vec, n_heads, d_h, weight, eps)
+    real(real32), contiguous, intent(inout) :: vec(:)
+    integer, intent(in) :: n_heads, d_h
+    real(real32), contiguous, intent(in) :: weight(:)
+    real(real32), intent(in) :: eps
+    integer :: h, i, base
+    real(real64) :: ss
+    real(real32) :: mean_f32, inv_rms
+
+    do h = 0, n_heads - 1
+      base = h * d_h
+      ss = 0.0_real64
+      do i = 1, d_h
+        ss = ss + real(vec(base + i), real64) * real(vec(base + i), real64)
+      end do
+      mean_f32 = real(ss / real(d_h, real64), real32)
+      inv_rms = 1.0_real32 / sqrt(mean_f32 + eps)
+      do i = 1, d_h
+        vec(base + i) = (vec(base + i) * inv_rms) * weight(i)
+      end do
+    end do
+  end subroutine rmsnorm_heads_inplace
 
   pure function vec_l2_f64(v, n) result(norm)
     real(real32), contiguous, intent(in) :: v(:)

@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="600" viewBox="0 0 820 600">
+  <rect x="1" y="1" width="818" height="598" rx="10" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+  <path d="M11 1 H809 Q819 1 819 11 V38 H1 V11 Q1 1 11 1 Z" fill="#161b22"/>
+  <line x1="1" y1="38" x2="819" y2="38" stroke="#30363d" stroke-width="1"/>
+  <circle cx="22" cy="20" r="5.5" fill="#ff5f56"/>
+  <circle cx="40" cy="20" r="5.5" fill="#ffbd2e"/>
+  <circle cx="58" cy="20" r="5.5" fill="#27c93f"/>
+  <text x="410" y="24" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">fortransformer 1.0.0-rc1 - K18 Roofline, KL Drift Matrix &amp; Multi-Core flang 23 Scaling</text>
+  <text x="20" y="66" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ fortransformer bench --compare --pp 16 --tg 32 --reps 5 stories15M-q8_0.gguf</text>
+  <text x="20" y="86" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  model          llama   arch=llama   embd=Q8_0   L=6  d=288  H=6:6  V=32000</text>
+  <text x="20" y="106" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  params / size  P=24.41 M   read=16.15 MB   eff=8.51 bpw (3.76x vs F32)</text>
+  <text x="20" y="126" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  work / token   F(t)=30.60 MFLOP  B(t)=16.61 MB  I=1.84 FLOP/B  t*(KV)=1168</text>
+  <text x="20" y="146" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">------------------------------------------------------------------------------------</text>
+  <text x="20" y="166" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  path          max|dlogit|  RMS(dlogit)  1-cos      KL(p||q)   top1   margin speed</text>
+  <text x="20" y="186" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  ref-f32kv      0.000E+00    0.000E+00    0.00E+00   0.00E+00 MATCH  0.638  1.00x</text>
+  <text x="20" y="206" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  par-f32kv      0.000E+00    0.000E+00    0.00E+00   0.00E+00 MATCH  0.638  1.55x</text>
+  <text x="20" y="226" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  opt-f16kv      3.214E-01    7.350E-02    3.46E-04   3.59E-03 MATCH  0.785  1.34x</text>
+  <text x="20" y="246" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  det-par        0.000E+00    0.000E+00    0.00E+00   0.00E+00 MATCH  0.638  1.55x</text>
+  <text x="20" y="266" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13"></text>
+  <text x="20" y="286" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">=== Multi-Core do concurrent Scaling (LLVM flang 23.1.7, Ryzen 9 5950X, 0 pragmas) ===</text>
+  <text x="20" y="306" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  Flag: flang -O3 -fopenmp -fdo-concurrent-to-openmp=host  (unchanged Fortran 2018)</text>
+  <text x="20" y="326" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  model                      quant    1T tok/s  4T tok/s  8T tok/s 16T tok/s  scale</text>
+  <text x="20" y="346" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  stories260K (gfortran opt) F32       13781.8      -         -         -    4.0x R2</text>
+  <text x="20" y="366" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  stories15M-q4_0 (gfortran) Q4_0        204.6      -         -         -    1.03x R2</text>
+  <text x="20" y="386" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  stories15M-q8_0            Q8_0        213.9    722.2     779.8     888.2   4.15x</text>
+  <text x="20" y="406" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  smollm2-135m-instruct      Q8_0         25.6     72.1     104.8      99.9   4.09x</text>
+  <text x="20" y="426" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  qwen2.5-0.5b-instruct      Q4_K_M        3.2     11.0      15.7      18.6   5.81x</text>
+  <text x="20" y="446" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  Qwen3-0.6B-Q4_K_M          Q4_K_M        1.9      6.2       9.3      11.7   6.16x</text>
+  <text x="20" y="466" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  Qwen3-0.6B-Q8_0            Q8_0          5.9     18.6      27.8      27.8   4.71x</text>
+  <text x="20" y="486" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13"></text>
+  <text x="20" y="506" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  Peak DRAM bandwidth: 17.74 GB/s (43.6% of STREAM triad) on Qwen3-0.6B-Q8_0 (8T)</text>
+  <text x="20" y="526" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  All rows r=5 reps, sample stdev (n-1), parity verified live. Zero external libs.</text>
+  <line x1="20" y1="566" x2="800" y2="566" stroke="#21262d" stroke-width="1"/>
+  <text x="20" y="586" fill="#6e7681" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11">AMD Ryzen 9 5950X | gfortran 16.2.0 &amp; flang 23.1.7 | llama.cpp b13043 R2 Oracle</text>
+</svg>

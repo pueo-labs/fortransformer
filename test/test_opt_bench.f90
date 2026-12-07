@@ -13,10 +13,11 @@ program test_opt_bench
   use ft_gguf, only: GGML_TYPE_Q4_K, GGML_TYPE_Q6_K
   use ft_kernels_ref, only: ft_matvec_f32_ref, ft_argmax_f32_ref
   use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES, &
+                          FT_QK5_0, FT_Q5_0_BYTES, &
                           ft_quantize_q8_0_ref, ft_quantize_q8_0_bytes_ref, &
-                          ft_quantize_q4_0_bytes_ref, &
+                          ft_quantize_q4_0_bytes_ref, ft_quantize_q5_0_bytes_ref, &
                           ft_matvec_f16_ref, ft_matvec_bf16_ref, &
-                          ft_matvec_q8_0_ref, ft_matvec_q4_0_ref
+                          ft_matvec_q8_0_ref, ft_matvec_q4_0_ref, ft_matvec_q5_0_ref
   use ft_kquants_ref, only: FT_QK_K, FT_Q4_K_BYTES, FT_Q5_K_BYTES, FT_Q6_K_BYTES, &
                             ft_quantize_q8_k_ref, &
                             ft_pack_q4_k_block_ref, ft_pack_q5_k_block_ref, &
@@ -25,7 +26,7 @@ program test_opt_bench
   use ft_kernels_opt, only: ft_opt_f32_m_omega, ft_opt_q_m_omega, &
                             ft_matvec_f32_opt, ft_matmul_f32_opt, &
                             ft_matvec_f16_opt, ft_matvec_bf16_opt, &
-                            ft_matvec_q8_0_opt, ft_matvec_q4_0_opt, &
+                            ft_matvec_q8_0_opt, ft_matvec_q4_0_opt, ft_matvec_q5_0_opt, &
                             ft_matvec_q4_k_opt, ft_matvec_q5_k_opt, ft_matvec_q6_k_opt
   use ft_kv_cache, only: FT_KV_F32, FT_KV_F16, ft_kv_cache_t, &
                          ft_kv_cache_init, ft_kv_cache_reset, ft_kv_cache_free
@@ -34,9 +35,10 @@ program test_opt_bench
   use ft_forward, only: ft_prefill_ref
   use ft_parity, only: ft_t2_matvec_bound
   use ft_bench, only: ft_model_accounting_t, ft_stream_result_t, &
-                      ft_bench_stats_t, ft_bench_row_t, &
+                      ft_bench_stats_t, ft_bench_row_t, ft_dist_drift_t, &
                       ft_model_account, ft_flops_per_token, ft_bytes_per_token, &
-                      ft_stream_probe, ft_bench_compute_stats, ft_bench_print_table
+                      ft_stream_probe, ft_bench_compute_stats, ft_bench_print_table, &
+                      ft_compute_logit_drift
   use ft_fixture_gen, only: ft_gen_synthetic_llama_f32_gguf, &
                             ft_gen_synthetic_llama_quant_gguf, &
                             ft_gen_synthetic_qwen2_gguf
@@ -159,6 +161,7 @@ contains
     integer(int32) :: ak_bs((N_IN / FT_QK_K) * 16)
     integer(int8) :: w_q8((N_IN / FT_QK8_0) * FT_Q8_0_BYTES * N_OUT)
     integer(int8) :: w_q4((N_IN / FT_QK4_0) * FT_Q4_0_BYTES * N_OUT)
+    integer(int8) :: w_q5((N_IN / FT_QK5_0) * FT_Q5_0_BYTES * N_OUT)
     integer(int8) :: w_q4k((N_IN / FT_QK_K) * FT_Q4_K_BYTES * N_OUT)
     integer(int8) :: w_q5k((N_IN / FT_QK_K) * FT_Q5_K_BYTES * N_OUT)
     integer(int8) :: w_q6k((N_IN / FT_QK_K) * FT_Q6_K_BYTES * N_OUT)
@@ -174,6 +177,8 @@ contains
       call ft_quantize_q8_0_bytes_ref(w(:, j), N_IN, w_q8, roff, .true.)
       roff = int(j - 1, int64) * int((N_IN / FT_QK4_0) * FT_Q4_0_BYTES, int64) + 1_int64
       call ft_quantize_q4_0_bytes_ref(w(:, j), N_IN, w_q4, roff, .true.)
+      roff = int(j - 1, int64) * int((N_IN / FT_QK5_0) * FT_Q5_0_BYTES, int64) + 1_int64
+      call ft_quantize_q5_0_bytes_ref(w(:, j), N_IN, w_q5, roff, .true.)
       do sb = 0, N_IN / FT_QK_K - 1
         roff = int((j - 1) * (N_IN / FT_QK_K) + sb, int64) * int(FT_Q4_K_BYTES, int64) + 1_int64
         call ft_pack_q4_k_block_ref(w(sb * FT_QK_K + 1:(sb + 1) * FT_QK_K, j), w_q4k, roff, .true.)
@@ -220,6 +225,21 @@ contains
       max_q_err = max(max_q_err, abs(real(y_opt(j), real64) - real(y_ref(j), real64)))
       if (abs(real(y_opt(j), real64) - real(y_ref(j), real64)) > bound) then
         error stop "FAIL: Q4_0 opt violated T2 block bound"
+      end if
+    end do
+
+    ! Q5_0
+    call ft_matvec_q5_0_ref(y_ref, w_q5, N_IN, N_OUT, .true., a8_sc, a8_q)
+    call ft_matvec_q5_0_opt(y_opt, w_q5, N_IN, N_OUT, .true., a8_sc, a8_q)
+    do j = 1, N_OUT
+      s_abs = 0.0_real64
+      do i = 1, N_IN
+        s_abs = s_abs + abs(real(w(i, j), real64) * real(x(i), real64))
+      end do
+      bound = ft_t2_matvec_bound(nb32, ft_opt_q_m_omega(nb32), s_abs * 1.15_real64)
+      max_q_err = max(max_q_err, abs(real(y_opt(j), real64) - real(y_ref(j), real64)))
+      if (abs(real(y_opt(j), real64) - real(y_ref(j), real64)) > bound) then
+        error stop "FAIL: Q5_0 opt violated T2 block bound"
       end if
     end do
 
@@ -343,7 +363,9 @@ contains
     type(ft_stream_result_t) :: sres
     type(ft_bench_stats_t) :: bstats
     type(ft_bench_row_t) :: rows(2), bad_row(1)
+    type(ft_dist_drift_t) :: d0, d1
     type(ft_status_t) :: st
+    real(real32) :: lr(4), lt(4)
     real(real64) :: rates(5), exp_sd
     integer(int64) :: f_tok, b_tok
 
@@ -409,6 +431,21 @@ contains
 
     call ft_bench_print_table(rows, 2, sres, output_unit, st)
     if (.not. ft_is_ok(st)) error stop "FAIL: valid bench table print"
+
+    ! Verify ft_compute_logit_drift (exact identity + non-zero KL/cosine drift)
+    lr = [1.0_real32, 3.0_real32, 0.5_real32, -1.0_real32]
+    lt = [1.0_real32, 3.0_real32, 0.5_real32, -1.0_real32]
+    call ft_compute_logit_drift(lr, lt, 4, "ident", 1.0_real64, d0)
+    if (d0%max_abs > 1.0e-12_real64 .or. d0%kl_div > 1.0e-12_real64 .or. &
+        .not. d0%top1_match .or. d0%top1_id /= 1_int32) then
+      error stop "FAIL: ft_compute_logit_drift identity check"
+    end if
+    lt(2) = 2.5_real32
+    call ft_compute_logit_drift(lr, lt, 4, "shifted", 1.5_real64, d1)
+    if (abs(d1%max_abs - 0.5_real64) > 1.0e-6_real64 .or. d1%kl_div <= 0.0_real64 .or. &
+        .not. d1%top1_match .or. abs(d1%margin - 1.5_real32) > 1.0e-6_real64) then
+      error stop "FAIL: ft_compute_logit_drift shifted check"
+    end if
 
     call ft_model_free(m)
     call remove_if_exists(P_ACC)

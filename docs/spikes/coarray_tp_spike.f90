@@ -6,7 +6,7 @@
 !>     gfortran -std=f2018 -O2 -Wall -Wextra -Werror -fcoarray=single docs/spikes/coarray_tp_spike.f90 -o /tmp/coarray_tp
 !>     /tmp/coarray_tp
 !>   GCC 16 native shared-memory coarrays (multi-core):
-!>     gfortran -std=f2018 -O3 -fcoarray=shared docs/spikes/coarray_tp_spike.f90 -o /tmp/coarray_tp
+!>     gfortran -std=f2018 -O3 -fcoarray=lib -lcaf_shmem docs/spikes/coarray_tp_spike.f90 -o /tmp/coarray_tp
 !>     GFORTRAN_NUM_IMAGES=4 /tmp/coarray_tp
 !>
 !> Key design point (docs/math/05-cost.md Section 5.6):

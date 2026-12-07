@@ -35,3 +35,9 @@ Verified terminal output cards captured directly from CI runs on GCC 16.2.0 and 
 ## Waves 9, 11 and 12: Multi-core `do concurrent`, `xoshiro128**`, portable `exp` and reproducibility
 
 ![fortransformer Waves 9, 11 and 12 parallelism, sampling and reproducibility checks](screenshots/wave12-repro-full.svg)
+
+## Wave 13: Real open-weight GGUF parity, QoL tokenizer tools, KL drift and multi-core `flang 23` scaling
+
+![fortransformer Wave 13 real open-weight GGUF parity and tokenizer conformance](screenshots/wave13-real-models.svg)
+
+![fortransformer Wave 13 K18 roofline, KL drift matrix and multi-core flang 23 scaling](screenshots/wave13-bench-compare.svg)

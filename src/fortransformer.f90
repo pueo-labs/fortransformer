@@ -51,9 +51,11 @@ module fortransformer
                        ft_compare_logits, ft_t2_matvec_bound, &
                        ft_tie_class_name, ft_parity_print_report
   use ft_bench, only: ft_model_accounting_t, ft_stream_result_t, &
-                      ft_bench_stats_t, ft_bench_row_t, &
+                      ft_bench_stats_t, ft_bench_row_t, ft_dist_drift_t, &
                       ft_model_account, ft_flops_per_token, ft_bytes_per_token, &
-                      ft_stream_probe, ft_bench_compute_stats, ft_bench_print_table
+                      ft_stream_probe, ft_bench_compute_stats, ft_bench_print_table, &
+                      ft_bench_print_model_header, ft_compute_logit_drift, &
+                      ft_bench_print_drift_table
   use ft_kernels_par, only: ft_repack_w_gpu_f32, ft_matvec_f32_gpu_dc
   implicit none
   private
@@ -102,9 +104,11 @@ module fortransformer
             ft_compare_logits, ft_t2_matvec_bound, &
             ft_tie_class_name, ft_parity_print_report
   public :: ft_model_accounting_t, ft_stream_result_t, &
-            ft_bench_stats_t, ft_bench_row_t, &
+            ft_bench_stats_t, ft_bench_row_t, ft_dist_drift_t, &
             ft_model_account, ft_flops_per_token, ft_bytes_per_token, &
-            ft_stream_probe, ft_bench_compute_stats, ft_bench_print_table
+            ft_stream_probe, ft_bench_compute_stats, ft_bench_print_table, &
+            ft_bench_print_model_header, ft_compute_logit_drift, &
+            ft_bench_print_drift_table
   public :: ft_repack_w_gpu_f32, ft_matvec_f32_gpu_dc
 
   character(len=*), parameter :: version = "1.0.0-rc1"

@@ -5,15 +5,18 @@ program test_quant
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use ft_kinds, only: int8, int32, int64, real32, real64
   use ft_status, only: ft_status_t, ft_is_ok, FT_ERR_INVALID_ARG
-  use ft_bytes, only: ft_i8_from_u8
+  use ft_bytes, only: ft_i8_from_u8, ft_encode_u32
   use ft_f16, only: ft_f16_encode_bytes
   use ft_gguf, only: GGML_TYPE_Q8_0, GGML_TYPE_Q4_0
-  use ft_quant_ref, only: FT_Q8_0_BYTES, FT_Q4_0_BYTES, &
+  use ft_quant_ref, only: FT_Q8_0_BYTES, FT_Q4_0_BYTES, FT_Q5_0_BYTES, &
                           ft_dequant_q8_0_row_ref, ft_dequant_q4_0_row_ref, &
+                          ft_dequant_q5_0_row_ref, &
                           ft_quantize_q8_0_ref, ft_quantize_q8_0_bytes_ref, &
-                          ft_quantize_q4_0_bytes_ref, &
+                          ft_quantize_q4_0_bytes_ref, ft_quantize_q5_0_bytes_ref, &
                           ft_block_isum_q8_0_q8_0_ref, ft_block_isum_q4_0_q8_0_ref, &
-                          ft_vec_dot_q8_0_q8_0_ref, ft_vec_dot_q4_0_q8_0_ref
+                          ft_block_isum_q5_0_q8_0_ref, &
+                          ft_vec_dot_q8_0_q8_0_ref, ft_vec_dot_q4_0_q8_0_ref, &
+                          ft_vec_dot_q5_0_q8_0_ref
   use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_init, ft_kv_cache_reset, ft_kv_cache_free
   use ft_model, only: ft_model_t, ft_workspace_t, ft_model_load, ft_model_free, &
                       ft_workspace_init, ft_workspace_free
@@ -23,10 +26,11 @@ program test_quant
 
   call test_q8_0_ties_and_subnormal_scale()
   call test_q4_0_nibble_order()
+  call test_q5_0_bit_layout_and_dot()
   call test_k6_exact_dots_and_neg128_corner()
   call test_end_to_end_quantized_models()
 
-  print '(a)', "test_quant: all Wave 4 Q8_0/Q4_0 kernel and end-to-end checks passed"
+  print '(a)', "test_quant: all Wave 4 Q8_0/Q4_0/Q5_0 kernel and end-to-end checks passed"
 
 contains
 
@@ -155,6 +159,61 @@ contains
     call assert_bits_eq(out_be(5), -4.0_real32, "Q4_0 extreme -4.0 exact round-trip")
     call assert_bits_eq(out_be(21), 2.0_real32, "Q4_0 +2.0 exact round-trip")
   end subroutine test_q4_0_nibble_order
+
+  !> K2/K6: Verify exact Q5_0 5-bit layout (qh bit 0..15 -> elems 1..16, bit 16..31 -> 17..32),
+  !> LE == BE decode, encode/decode round-trip, and exact T0 fused Q5_0 x Q8_0 dot product.
+  subroutine test_q5_0_bit_layout_and_dot()
+    integer(int8) :: raw_le(FT_Q5_0_BYTES), raw_be(FT_Q5_0_BYTES), act_q(32)
+    real(real32) :: out_le(32), out_be(32), act_sc(1), got, expected
+    integer :: j
+    integer(int32) :: lo, hi, q0, q1, packed, isum, exp_isum
+    integer(int64) :: qh
+
+    call ft_f16_encode_bytes(0.25_real32, raw_le, 1_int64, .true.)
+    call ft_f16_encode_bytes(0.25_real32, raw_be, 1_int64, .false.)
+    qh = 0_int64
+    exp_isum = 0_int32
+    do j = 0, 15
+      q0 = j          ! 0..15 -> signed -16..-1 (high bit 0)
+      q1 = 16 + j     ! 16..31 -> signed 0..+15 (high bit 1, tests bit 31 too!)
+      lo = iand(q0, 15_int32)
+      hi = iand(q1, 15_int32)
+      packed = ior(lo, ishft(hi, 4))
+      raw_le(7 + j) = ft_i8_from_u8(packed)
+      raw_be(7 + j) = ft_i8_from_u8(packed)
+      qh = ior(qh, ishft(1_int64, j + 16))
+      act_q(j + 1)  = 3_int8
+      act_q(j + 17) = -2_int8
+      exp_isum = exp_isum + (q0 - 16_int32) * 3_int32 + (q1 - 16_int32) * (-2_int32)
+    end do
+    call ft_encode_u32(qh, raw_le, 3_int64, .true.)
+    call ft_encode_u32(qh, raw_be, 3_int64, .false.)
+
+    call ft_dequant_q5_0_row_ref(out_le, raw_le, 1_int64, 32, .true.)
+    call ft_dequant_q5_0_row_ref(out_be, raw_be, 1_int64, 32, .false.)
+    do j = 1, 16
+      call assert_bits_eq(out_le(j), 0.25_real32 * real(j - 17, real32), "Q5_0 low half")
+      call assert_bits_eq(out_le(j + 16), 0.25_real32 * real(j - 1, real32), "Q5_0 high half")
+      call assert_bits_eq(out_le(j), out_be(j), "Q5_0 LE == BE low")
+      call assert_bits_eq(out_le(j + 16), out_be(j + 16), "Q5_0 LE == BE high")
+    end do
+
+    isum = ft_block_isum_q5_0_q8_0_ref(raw_le, 1_int64, act_q, 0, .true.)
+    if (isum /= exp_isum) error stop "FAIL: Q5_0 exact integer block sum"
+    act_sc(1) = 0.5_real32
+    got = ft_vec_dot_q5_0_q8_0_ref(raw_le, 1_int64, act_sc, act_q, 32, .true.)
+    expected = (0.25_real32 * 0.5_real32) * real(exp_isum, real32)
+    call assert_bits_eq(got, expected, "Q5_0 fused dot")
+
+    ! Encode + decode preserves extreme -16*d and +15*d
+    out_le = 0.0_real32
+    out_le(3)  = -8.0_real32
+    out_le(32) = 7.5_real32
+    call ft_quantize_q5_0_bytes_ref(out_le, 32, raw_le, 1_int64, .true.)
+    call ft_dequant_q5_0_row_ref(out_be, raw_le, 1_int64, 32, .true.)
+    call assert_bits_eq(out_be(3), -8.0_real32, "Q5_0 extreme -8.0 round-trip")
+    call assert_bits_eq(out_be(32), 7.5_real32, "Q5_0 extreme +7.5 round-trip")
+  end subroutine test_q5_0_bit_layout_and_dot
 
   !> K6: Exact T0 integer block sums, -128 * -128 corner (524,288), and exact float combine.
   subroutine test_k6_exact_dots_and_neg128_corner()

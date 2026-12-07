@@ -2,7 +2,7 @@
 
 A transformer inference engine written in 100% standard Fortran: a deeply crafted passion project built to honor seven decades of numerical Fortran with a modern take. Verified against llama.cpp, run on every CPU and GPU its compilers can target, and kept small enough to read end to end.
 
-**Status: Release candidate (`1.0.0-rc1`): full offline engine, library and verification suite complete.** All core waves (Waves 1 through 9, 11, and 12, plus Wave 10/13 offload and library harnesses) are implemented and verified in 100% standard Fortran 2018 with zero external dependencies: GGUF v3 LE/BE & split inspector (`info`), UTF-8, SentencePiece & Byte-level BPE tokenizers (`tokenize`), ChatML & Llama-3 templates, Llama & Qwen2 inference across `F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q4_K`, `Q5_K`, and `Q6_K` weights with `F32` or `F16` KV cache (`--kv-f16`), T2-verified single-core optimized kernels (`--opt`), deterministic `do concurrent` multi-core and GPU-coalesced kernels (`--par`), K18 benchmark & STREAM bandwidth probe (`bench`), `xoshiro128**` RNG and K14 sampling (`run`, interactive `chat`, `--plain` screen-reader mode), and engine-owned `<= 1 ulp` portable `exp` (`--deterministic`). Every commit passes strict `-std=f2018 -Wall -Wextra -Werror`, static language-rule checks, out-of-tree `fpm` library consumer qualification, and `0` array-temporary warnings. Hardware oracle and GPU benchmark runs remain open for target Linux/GPU boxes; see [ROADMAP.md](ROADMAP.md) and [docs/benchmarks.md](docs/benchmarks.md).
+**Status: Release candidate (`1.0.0-rc1`): full CPU engine, reusable `fpm` library, multi-core `do concurrent`, and pinned `llama.cpp` oracle verification complete.** Built in 100% standard Fortran 2018 with zero external dependencies, zero C, and zero OpenMP pragmas in source: GGUF v3 LE/BE & split inspector with `quant_mix` (`info`), SentencePiece & Byte-level BPE tokenizers with QoL utilities (`tokenize --ids|--count|--decode|--vocab|--file`), ChatML & Llama-3 templates, **Llama, Qwen2, and Qwen3 (per-head QK-Norm)** inference across `F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q5_0`, `Q4_K`, `Q5_K`, and `Q6_K` weights with `F32` or `F16` KV cache (`--kv-f16`) and configurable `--ctx`, T2/T0-verified optimized (`--opt`) and multi-core `do concurrent` (`--par`) kernels, K18 roofline & KL-divergence benchmark suite (`bench --compare`), `xoshiro128**` RNG and K14 sampling (`run`, interactive `chat`, `--plain`), and `<= 1 ulp` portable `exp` (`--deterministic`). Verified offline in CI and live against pinned `llama.cpp` `b13043` R2 across 7 real open-weight GGUFs (`stories260K` through `Qwen3-0.6B`) on both `gfortran 16.2.0` and LLVM `flang 23.1.7` (1 to 16 threads). GPU offload spikes (Wave 10: `#13`, `#14`, `#15`) and package publishing (`#35`) remain open; see [ROADMAP.md](ROADMAP.md), [docs/parity.md](docs/parity.md), and [docs/benchmarks.md](docs/benchmarks.md).
 
 ```
 > be FORTRAN
@@ -85,30 +85,45 @@ What that means in practice:
 
 ## Support matrix
 
-Nothing below is implemented or measured yet. The flags come from each vendor's documentation as read on 6 December 2026, and they are starting points for per-backend spikes in [ROADMAP.md](ROADMAP.md), not claims. Sources and caveats are in [docs/research.md](docs/research.md), section 8.
+Verified CPU rows were measured on an AMD Ryzen 9 5950X (Linux x86-64 WSL2) with unchanged standard Fortran 2018 source; full methodology, SHA-256 hashes, spread, KL divergence, and parity receipts live in [docs/benchmarks.md](docs/benchmarks.md) and [docs/parity.md](docs/parity.md). Unmeasured backend flags come from vendor documentation (see [docs/research.md](docs/research.md), section 8).
 
 | Backend | Compiler | Flags (compile and link only) | Status |
 |---|---|---|---|
-| x86-64 CPU (AVX2, AVX-512) | gfortran, ifx, nvfortran, Flang | `-O3`, plus `-march=native` or an `x86-64-v3`/`x86-64-v4` level; vendor equivalents | planned |
-| ARM64 CPU (Apple M-series, Grace, Ampere) | gfortran, nvfortran, Flang | `-O3 -mcpu=native` (or `-mcpu=neoverse-v2` for Grace) | planned |
-| Multi-core CPU | gfortran, ifx, nvfortran, Flang | per compiler, see the Wave 9 spike: for example ifx `-parallel`, nvfortran `-stdpar=multicore`, Flang `-fopenmp -fdo-concurrent-to-openmp=host` | planned |
-| NVIDIA GPU (including DGX Spark GB10) | nvfortran | `-stdpar=gpu`, optional `-gpu=ccXY`, `-gpu=mem:managed` or `-gpu=mem:unified` | planned |
-| AMD GPU (Instinct, and Strix Halo gfx1151 if it works) | amdflang (AMD pre-production Flang drops) | `-fopenmp -fdo-concurrent-to-openmp=device --offload-arch=<gfx>`, `HSA_XNACK=1` at run time for unified memory | planned, unverified |
-| Intel GPU | ifx (2026.2) | `-fiopenmp -fopenmp-targets=spir64 -fopenmp-target-do-concurrent` | planned, unverified |
-| gfortran GPU offload of `do concurrent` | gfortran | none in GCC 16; a patch series proposing one was posted in November 2026 | not available |
-| Apple GPU | none supported; LFortran has an experimental `--gpu=metal` | not a goal until a supported compiler can build the engine | not planned |
+| x86-64 CPU (single-core) | `gfortran 16.2.0`, `flang 23.1.7` | `-std=f2018 -O3 -funroll-loops` (gfortran) / `-O3` (Flang) | **verified** (up to `4.0x` vs scalar `llama.cpp` R2 on F32; `1.03x` on Q4_0; `0.61x-0.80x` on Q8_0/K-quant) |
+| Multi-core CPU (`do concurrent`) | LLVM `flang 23.1.7` | `-O3 -fopenmp -fdo-concurrent-to-openmp=host` (zero pragmas in source) | **verified** (`4.1x-6.2x` scaling on 16 cores; `27.8 tok/s` `Qwen3-0.6B-Q8_0`, `104.8 tok/s` `SmolLM2-135M`, `888.2 tok/s` `stories15M-q8_0`) |
+| Multi-core CPU (coarrays / other) | `gfortran 16.2.0`, `ifx`, `nvfortran` | `gfortran -fcoarray=lib -lcaf_shmem`; `ifx -parallel`; `nvfortran -stdpar=multicore` | spike harness tested (`-fcoarray=single`); `libcaf_shmem`/vendor CPUs pending host |
+| ARM64 CPU (Apple M-series, Grace, Ampere) | `gfortran`, `nvfortran`, `flang` | `-O3 -mcpu=native` | planned |
+| NVIDIA GPU (including DGX Spark GB10) | `nvfortran` | `-stdpar=gpu`, `-gpu=mem:managed` or `-gpu=mem:unified` | open spike ([#13](https://github.com/pueo-labs/fortransformer/issues/13)) |
+| AMD GPU (Instinct, Strix Halo gfx1151) | `amdflang` | `-fopenmp -fdo-concurrent-to-openmp=device --offload-arch=<gfx>`, `HSA_XNACK=1` | open spike ([#14](https://github.com/pueo-labs/fortransformer/issues/14)) |
+| Intel GPU | `ifx` | `-fiopenmp -fopenmp-targets=spir64 -fopenmp-target-do-concurrent` | open spike ([#15](https://github.com/pueo-labs/fortransformer/issues/15)) |
+| gfortran GPU offload of `do concurrent` | `gfortran` | none in GCC 16 | not available |
+| Apple GPU | none supported | not a goal until a supported compiler can build the engine | not planned |
+
+## Measured highlights (Ryzen 9 5950X, pinned `llama.cpp` `b13043` R2 oracle)
+
+All numbers below are quoted verbatim from [docs/benchmarks.md](docs/benchmarks.md) (`r = 5` reps, sample stdev `n - 1`, same `.gguf` file and machine, 100% standard Fortran 2018):
+
+| Model (real open-weight GGUF) | Quant / Arch | `fortransformer` 1T (tg tok/s) | `flang 23` 16T `do concurrent` (tg tok/s) | `llama.cpp` R2 1T (tg tok/s) | Parity vs `b13043` R2 |
+|---|---|---:|---:|---:|---|
+| `stories260K.gguf` | F32 Llama (8:4 GQA) | **13781.8** (`gfortran --opt`) | - | 3429.0 | 48/48 exact (`KL=2.24e-13`) |
+| `stories15M-q4_0.gguf` | Q4_0+Q8_0 Llama | **204.6** (`gfortran --par`) | - | 198.8 | 48/48 exact (T0) |
+| `stories15M-q8_0.gguf` | Q8_0 Llama | 226.2 (`gfortran --par`) | **888.2 +- 36.2** (`4.15x`) | 318.8 | 48/48 exact (T0) |
+| `smollm2-135m-instruct-q8_0.gguf` | Q8_0 Llama (9:3 GQA) | 27.2 (`gfortran --opt`) | **104.8 +- 19.3** (8T, `4.09x`) | 40.2 | 32/32 exact (T0) |
+| `qwen2.5-0.5b-instruct-q4_k_m.gguf` | Q4_K_M Qwen2 (mixed Q5_0/K-quant) | 3.2 (`flang 1T`) | **16.4 +- 3.9** (`18.6 pp`, `5.81x`) | 4.00 | 100% exact (`ref == opt == par == R2`) |
+| `Qwen3-0.6B-Q4_K_M.gguf` | Q4_K_M Qwen3 (QK-Norm, 16:8 GQA) | 1.9 (`flang 1T`) | **11.7 +- 0.3** (`6.16x`) | 3.09 | 32/32 exact (`gfortran == flang 1T/16T == R2`) |
+| `Qwen3-0.6B-Q8_0.gguf` | Q8_0 Qwen3 (QK-Norm, 16:8 GQA) | 5.9 (`flang 1T`) | **27.8 +- 2.1** (`17.74 GB/s`, `4.71x`) | 8.79 | `ref == opt == par`; see [docs/parity.md](docs/parity.md) |
 
 ## Latest validation screenshots
 
-Highlights captured from CI runs on GCC 16.2.0 and fpm 0.14.0 (vector terminal cards; see [docs/screenshots.md](docs/screenshots.md) for the complete wave-by-wave gallery):
+Curated highlights (max 4 cards; vector SVGs rendered in pure Fortran 2018; see [docs/screenshots.md](docs/screenshots.md) for the complete wave-by-wave gallery):
 
 ![fortransformer Wave 1 GGUF v3 inspector output](docs/screenshots/wave1-gguf-info.svg)
 
 ![fortransformer Wave 6 and 7 F16/BF16 weights, F16 KV cache and K-quants](docs/screenshots/wave7-kquants.svg)
 
-![fortransformer Wave 8 T2-verified optimized kernels and K18 benchmark receipt](docs/screenshots/wave8-opt-bench.svg)
+![fortransformer Wave 13 real open-weight GGUF parity and tokenizer conformance](docs/screenshots/wave13-real-models.svg)
 
-![fortransformer Waves 9, 11 and 12 parallelism, sampling and reproducibility checks](docs/screenshots/wave12-repro-full.svg)
+![fortransformer Wave 13 K18 roofline, KL drift matrix and multi-core flang 23 scaling](docs/screenshots/wave13-bench-compare.svg)
 
 ## Build
 
@@ -124,10 +139,19 @@ CLI subcommands (all 100% offline, zero network calls):
 
 ```
 fortransformer info [--split] <model.gguf>
-fortransformer tokenize [--no-bos] [--special] <model.gguf> <text>
-fortransformer run [--max-tokens N] [--temp T] [--seed S] [--kv-f16] [--opt|--par] [--deterministic] [--plain] <model.gguf> <prompt>
-fortransformer chat [--chat chatml|llama3] [--system MSG] [--temp T] [--seed S] [--plain] <model.gguf>
-fortransformer bench [--pp N] [--tg M] [--reps R] [--kv-f16] [--opt|--par] <model.gguf>
+fortransformer tokenize [--bos|--no-bos] [--special] [--ids|--count] [--file] <model.gguf> <text|file>
+fortransformer tokenize --decode [--special] <model.gguf> <id1,id2,...>
+fortransformer tokenize --vocab <model.gguf> <id|substring>
+fortransformer run [--max-tokens N] [--ctx C] [--temp T] [--seed S] [--kv-f16] [--opt|--par] [--deterministic] [--plain] <model.gguf> <prompt>
+fortransformer chat [--chat chatml|llama3] [--system MSG] [--ctx C] [--temp T] [--seed S] [--plain] <model.gguf>
+fortransformer bench [--pp N] [--tg M] [--reps R] [--kv-f16] [--opt|--par|--compare] <model.gguf>
+```
+
+Use as a reusable `fpm` library in another Fortran project (see [#35](https://github.com/pueo-labs/fortransformer/issues/35) for registry publishing):
+
+```toml
+[dependencies]
+fortransformer = { git = "https://github.com/pueo-labs/fortransformer" }
 ```
 
 ## Documentation

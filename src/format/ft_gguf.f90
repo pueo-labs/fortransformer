@@ -376,7 +376,10 @@ contains
       return
     end if
 
-    if (info%data_offset > info%file_size) then
+    if (info%tensor_count == 0_int64 .and. info%data_offset > info%file_size) then
+      ! Metadata-only / vocab-only GGUF files omit trailing tensor alignment padding.
+      info%data_offset = info%header_end
+    else if (info%data_offset > info%file_size) then
       status = ft_status_err(FT_ERR_TRUNCATED, &
         "file truncated inside tensor alignment padding")
       call fail_inspect(stream, info)
@@ -1670,7 +1673,8 @@ contains
     character(len=26) :: name_col
     character(len=16) :: shape_col
     character(len=6) :: type_col
-    integer(int64) :: i, ival, vocab_len
+    integer(int64) :: i, ival, vocab_len, type_counts(0:30)
+    integer(int32) :: gt
     real(real64) :: rval
     logical :: found
 
@@ -1725,20 +1729,35 @@ contains
     call ft_gguf_get_array_len(info, "tokenizer.ggml.tokens", vocab_len, found)
     if (found) write (unit, '(a,i0)') "  vocab_size     ", vocab_len
 
-    write (unit, '(a)') "------------------------------------------------------------------------------"
-    write (unit, '(a)') "  #   name                       shape (ne[0]..)  type   bytes    rel     abs"
-    write (unit, '(a)') "------------------------------------------------------------------------------"
+    if (info%tensor_count > 0_int64) then
+      type_counts = 0_int64
+      do i = 1_int64, info%tensor_count
+        gt = info%tensors(i)%ggml_type
+        if (gt >= 0_int32 .and. gt <= 30_int32) type_counts(gt) = type_counts(gt) + 1_int64
+      end do
+      write (unit, '(a)', advance='no') "  quant_mix     "
+      do gt = 0_int32, 30_int32
+        if (type_counts(gt) > 0_int64) then
+          write (unit, '(1x,a,a,i0)', advance='no') ft_ggml_type_name(gt), ":", type_counts(gt)
+        end if
+      end do
+      write (unit, '(a)') ""
+    end if
+
+    write (unit, '(a)') "--------------------------------------------------------------------------------------------"
+    write (unit, '(a)') "   #  name                       shape (ne[0]..)  type         bytes          rel          abs"
+    write (unit, '(a)') "--------------------------------------------------------------------------------------------"
     do i = 1_int64, info%tensor_count
       tname = ft_ggml_type_name(info%tensors(i)%ggml_type)
       shape_str = format_shape(info%tensors(i)%n_dims, info%tensors(i)%dims)
       name_col = info%tensors(i)%name
       shape_col = shape_str
       type_col = tname
-      write (unit, '(1x,i3,2x,a26,1x,a16,1x,a6,1x,i7,1x,i6,1x,i7)') &
+      write (unit, '(1x,i4,2x,a26,1x,a16,1x,a6,1x,i12,1x,i12,1x,i12)') &
         i, name_col, shape_col, type_col, info%tensors(i)%n_bytes, &
         info%tensors(i)%rel_offset, info%tensors(i)%abs_offset
     end do
-    write (unit, '(a)') "=============================================================================="
+    write (unit, '(a)') "============================================================================================"
   end subroutine ft_gguf_print_info
 
   pure function format_shape(n_dims, dims) result(text)
