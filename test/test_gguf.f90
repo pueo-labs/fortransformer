@@ -22,10 +22,12 @@ program test_gguf
                             ft_gen_synthetic_gguf_tight, &
                             ft_gen_synthetic_split_pair, &
                             ft_fixture_truncate_file, ft_fixture_patch_file
+  use ft_terminal_svg, only: ft_xml_escape, ft_write_terminal_svg
   implicit none
 
   call test_all_types_fixture(.true., 64_int64)
   call test_all_types_fixture(.false., 64_int64)
+  call test_minimal_empty_gguf()
   call test_tight_accounting(.true.)
   call test_tight_accounting(.false.)
   call test_split_fixtures(.true.)
@@ -34,6 +36,7 @@ program test_gguf
   call test_every_byte_truncation()
   call test_adversarial_mutations()
   call test_nonexistent_file()
+  call test_terminal_svg_renderer()
   print '(a)', "test_gguf: all Wave 1 format and security checks passed"
 
 contains
@@ -119,17 +122,44 @@ contains
     if (info%tensors(2)%n_bytes /= 68_int64) error stop "wrong Q8_0 tensor bytes"
     if (info%tensors(3)%n_bytes /= 54_int64) error stop "wrong Q4_0 tensor bytes"
 
-    ! Exercise 80-column formatter to a scratch unit
+    ! Exercise 80-column formatter to output_unit on the LE run for CI logs
     block
+      use, intrinsic :: iso_fortran_env, only: output_unit
       integer :: u, ios
-      open (newunit=u, status="scratch", action="readwrite", iostat=ios)
-      if (ios /= 0) error stop "cannot open scratch unit for formatter test"
-      call ft_gguf_print_info(info, u)
-      close (u)
+      if (is_le) then
+        call ft_gguf_print_info(info, output_unit)
+      else
+        open (newunit=u, status="scratch", action="readwrite", iostat=ios)
+        if (ios /= 0) error stop "cannot open scratch unit for formatter test"
+        call ft_gguf_print_info(info, u)
+        close (u)
+      end if
     end block
 
     call ft_gguf_free(info)
   end subroutine test_all_types_fixture
+
+  subroutine test_minimal_empty_gguf()
+    character(len=*), parameter :: path = "test_gguf_empty.tmp"
+    type(ft_byte_builder_t) :: b
+    type(ft_status_t) :: status
+    type(ft_gguf_info_t) :: info
+
+    call ft_buf_init(b)
+    call append_raw_hdr(b, 0_int64, 0_int64)
+    call ft_buf_pad_to(b, 32_int64)
+    call ft_buf_write_file(b, path, status)
+    call ft_buf_free(b)
+    if (.not. ft_is_ok(status)) error stop "failed writing minimal empty GGUF"
+
+    call ft_gguf_inspect(path, info, status)
+    call delete_if_exists(path)
+    if (.not. ft_is_ok(status)) error stop "minimal 0-KV 0-tensor GGUF failed"
+    if (info%kv_count /= 0_int64 .or. info%tensor_count /= 0_int64) then
+      error stop "minimal GGUF counts mismatch"
+    end if
+    call ft_gguf_free(info)
+  end subroutine test_minimal_empty_gguf
 
   subroutine test_tight_accounting(is_le)
     logical, intent(in) :: is_le
@@ -437,7 +467,53 @@ contains
     call ft_buf_pad_to(b, 32_int64)
     call append_zeros(b, 64_int64)
     call assert_builder_code(b, mut, FT_ERR_FORMAT, "duplicate tensor name")
+
+    ! 19. general.alignment as STRING -> FT_ERR_FORMAT
+    call build_single_kv_header(b, "general.alignment", 8_int32)
+    call ft_buf_append_string(b, "32", .true.)
+    call assert_builder_code(b, mut, FT_ERR_FORMAT, "string alignment")
+
+    ! 20. general.alignment = 0 -> FT_ERR_FORMAT
+    call build_single_kv_header(b, "general.alignment", GGUF_TYPE_UINT32)
+    call ft_buf_append_u32(b, 0_int64, .true.)
+    call assert_builder_code(b, mut, FT_ERR_FORMAT, "zero alignment")
+
+    ! 21. Invalid bool byte inside ARRAY of BOOL -> FT_ERR_FORMAT
+    call build_single_kv_header(b, "bad_bool_arr", GGUF_TYPE_ARRAY)
+    call ft_buf_append_u32(b, int(GGUF_TYPE_BOOL, int64), .true.)
+    call ft_buf_append_i64(b, 2_int64, .true.)
+    call ft_buf_append_byte(b, 1_int8)
+    call ft_buf_append_byte(b, 9_int8)
+    call assert_builder_code(b, mut, FT_ERR_FORMAT, "invalid bool in array")
+
+    ! 22. Truncated string inside ARRAY of STRING -> FT_ERR_TRUNCATED
+    call build_single_kv_header(b, "trunc_str_arr", GGUF_TYPE_ARRAY)
+    call ft_buf_append_u32(b, 8_int64, .true.)
+    call ft_buf_append_i64(b, 1_int64, .true.)
+    call ft_buf_append_i64(b, 500_int64, .true.)
+    call ft_buf_append_byte(b, 65_int8)
+    call assert_builder_code(b, mut, FT_ERR_TRUNCATED, "truncated string in array")
   end subroutine test_adversarial_mutations
+
+  subroutine test_terminal_svg_renderer()
+    character(len=*), parameter :: svg_path = "test_terminal_card.tmp"
+    character(len=64) :: sample(2)
+    type(ft_status_t) :: status
+    logical :: ex
+
+    if (ft_xml_escape("a < b & c > ""d""") /= "a &lt; b &amp; c &gt; &quot;d&quot;") then
+      error stop "XML escaping failed"
+    end if
+
+    sample(1) = "$ fpm test"
+    sample(2) = "all checks passed"
+    call ft_write_terminal_svg(svg_path, "fortransformer", sample, "footer", status)
+    inquire (file=svg_path, exist=ex)
+    call delete_if_exists(svg_path)
+    if (.not. ft_is_ok(status) .or. .not. ex) then
+      error stop "terminal SVG generation failed"
+    end if
+  end subroutine test_terminal_svg_renderer
 
   subroutine test_nonexistent_file()
     type(ft_gguf_info_t) :: info
@@ -507,6 +583,9 @@ contains
     if (.not. ft_is_ok(status)) error stop "write failed for: " // label
     call ft_gguf_inspect(path, info, status)
     call delete_if_exists(path)
+    if (info%kv_count /= 0_int64 .or. allocated(info%kvs)) then
+      error stop "failed inspect leaked partial info state for: " // label
+    end if
     call ft_gguf_free(info)
     if (status%code /= expected_code) error stop "unexpected status for: " // label
   end subroutine assert_builder_code

@@ -64,11 +64,14 @@ program main
     else
       call print_usage_and_fail()
     end if
+  case ("-v", "--version", "version")
+    print '(a)', banner()
   case ("-h", "--help", "help")
     print '(a)', banner()
     print '(a)', "Usage:"
     print '(a)', "  fortransformer info <model.gguf>"
     print '(a)', "  fortransformer info --split <model-00001-of-0000N.gguf>"
+    print '(a)', "  fortransformer --version"
   case default
     call print_usage_and_fail()
   end select

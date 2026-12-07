@@ -259,51 +259,51 @@ contains
     ! from truncation.
     if (stream%file_size < 4_int64) then
       status = ft_status_err(FT_ERR_TRUNCATED, "file shorter than 4-byte GGUF magic")
-      call ft_stream_close(stream)
+      call fail_inspect(stream, info)
       return
     end if
 
     call ft_stream_read_bytes(stream, hdr(1:4), 4_int64, status)
     if (.not. ft_is_ok(status)) then
-      call ft_stream_close(stream)
+      call fail_inspect(stream, info)
       return
     end if
     if (ft_u8(hdr(1)) /= 71_int32 .or. ft_u8(hdr(2)) /= 71_int32 .or. &
         ft_u8(hdr(3)) /= 85_int32 .or. ft_u8(hdr(4)) /= 70_int32) then
       status = ft_status_err(FT_ERR_FORMAT, "invalid magic: not a GGUF file")
-      call ft_stream_close(stream)
+      call fail_inspect(stream, info)
       return
     end if
 
     if (stream%file_size < 24_int64) then
       status = ft_status_err(FT_ERR_TRUNCATED, "truncated 24-byte GGUF header")
-      call ft_stream_close(stream)
+      call fail_inspect(stream, info)
       return
     end if
 
     call ft_stream_read_bytes(stream, hdr(5:24), 20_int64, status)
     if (.not. ft_is_ok(status)) then
-      call ft_stream_close(stream)
+      call fail_inspect(stream, info)
       return
     end if
 
     call detect_version_and_endian(hdr(5:8), info%version, info%is_little_endian, status)
     if (.not. ft_is_ok(status)) then
-      call ft_stream_close(stream)
+      call fail_inspect(stream, info)
       return
     end if
 
     call ft_decode_u64_checked(hdr, 9_int64, info%is_little_endian, info%tensor_count, ok)
     if (.not. ok .or. info%tensor_count > FT_GGUF_MAX_TENSOR_COUNT) then
       status = ft_status_err(FT_ERR_LIMIT, "tensor_count exceeds safety limit")
-      call ft_stream_close(stream)
+      call fail_inspect(stream, info)
       return
     end if
 
     call ft_decode_u64_checked(hdr, 17_int64, info%is_little_endian, info%kv_count, ok)
     if (.not. ok .or. info%kv_count > FT_GGUF_MAX_KV_COUNT) then
       status = ft_status_err(FT_ERR_LIMIT, "metadata_kv_count exceeds safety limit")
-      call ft_stream_close(stream)
+      call fail_inspect(stream, info)
       return
     end if
 
@@ -312,13 +312,13 @@ contains
     if (info%kv_count > rem / 12_int64) then
       status = ft_status_err(FT_ERR_TRUNCATED, &
         "file too small for declared metadata_kv_count")
-      call ft_stream_close(stream)
+      call fail_inspect(stream, info)
       return
     end if
     if (info%tensor_count > rem / 24_int64) then
       status = ft_status_err(FT_ERR_TRUNCATED, &
         "file too small for declared tensor_count")
-      call ft_stream_close(stream)
+      call fail_inspect(stream, info)
       return
     end if
 
@@ -326,27 +326,27 @@ contains
     do i = 1_int64, info%kv_count
       call read_kv_entry(stream, info%is_little_endian, info%kvs(i), status)
       if (.not. ft_is_ok(status)) then
-        call ft_stream_close(stream)
+        call fail_inspect(stream, info)
         return
       end if
     end do
 
     call check_duplicate_kv_keys(info%kvs, status)
     if (.not. ft_is_ok(status)) then
-      call ft_stream_close(stream)
+      call fail_inspect(stream, info)
       return
     end if
 
     call extract_alignment(info, align_val, status)
     if (.not. ft_is_ok(status)) then
-      call ft_stream_close(stream)
+      call fail_inspect(stream, info)
       return
     end if
     info%alignment = align_val
 
     call extract_split_metadata(info, status)
     if (.not. ft_is_ok(status)) then
-      call ft_stream_close(stream)
+      call fail_inspect(stream, info)
       return
     end if
 
@@ -355,14 +355,14 @@ contains
       call read_tensor_entry(stream, info%is_little_endian, info%alignment, &
                              info%tensors(i), status)
       if (.not. ft_is_ok(status)) then
-        call ft_stream_close(stream)
+        call fail_inspect(stream, info)
         return
       end if
     end do
 
     call check_duplicate_tensor_names(info%tensors, status)
     if (.not. ft_is_ok(status)) then
-      call ft_stream_close(stream)
+      call fail_inspect(stream, info)
       return
     end if
 
@@ -370,14 +370,14 @@ contains
     call ft_align_up_i64(info%header_end, info%alignment, info%data_offset, ok)
     if (.not. ok) then
       status = ft_status_err(FT_ERR_LIMIT, "data_offset alignment overflow")
-      call ft_stream_close(stream)
+      call fail_inspect(stream, info)
       return
     end if
 
     if (info%data_offset > info%file_size) then
       status = ft_status_err(FT_ERR_TRUNCATED, &
         "file truncated inside tensor alignment padding")
-      call ft_stream_close(stream)
+      call fail_inspect(stream, info)
       return
     end if
 
@@ -387,7 +387,7 @@ contains
                            info%tensors(i)%abs_offset, ok)
       if (.not. ok) then
         status = ft_status_err(FT_ERR_LIMIT, "tensor absolute offset overflow")
-        call ft_stream_close(stream)
+        call fail_inspect(stream, info)
         return
       end if
 
@@ -395,29 +395,41 @@ contains
                            span_end, ok)
       if (.not. ok) then
         status = ft_status_err(FT_ERR_LIMIT, "tensor span end overflow")
-        call ft_stream_close(stream)
+        call fail_inspect(stream, info)
         return
       end if
 
       if (span_end > info%file_size) then
         status = ft_status_err(FT_ERR_TRUNCATED, &
           "tensor data extends past end of file: " // info%tensors(i)%name)
-        call ft_stream_close(stream)
+        call fail_inspect(stream, info)
         return
       end if
 
       call ft_safe_add_i64(total_bytes, info%tensors(i)%n_bytes, total_bytes, ok)
       if (.not. ok) then
         status = ft_status_err(FT_ERR_LIMIT, "total tensor byte count overflow")
-        call ft_stream_close(stream)
+        call fail_inspect(stream, info)
         return
       end if
     end do
     info%total_tensor_bytes = total_bytes
 
     call check_overlapping_tensors(info%tensors, status)
+    if (.not. ft_is_ok(status)) then
+      call fail_inspect(stream, info)
+      return
+    end if
     call ft_stream_close(stream)
   end subroutine ft_gguf_inspect
+
+  subroutine fail_inspect(stream, info)
+    type(ft_stream_t), intent(inout) :: stream
+    type(ft_gguf_info_t), intent(inout) :: info
+
+    call ft_stream_close(stream)
+    call ft_gguf_free(info)
+  end subroutine fail_inspect
 
   !> Explicit big-endian detection rule documented in docs/gguf.md section 2.
   pure subroutine detect_version_and_endian(vbytes, version, is_le, status)
@@ -495,6 +507,7 @@ contains
       return
     end if
 
+    if (allocated(text)) deallocate (text)
     allocate (character(len=slen) :: text)
     do k = 1_int64, slen
       text(k:k) = achar(ft_u8(raw(k)))
@@ -1292,30 +1305,36 @@ contains
     found = .true.
   end subroutine ft_gguf_get_array_len
 
-  !> Print an 80-column plain-text summary matching docs/gguf.md section 8.
+  !> Print a polished 80-column plain-text summary matching docs/gguf.md section 8.
   subroutine ft_gguf_print_info(info, unit)
     type(ft_gguf_info_t), intent(in) :: info
     integer, intent(in) :: unit
     character(len=:), allocatable :: arch, mname, tok_model, tname, shape_str
+    character(len=26) :: name_col
+    character(len=16) :: shape_col
+    character(len=6) :: type_col
     integer(int64) :: i, ival, vocab_len
     real(real64) :: rval
     logical :: found
 
-    write (unit, '(a)') "FORTRANSFORMER GGUF INFO"
+    write (unit, '(a)') "=============================================================================="
+    write (unit, '(a)') "FORTRANSFORMER GGUF v3 INSPECTOR"
+    write (unit, '(a)') "=============================================================================="
     write (unit, '(a,a)') "  file           ", info%path
     write (unit, '(a,i0,a,i0,a,a)') "  header         GGUF v", info%version, &
-      "  size=", info%file_size, " B  order=", &
+      "   size=", info%file_size, " B   order=", &
       trim(merge("little-endian", "big-endian   ", info%is_little_endian))
     write (unit, '(a,i0,a,i0,a,i0,a,i0)') "  layout         align=", info%alignment, &
-      "  data_offset=", info%data_offset, "  kvs=", info%kv_count, &
-      "  tensors=", info%tensor_count
-    write (unit, '(a,i0,a,i0,a,l1)') "  accounting     data+tensors=", &
-      info%data_offset + info%total_tensor_bytes, "  file_size=", info%file_size, &
-      "  exact=", (info%data_offset + info%total_tensor_bytes == info%file_size)
+      "   data_offset=", info%data_offset, "   kvs=", info%kv_count, &
+      "   tensors=", info%tensor_count
+    write (unit, '(a,i0,a,i0,a,a)') "  accounting     data+tensors=", &
+      info%data_offset + info%total_tensor_bytes, " B   file_size=", info%file_size, &
+      " B   exact=", trim(merge("YES", "NO ", &
+      info%data_offset + info%total_tensor_bytes == info%file_size))
 
     if (info%has_split) then
       write (unit, '(a,i0,a,i0,a,i0)') "  split          shard=", info%split_no, &
-        "  count=", info%split_count, "  total_tensors=", info%split_tensors_count
+        "   count=", info%split_count, "   total_tensors=", info%split_tensors_count
     end if
 
     call ft_gguf_get_string(info, "general.architecture", arch, found)
@@ -1349,14 +1368,20 @@ contains
     call ft_gguf_get_array_len(info, "tokenizer.ggml.tokens", vocab_len, found)
     if (found) write (unit, '(a,i0)') "  vocab_size     ", vocab_len
 
-    write (unit, '(a)') "  tensors (dims in file/ggml order ne[0] first):"
+    write (unit, '(a)') "------------------------------------------------------------------------------"
+    write (unit, '(a)') "  #   name                       shape (ne[0]..)  type   bytes    rel     abs"
+    write (unit, '(a)') "------------------------------------------------------------------------------"
     do i = 1_int64, info%tensor_count
       tname = ft_ggml_type_name(info%tensors(i)%ggml_type)
       shape_str = format_shape(info%tensors(i)%n_dims, info%tensors(i)%dims)
-      write (unit, '(2x,i4,1x,a,1x,a,1x,a,1x,i0,a,i0,a,i0)') &
-        i, info%tensors(i)%name, shape_str, tname, info%tensors(i)%n_bytes, &
-        "B rel=", info%tensors(i)%rel_offset, " abs=", info%tensors(i)%abs_offset
+      name_col = info%tensors(i)%name
+      shape_col = shape_str
+      type_col = tname
+      write (unit, '(1x,i3,2x,a26,1x,a16,1x,a6,1x,i7,1x,i6,1x,i7)') &
+        i, name_col, shape_col, type_col, info%tensors(i)%n_bytes, &
+        info%tensors(i)%rel_offset, info%tensors(i)%abs_offset
     end do
+    write (unit, '(a)') "=============================================================================="
   end subroutine ft_gguf_print_info
 
   pure function format_shape(n_dims, dims) result(text)
