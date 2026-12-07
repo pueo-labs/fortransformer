@@ -341,7 +341,7 @@ contains
     call ft_buf_append_i64(b, 6_int64, .true.)
     call ft_buf_append_string(b, "general.architecture", .true.)
     call ft_buf_append_u32(b, int(GGUF_TYPE_STRING, int64), .true.)
-    call ft_buf_append_string(b, "qwen2", .true.)
+    call ft_buf_append_string(b, "mamba99", .true.)
     call ft_buf_append_string(b, "tokenizer.ggml.model", .true.)
     call ft_buf_append_u32(b, int(GGUF_TYPE_STRING, int64), .true.)
     call ft_buf_append_string(b, "llama", .true.)

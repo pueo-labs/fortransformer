@@ -1,0 +1,188 @@
+!> Wave 5 hard-coded chat template assembler (Kernel K17, docs/math/04-decoding.md).
+!> Zero Jinja interpreter: special tokens are looked up and inserted directly as
+!> exact 0-based token IDs, never re-tokenized from text.
+module ft_chat
+  use ft_kinds, only: int32
+  use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
+                       FT_ERR_FORMAT, FT_ERR_UNSUPPORTED, FT_ERR_INVALID_ARG
+  use ft_tokenizer, only: ft_tokenizer_t, ft_tokenizer_lookup, ft_tokenizer_encode
+  implicit none
+  private
+
+  public :: FT_CHAT_CHATML, FT_CHAT_LLAMA3
+  public :: ft_chat_msg_t, ft_chat_format_tokens
+
+  integer(int32), parameter :: FT_CHAT_CHATML = 1_int32
+  integer(int32), parameter :: FT_CHAT_LLAMA3 = 2_int32
+
+  type :: ft_chat_msg_t
+    character(len=:), allocatable :: role
+    character(len=:), allocatable :: content
+  end type ft_chat_msg_t
+
+contains
+
+  subroutine append_id(buf, n, cap, id_val)
+    integer(int32), allocatable, intent(inout) :: buf(:)
+    integer, intent(inout) :: n, cap
+    integer(int32), intent(in) :: id_val
+    integer(int32), allocatable :: tmp(:)
+
+    if (n >= cap) then
+      cap = max(32, cap * 2)
+      allocate (tmp(cap))
+      if (n > 0) tmp(1:n) = buf(1:n)
+      call move_alloc(tmp, buf)
+    end if
+    n = n + 1
+    buf(n) = id_val
+  end subroutine append_id
+
+  subroutine append_ids(buf, n, cap, extra)
+    integer(int32), allocatable, intent(inout) :: buf(:)
+    integer, intent(inout) :: n, cap
+    integer(int32), intent(in) :: extra(:)
+    integer :: i
+
+    do i = 1, size(extra)
+      call append_id(buf, n, cap, extra(i))
+    end do
+  end subroutine append_ids
+
+  !> Assemble exact prompt token IDs for single-turn or multi-turn chat inputs.
+  subroutine ft_chat_format_tokens(tok, template_id, messages, add_gen_prompt, ids, status)
+    type(ft_tokenizer_t), intent(in) :: tok
+    integer(int32), intent(in) :: template_id
+    type(ft_chat_msg_t), intent(in) :: messages(:)
+    logical, intent(in) :: add_gen_prompt
+    integer(int32), allocatable, intent(out) :: ids(:)
+    type(ft_status_t), intent(out) :: status
+    character(len=1), parameter :: LF = achar(10)
+    integer(int32) :: id_im_start, id_im_end, id_bot, id_sh, id_eh, id_eot
+    integer(int32), allocatable :: buf(:), part(:)
+    integer :: i, n, cap
+
+    if (.not. tok%loaded) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "tokenizer is not loaded")
+      return
+    end if
+
+    n = 0
+    cap = 64
+    allocate (buf(cap))
+
+    select case (template_id)
+    case (FT_CHAT_CHATML)
+      ! ChatML (SmolLM2-Instruct, Qwen2-Instruct):
+      !   <|im_start|>{role}\n{content}<|im_end|>\n
+      id_im_start = ft_tokenizer_lookup(tok, "<|im_start|>")
+      id_im_end   = ft_tokenizer_lookup(tok, "<|im_end|>")
+      if (id_im_start < 0_int32 .or. id_im_end < 0_int32) then
+        deallocate (buf)
+        status = ft_status_err(FT_ERR_FORMAT, &
+          "ChatML requires <|im_start|> and <|im_end|> special tokens in vocabulary")
+        return
+      end if
+
+      do i = 1, size(messages)
+        if (.not. allocated(messages(i)%role) .or. .not. allocated(messages(i)%content)) then
+          deallocate (buf)
+          status = ft_status_err(FT_ERR_INVALID_ARG, "chat message role/content not allocated")
+          return
+        end if
+        call append_id(buf, n, cap, id_im_start)
+        call ft_tokenizer_encode(tok, messages(i)%role // LF // messages(i)%content, &
+                                 .false., .false., part, status)
+        if (.not. ft_is_ok(status)) then
+          deallocate (buf)
+          return
+        end if
+        call append_ids(buf, n, cap, part)
+        call append_id(buf, n, cap, id_im_end)
+        call ft_tokenizer_encode(tok, LF, .false., .false., part, status)
+        if (.not. ft_is_ok(status)) then
+          deallocate (buf)
+          return
+        end if
+        call append_ids(buf, n, cap, part)
+      end do
+
+      if (add_gen_prompt) then
+        call append_id(buf, n, cap, id_im_start)
+        call ft_tokenizer_encode(tok, "assistant" // LF, .false., .false., part, status)
+        if (.not. ft_is_ok(status)) then
+          deallocate (buf)
+          return
+        end if
+        call append_ids(buf, n, cap, part)
+      end if
+
+    case (FT_CHAT_LLAMA3)
+      ! Llama-3 instruct format:
+      !   <|begin_of_text|><|start_header_id|>{role}<|end_header_id|>\n\n{content}<|eot_id|>
+      id_bot = ft_tokenizer_lookup(tok, "<|begin_of_text|>")
+      id_sh  = ft_tokenizer_lookup(tok, "<|start_header_id|>")
+      id_eh  = ft_tokenizer_lookup(tok, "<|end_header_id|>")
+      id_eot = ft_tokenizer_lookup(tok, "<|eot_id|>")
+      if (id_bot < 0_int32 .or. id_sh < 0_int32 .or. &
+          id_eh < 0_int32 .or. id_eot < 0_int32) then
+        deallocate (buf)
+        status = ft_status_err(FT_ERR_FORMAT, &
+          "Llama-3 template requires <|begin_of_text|>, <|start_header_id|>, <|end_header_id|>, <|eot_id|>")
+        return
+      end if
+
+      call append_id(buf, n, cap, id_bot)
+      do i = 1, size(messages)
+        if (.not. allocated(messages(i)%role) .or. .not. allocated(messages(i)%content)) then
+          deallocate (buf)
+          status = ft_status_err(FT_ERR_INVALID_ARG, "chat message role/content not allocated")
+          return
+        end if
+        call append_id(buf, n, cap, id_sh)
+        call ft_tokenizer_encode(tok, messages(i)%role, .false., .false., part, status)
+        if (.not. ft_is_ok(status)) then
+          deallocate (buf)
+          return
+        end if
+        call append_ids(buf, n, cap, part)
+        call append_id(buf, n, cap, id_eh)
+        call ft_tokenizer_encode(tok, LF // LF // messages(i)%content, .false., .false., part, status)
+        if (.not. ft_is_ok(status)) then
+          deallocate (buf)
+          return
+        end if
+        call append_ids(buf, n, cap, part)
+        call append_id(buf, n, cap, id_eot)
+      end do
+
+      if (add_gen_prompt) then
+        call append_id(buf, n, cap, id_sh)
+        call ft_tokenizer_encode(tok, "assistant", .false., .false., part, status)
+        if (.not. ft_is_ok(status)) then
+          deallocate (buf)
+          return
+        end if
+        call append_ids(buf, n, cap, part)
+        call append_id(buf, n, cap, id_eh)
+        call ft_tokenizer_encode(tok, LF // LF, .false., .false., part, status)
+        if (.not. ft_is_ok(status)) then
+          deallocate (buf)
+          return
+        end if
+        call append_ids(buf, n, cap, part)
+      end if
+
+    case default
+      deallocate (buf)
+      status = ft_status_err(FT_ERR_UNSUPPORTED, "unsupported chat template ID")
+      return
+    end select
+
+    allocate (ids(n))
+    if (n > 0) ids(1:n) = buf(1:n)
+    deallocate (buf)
+    status = ft_status_ok()
+  end subroutine ft_chat_format_tokens
+
+end module ft_chat

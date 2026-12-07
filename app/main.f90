@@ -134,7 +134,11 @@ contains
     end if
 
     write (output_unit, '(a)') "=============================================================================="
-    write (output_unit, '(a)') "FORTRANSFORMER TOKENIZER (SentencePiece)"
+    if (tok%is_bpe) then
+      write (output_unit, '(a,a,a)') "FORTRANSFORMER TOKENIZER (Byte-level BPE, pre=", tok%pre_name, ")"
+    else
+      write (output_unit, '(a)') "FORTRANSFORMER TOKENIZER (SentencePiece)"
+    end if
     write (output_unit, '(a)') "=============================================================================="
     write (output_unit, '(a,a)') "  model          ", model_path
     write (output_unit, '(a,i0,a,i0)') "  vocab_size     ", tok%vocab_size, &
@@ -246,8 +250,8 @@ contains
     write (output_unit, '(a)') "=============================================================================="
     write (output_unit, '(a)') "FORTRANSFORMER GREEDY INFERENCE (reference path)"
     write (output_unit, '(a)') "=============================================================================="
-    write (output_unit, '(a,a,a,a)') "  model          ", model%hp%name, &
-      "   embd=", ft_ggml_type_name(model%token_embd%ggml_type)
+    write (output_unit, '(a,a,a,a,a,a)') "  model          ", model%hp%name, &
+      "   arch=", model%hp%arch, "   embd=", ft_ggml_type_name(model%token_embd%ggml_type)
     write (output_unit, '(a,i0,a,i0,a,i0,a,i0,a,i0,a,i0)') "  geometry       L=", &
       model%hp%n_layers, "  d=", model%hp%n_embd, "  H=", model%hp%n_heads, &
       ":", model%hp%n_kv_heads, "  d_ff=", model%hp%n_ff, "  ctx=", model%hp%n_ctx

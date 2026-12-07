@@ -22,12 +22,14 @@ module ft_kernels_ref
   public :: ft_rmsnorm_f32_ref
   public :: ft_rope_table_ref
   public :: ft_rope_apply_normal_ref
+  public :: ft_rope_apply_neox_ref
   public :: ft_softmax_f32_ref
   public :: ft_attention_head_f32_ref
   public :: ft_attention_gqa_f32_ref
   public :: ft_silu_f32_ref
   public :: ft_swiglu_f32_ref
   public :: ft_residual_add_f32_ref
+  public :: ft_bias_add_f32_ref
   public :: ft_argmax_f32_ref
 
   ! Exact IEEE-754 binary32 constants from pinned llama.cpp vec.h:1351-1372
@@ -249,6 +251,32 @@ contains
     end do
   end subroutine ft_rope_apply_normal_ref
 
+  !> K8: Apply NEOX-layout (half-split pair (k, k + n_rot/2)) RoPE in place to
+  !> flat contiguous vec(d_h * n_heads) (Qwen2, ops.cpp:6572).
+  !> Channels beyond n_rot within each head are left untouched.
+  pure subroutine ft_rope_apply_neox_ref(vec, n_heads, d_h, n_rot, cs, sn)
+    integer, intent(in) :: n_heads, d_h, n_rot
+    real(real32), contiguous, intent(inout) :: vec(:)
+    real(real32), contiguous, intent(in) :: cs(:), sn(:)
+    real(real32) :: x0, x1, c, s
+    integer :: h, k, base, idx0, idx1, n_pairs
+
+    n_pairs = min(n_rot, d_h) / 2
+    do h = 1, n_heads
+      base = (h - 1) * d_h
+      do k = 1, n_pairs
+        idx0 = base + k
+        idx1 = base + k + n_pairs
+        x0 = vec(idx0)
+        x1 = vec(idx1)
+        c = cs(k)
+        s = sn(k)
+        vec(idx0) = (x0 * c) - (x1 * s)
+        vec(idx1) = (x0 * s) + (x1 * c)
+      end do
+    end do
+  end subroutine ft_rope_apply_neox_ref
+
   !> K9 softmax: matches x86-64 R2 ggml_vec_soft_max_f32 (vec.cpp:725-777):
   !>   - manual max over x(1:n)
   !>   - blocks of 4: ft_v_expf_sse2_ref(x - mx), 4-lane binary32 sum
@@ -433,6 +461,18 @@ contains
       h(i) = h(i) + delta(i)
     end do
   end subroutine ft_residual_add_f32_ref
+
+  !> K12: In-place projection bias add y <- y + b (Qwen2 Q/K/V/FFN biases).
+  pure subroutine ft_bias_add_f32_ref(y, bias, n)
+    real(real32), contiguous, intent(inout) :: y(:)
+    real(real32), contiguous, intent(in) :: bias(:)
+    integer, intent(in) :: n
+    integer :: i
+
+    do i = 1, n
+      y(i) = y(i) + bias(i)
+    end do
+  end subroutine ft_bias_add_f32_ref
 
   !> K13: Greedy argmax matching llama.cpp (llama-sampler.cpp:1054-1061).
   !> Scans from 0-based index 0 and replaces only on strictly greater logit, so

@@ -40,6 +40,7 @@ module ft_model
     integer :: n_rot = 0
     real(real32) :: rms_eps = 1.0e-5_real32
     real(real32) :: rope_freq_base = 10000.0_real32
+    logical :: rope_is_neox = .false.
     logical :: tied_embeddings = .false.
   end type ft_hparams_t
 
@@ -60,10 +61,17 @@ module ft_model
     type(ft_weight_2d_t) :: wk
     type(ft_weight_2d_t) :: wv
     type(ft_weight_2d_t) :: wo
+    real(real32), allocatable :: bq(:)
+    real(real32), allocatable :: bk(:)
+    real(real32), allocatable :: bv(:)
+    real(real32), allocatable :: bo(:)
     real(real32), allocatable :: ffn_norm(:)
     type(ft_weight_2d_t) :: wgate
     type(ft_weight_2d_t) :: wup
     type(ft_weight_2d_t) :: wdown
+    real(real32), allocatable :: bgate(:)
+    real(real32), allocatable :: bup(:)
+    real(real32), allocatable :: bdown(:)
   end type ft_layer_t
 
   type :: ft_model_t
@@ -137,15 +145,16 @@ contains
       status = ft_status_err(FT_ERR_FORMAT, "missing general.architecture metadata")
       return
     end if
-    if (arch /= "llama") then
+    if (arch /= "llama" .and. arch /= "qwen2") then
       call ft_gguf_free(info)
       call ft_model_free(model)
       status = ft_status_err(FT_ERR_UNSUPPORTED, &
-        "Wave 4 loader supports llama architecture only; got: " // arch)
+        "Wave 5 loader supports llama and qwen2 architectures; got: " // arch)
       return
     end if
 
     model%hp%arch = arch
+    model%hp%rope_is_neox = (arch == "qwen2")
     call ft_gguf_get_string(info, "general.name", mname, found)
     if (found) then
       model%hp%name = mname
@@ -264,6 +273,16 @@ contains
                           model%layers(l)%wo, status)
       if (.not. ft_is_ok(status)) goto 900
 
+      call load_optional_f32_1d(info, prefix // "attn_q.bias", q_dim, model%layers(l)%bq, status)
+      if (.not. ft_is_ok(status)) goto 900
+      call load_optional_f32_1d(info, prefix // "attn_k.bias", kv_dim, model%layers(l)%bk, status)
+      if (.not. ft_is_ok(status)) goto 900
+      call load_optional_f32_1d(info, prefix // "attn_v.bias", kv_dim, model%layers(l)%bv, status)
+      if (.not. ft_is_ok(status)) goto 900
+      call load_optional_f32_1d(info, prefix // "attn_output.bias", model%hp%n_embd, &
+                                model%layers(l)%bo, status)
+      if (.not. ft_is_ok(status)) goto 900
+
       call load_f32_1d(info, prefix // "ffn_norm.weight", model%hp%n_embd, &
                        model%layers(l)%ffn_norm, status)
       if (.not. ft_is_ok(status)) goto 900
@@ -278,6 +297,16 @@ contains
 
       call load_weight_2d(info, prefix // "ffn_down.weight", model%hp%n_ff, model%hp%n_embd, &
                           model%layers(l)%wdown, status)
+      if (.not. ft_is_ok(status)) goto 900
+
+      call load_optional_f32_1d(info, prefix // "ffn_gate.bias", model%hp%n_ff, &
+                                model%layers(l)%bgate, status)
+      if (.not. ft_is_ok(status)) goto 900
+      call load_optional_f32_1d(info, prefix // "ffn_up.bias", model%hp%n_ff, &
+                                model%layers(l)%bup, status)
+      if (.not. ft_is_ok(status)) goto 900
+      call load_optional_f32_1d(info, prefix // "ffn_down.bias", model%hp%n_embd, &
+                                model%layers(l)%bdown, status)
       if (.not. ft_is_ok(status)) goto 900
     end do
 
@@ -328,10 +357,17 @@ contains
         call free_weight_2d(model%layers(l)%wk)
         call free_weight_2d(model%layers(l)%wv)
         call free_weight_2d(model%layers(l)%wo)
+        if (allocated(model%layers(l)%bq)) deallocate (model%layers(l)%bq)
+        if (allocated(model%layers(l)%bk)) deallocate (model%layers(l)%bk)
+        if (allocated(model%layers(l)%bv)) deallocate (model%layers(l)%bv)
+        if (allocated(model%layers(l)%bo)) deallocate (model%layers(l)%bo)
         if (allocated(model%layers(l)%ffn_norm)) deallocate (model%layers(l)%ffn_norm)
         call free_weight_2d(model%layers(l)%wgate)
         call free_weight_2d(model%layers(l)%wup)
         call free_weight_2d(model%layers(l)%wdown)
+        if (allocated(model%layers(l)%bgate)) deallocate (model%layers(l)%bgate)
+        if (allocated(model%layers(l)%bup)) deallocate (model%layers(l)%bup)
+        if (allocated(model%layers(l)%bdown)) deallocate (model%layers(l)%bdown)
       end do
       deallocate (model%layers)
     end if
@@ -456,6 +492,20 @@ contains
     end if
     call ft_gguf_read_tensor_f32(info, tidx, vec, status)
   end subroutine load_f32_1d
+
+  subroutine load_optional_f32_1d(info, name, n0, vec, status)
+    type(ft_gguf_info_t), intent(in) :: info
+    character(len=*), intent(in) :: name
+    integer, intent(in) :: n0
+    real(real32), allocatable, intent(out) :: vec(:)
+    type(ft_status_t), intent(out) :: status
+
+    if (ft_gguf_find_tensor(info, name) == 0_int64) then
+      status = ft_status_ok()
+      return
+    end if
+    call load_f32_1d(info, name, n0, vec, status)
+  end subroutine load_optional_f32_1d
 
   subroutine load_weight_2d(info, name, n0, n1, w, status)
     type(ft_gguf_info_t), intent(in) :: info
