@@ -2,6 +2,8 @@
 
 Waves of work, in order. Each wave has an exit criterion: something you can run or measure. A wave is not done until its criterion is met and written down in the repo. Everything here is a plan, not a promise.
 
+Every kernel the waves need, with its reference semantics, precision, tests and GPU fit, is planned in [docs/math.md](docs/math.md), which also maps each kernel to its wave and issue.
+
 All waves follow the language rule in the [README](README.md): standard Fortran 2018, no C, no OpenMP in the source, no libraries, optional extras in one module that is off by default. Model files are never committed.
 
 ## The ceiling
@@ -95,7 +97,7 @@ Every wave from 3 onward is checked up the same ladder, in this order. Comparing
 
 - Vectorizable loops (compiler vectorization reports read each time), load-time repacking, cache blocking for prefill. Those standard-Fortran steps come before any compiler-specific flags or later extras.
 - The reference and parity build does not use `-ffast-math`. `-O3` and `-march=native` may be used in speed measurements. A labeled speed-only row may add `-ffast-math` (or similar contraction flags) only if that row still prints its parity status; it is never the published default.
-- The plain intrinsic version of each kernel is the baseline. A hand-tuned kernel is kept only if it beats the baseline by a margin stated in advance, on every supported compiler, with parity unchanged. Otherwise it is deleted and the result is reported. llama.cpp's hand-written SIMD is expected to stay ahead of naive loops; that is not a reason to relax the language rule or the parity gate.
+- The plain hand-written loop version of each kernel (the reference path in [docs/math.md](docs/math.md)) is the baseline. The `matmul`, `dot_product` and `sum` intrinsics are measured as separate labeled rows and are never the default, because they are compiler-supplied kernels. A tuned kernel is kept only if it beats the baseline by a margin stated in advance, on every supported compiler, with parity unchanged. Otherwise it is deleted and the result is reported. llama.cpp's hand-written SIMD is expected to stay ahead of naive loops; that is not a reason to relax the language rule or the parity gate.
 - `fortransformer bench` prints prompt-processing and token-generation columns like `llama-bench`, plus the fraction of measured memory bandwidth achieved.
 
 **Exit:** `docs/benchmarks.md` publishes a reproducible one-thread table: the same GGUF and the same machine, with a column for llama.cpp and a column for each of gfortran, Flang, and ifx or nvfortran when they are available. Every row carries its compiler, flags, file hash, llama.cpp commit, run-to-run spread and parity status. The README quotes only numbers that table supports.
