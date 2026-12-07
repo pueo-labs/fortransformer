@@ -138,7 +138,8 @@ Every file in `src/`, `app/` and `test/` follows these rules:
 - **`pure` and `elemental` by default:** mark numerical helpers `pure` or `elemental`. Never add I/O inside a kernel; diagnostics flow out through optional buffers or caller-level callbacks.
 - **No unsigned compiler extensions:** widen signed bytes with `iand(int(b, int32), 255_int32)` and mask 32-bit unsigned arithmetic in `int64` with `iand(x, z"FFFFFFFF"_int64)`. Never use `-funsigned`.
 - **Explicit parentheses on reference sums and products:** preserve rounding order explicitly as specified in [docs/math.md](math.md).
-- **Zero compiler warnings:** default CI builds must be clean under `gfortran -std=f2018 -Wall -Wextra -Wimplicit-interface -Wunused -Wconversion`. Kernel modules are also audited with `-Warray-temporaries` to catch hidden array copies.
+- **Zero compiler warnings:** default CI builds must be clean under `gfortran -std=f2018 -Wall -Wextra -Wimplicit-interface -Wunused -Werror` (`--profile strict`). Kernel modules are also audited with `-Warray-temporaries` to catch hidden array copies.
+- **Per-wave bug-hunt and security review rounds:** every wave undergoes an explicit adversarial bug-hunt pass (edge cases, rounding/tie boundaries, index conversions, memory ownership) and a security hardening pass (untrusted binary/text inputs, integer overflow, allocation caps, out-of-bounds offsets, strict error propagation) with regression tests committed before merging to `main`.
 - **Documentation headers:** every module and kernel procedure starts with `!>` doc comments stating its contract, equation (for kernels), index convention (1-based Fortran vs. 0-based GGUF/llama.cpp), and pinned reference citation where applicable.
 - **Clean attribution and typography:** no AI or tool attribution anywhere in source, comments, docs, commits, PRs or issues; no em dashes, en dashes or emoji in repository text.
 

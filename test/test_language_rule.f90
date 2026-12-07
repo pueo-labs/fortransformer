@@ -107,6 +107,12 @@ contains
     call assert_clean("print '(a)', 'summary: ok'", "ref", .false.)
     call assert_clean("do concurrent (i = 1:n)", "src", .false.)
 
+    ! Continuation-joining catches line-split tokens such as "bind &" + "(c)"
+    call assert_flagged(join_continued_code("subroutine f() bind &", "  (c)"), &
+                        "src", .false., "must reject continuation-split bind(c)")
+    call assert_flagged(join_continued_code("s = su" // "m &", "  (x)"), &
+                        "ref", .false., "must reject continuation-split sum(")
+
     ! Extras module allows C interop only, still rejects OpenMP directives
     call assert_clean("use " // "iso_c_" // "binding", "src", .true.)
     call assert_flagged("!" // "$omp parallel", "src", .true., &
@@ -115,6 +121,8 @@ contains
     ! Manifest and CI rules
     call assert_flagged("[depend" // "encies]", "manifest", .false., &
                         "must reject manifest dependencies table")
+    call assert_flagged("default = ['extras']", "manifest", .false., &
+                        "must reject extras enabled in default profile")
     call assert_flagged("flags = '-O3 " // "-fexternal-" // "blas'", "manifest", .false., &
                         "must reject external BLAS flag")
     call assert_flagged("flags = '-O3 " // "-fexternal-" // "blas64'", "manifest", .false., &
@@ -165,9 +173,9 @@ contains
   subroutine check_file(path, kind, violations, files_checked)
     character(len=*), intent(in) :: path, kind
     integer, intent(inout) :: violations, files_checked
-    integer :: unit, ios, line_no
-    logical :: eof, is_extras
-    character(len=:), allocatable :: line, reason
+    integer :: unit, ios, line_no, stmt_start
+    logical :: eof, is_extras, is_fortran
+    character(len=:), allocatable :: line, reason, pending, joined
 
     open (newunit=unit, file=path, status="old", action="read", iostat=ios)
     if (ios /= 0) then
@@ -177,8 +185,11 @@ contains
     end if
 
     is_extras = is_extras_path(path)
+    is_fortran = (kind == "src" .or. kind == "ref")
     files_checked = files_checked + 1
     line_no = 0
+    stmt_start = 0
+    pending = ""
 
     do
       call read_line(unit, line, eof, ios)
@@ -196,10 +207,41 @@ contains
         violations = violations + 1
       end if
 
+      if (is_fortran) then
+        if (len(pending) > 0) then
+          if (len_trim(strip_fortran_comments_and_strings(to_lower(line))) > 0) then
+            joined = join_continued_code(pending, line)
+            if (has_continuation(line)) then
+              pending = joined
+            else
+              call check_fortran_line(joined, kind == "ref", is_extras, reason)
+              if (len(reason) > 0) then
+                write (error_unit, '(a,a,i0,a,a)') &
+                  trim(path), ":", stmt_start, ": ", reason
+                violations = violations + 1
+              end if
+              pending = ""
+            end if
+          end if
+        else if (has_continuation(line)) then
+          pending = line
+          stmt_start = line_no
+        end if
+      end if
+
       if (kind == "manifest" .or. kind == "ci") then
         call report_parallel_flags(path, line_no, line)
       end if
     end do
+
+    if (is_fortran .and. len(pending) > 0) then
+      call check_fortran_line(pending, kind == "ref", is_extras, reason)
+      if (len(reason) > 0) then
+        write (error_unit, '(a,a,i0,a,a)') &
+          trim(path), ":", stmt_start, ": ", reason
+        violations = violations + 1
+      end if
+    end if
 
     close (unit)
   end subroutine check_file
@@ -329,6 +371,11 @@ contains
       return
     end if
 
+    if (starts_with(trimmed, "default") .and. index(trimmed, "extras") > 0) then
+      reason = "optional extras module must not be enabled in the default profile"
+      return
+    end if
+
     call check_banned_flags(low, reason)
   end subroutine check_manifest_line
 
@@ -375,6 +422,37 @@ contains
       return
     end if
   end subroutine check_banned_flags
+
+  pure logical function has_continuation(line)
+    character(len=*), intent(in) :: line
+    character(len=:), allocatable :: code
+    integer :: n
+
+    code = trim(strip_fortran_comments_and_strings(to_lower(line)))
+    n = len(code)
+    if (n == 0) then
+      has_continuation = .false.
+    else
+      has_continuation = (code(n:n) == '&')
+    end if
+  end function has_continuation
+
+  pure function join_continued_code(prev_line, next_line) result(joined)
+    character(len=*), intent(in) :: prev_line, next_line
+    character(len=:), allocatable :: joined, p, q
+    integer :: np
+
+    p = trim(strip_fortran_comments_and_strings(to_lower(prev_line)))
+    np = len(p)
+    if (np > 0) then
+      if (p(np:np) == '&') p = p(1:np - 1)
+    end if
+    q = trim(adjustl(strip_fortran_comments_and_strings(to_lower(next_line))))
+    if (len(q) > 0) then
+      if (q(1:1) == '&') q = q(2:)
+    end if
+    joined = p // " " // q
+  end function join_continued_code
 
   pure function to_lower(str) result(out)
     character(len=*), intent(in) :: str
