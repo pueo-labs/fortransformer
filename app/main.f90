@@ -400,7 +400,7 @@ contains
     integer :: idx, max_new, ios, chat_fmt, n_msgs, i
     integer(int32) :: kv_mode
     integer(int64) :: seed
-    logical :: use_opt, use_par, plain_mode, has_sys
+    logical :: use_opt, use_par, plain_mode, has_sys, det_mode
     character(len=:), allocatable :: a, val_s, model_path, sys_msg, detok_gen
     character(len=2048) :: line_buf
     type(ft_model_t) :: model
@@ -420,6 +420,7 @@ contains
     use_par = .false.
     plain_mode = .false.
     has_sys = .false.
+    det_mode = .false.
     sp = ft_sampler_default()
     idx = 2
     do while (idx <= total_args)
@@ -523,7 +524,7 @@ contains
 
       call ft_kv_cache_reset(kv)
       call ft_generate_sampled_ref(model, kv, ws, prompt_ids, max_new, sp, rng, gen_ids, st, &
-                                   use_opt=use_opt, use_par=use_par)
+                                   use_opt=use_opt, use_par=use_par, deterministic=det_mode)
       if (.not. ft_is_ok(st)) then
         write (error_unit, '(a,a)') "generation error: ", st%message
         exit
