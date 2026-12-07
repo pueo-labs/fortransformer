@@ -244,7 +244,7 @@ contains
     type(ft_status_t), intent(out) :: status
     type(ft_stream_t) :: stream
     integer(int8) :: hdr(24)
-    integer(int64) :: i, rem, span_end, align_val, total_bytes
+    integer(int64) :: i, rem, span_end, align_val, total_bytes, next_total
     logical :: ok
 
     call ft_gguf_free(info)
@@ -406,12 +406,13 @@ contains
         return
       end if
 
-      call ft_safe_add_i64(total_bytes, info%tensors(i)%n_bytes, total_bytes, ok)
+      call ft_safe_add_i64(total_bytes, info%tensors(i)%n_bytes, next_total, ok)
       if (.not. ok) then
         status = ft_status_err(FT_ERR_LIMIT, "total tensor byte count overflow")
         call fail_inspect(stream, info)
         return
       end if
+      total_bytes = next_total
     end do
     info%total_tensor_bytes = total_bytes
 
@@ -705,7 +706,7 @@ contains
     type(ft_gguf_tensor_t), intent(out) :: tensor
     type(ft_status_t), intent(out) :: status
     integer(int8) :: b8(8)
-    integer(int64) :: nd64, d, type64, block_size, block_bytes, n_elem, n_blocks
+    integer(int64) :: nd64, d, type64, block_size, block_bytes, n_elem, next_elem, n_blocks
     character(len=:), allocatable :: type_name
     logical :: ok, known
 
@@ -742,11 +743,12 @@ contains
         status = ft_status_err(FT_ERR_FORMAT, "tensor dimension must be positive")
         return
       end if
-      call ft_safe_mul_i64(n_elem, tensor%dims(d), n_elem, ok)
+      call ft_safe_mul_i64(n_elem, tensor%dims(d), next_elem, ok)
       if (.not. ok) then
         status = ft_status_err(FT_ERR_LIMIT, "tensor element count overflows int64")
         return
       end if
+      n_elem = next_elem
     end do
     tensor%n_elements = n_elem
 
