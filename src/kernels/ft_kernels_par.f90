@@ -517,7 +517,7 @@ contains
     integer, intent(in) :: n_pos, n_heads, n_kv_heads, d_h
     real(real32), contiguous, intent(inout) :: scores_2d(:, :), probs_2d(:, :)
     integer :: group_size, h, kv_h, q_off, t, i, n4
-    real(real32) :: inv_sqrt_d, vmax, inv_sum, v0, v1, v2, v3, p01, p23
+    real(real32) :: inv_sqrt_d, vmax, inv_sum, v0, v1, v2, v3, p01, p23, prod
     real(real64) :: acc, sum_d
 
     group_size = n_heads / n_kv_heads
@@ -527,14 +527,15 @@ contains
     do concurrent (h = 1:n_heads) default(none) &
         shared(out, q, k_layer, v_layer, scores_2d, probs_2d, &
                n_pos, n4, d_h, group_size, inv_sqrt_d) &
-        local(kv_h, q_off, t, i, acc, vmax, sum_d, inv_sum, v0, v1, v2, v3, p01, p23)
+        local(kv_h, q_off, t, i, acc, vmax, sum_d, inv_sum, v0, v1, v2, v3, p01, p23, prod)
       kv_h  = (h - 1) / group_size + 1
       q_off = (h - 1) * d_h
 
       do t = 1, n_pos
         acc = 0.0_real64
         do i = 1, d_h
-          acc = acc + real(q(q_off + i) * k_layer(i, kv_h, t), real64)
+          prod = q(q_off + i) * k_layer(i, kv_h, t)
+          acc = acc + real(prod, real64)
         end do
         scores_2d(t, h) = real(acc, real32) * inv_sqrt_d
       end do
@@ -564,7 +565,7 @@ contains
         sum_d = sum_d + real(v0, real64)
       end do
 
-      inv_sum = 1.0_real32 / real(sum_d, real32)
+      inv_sum = real(1.0_real64 / sum_d, real32)
       do t = 1, n_pos
         probs_2d(t, h) = probs_2d(t, h) * inv_sum
       end do
@@ -572,7 +573,8 @@ contains
       do i = 1, d_h
         acc = 0.0_real64
         do t = 1, n_pos
-          acc = acc + real(probs_2d(t, h) * v_layer(i, kv_h, t), real64)
+          prod = v_layer(i, kv_h, t) * probs_2d(t, h)
+          acc = acc + real(prod, real64)
         end do
         out(q_off + i) = real(acc, real32)
       end do
