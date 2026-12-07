@@ -37,6 +37,7 @@ program test_language_rule
     call check_file("src/kernels/ft_quant_ref.f90", "ref", violations, files_checked)
     call check_file("src/kernels/ft_kquants_ref.f90", "ref", violations, files_checked)
     call check_file("src/kernels/ft_kernels_opt.f90", "src", violations, files_checked)
+    call check_file("src/kernels/ft_kernels_par.f90", "src", violations, files_checked)
     call check_file("src/engine/ft_kv_cache.f90", "src", violations, files_checked)
     call check_file("src/engine/ft_model.f90", "src", violations, files_checked)
     call check_file("src/engine/ft_forward.f90", "src", violations, files_checked)
@@ -58,6 +59,7 @@ program test_language_rule
     call check_file("test/test_forward.f90", "src", violations, files_checked)
     call check_file("test/test_parity.f90", "src", violations, files_checked)
     call check_file("test/test_opt_bench.f90", "src", violations, files_checked)
+    call check_file("test/test_par_dc.f90", "src", violations, files_checked)
     call check_file("test/test_language_rule.f90", "src", violations, files_checked)
   else
     idx = 1

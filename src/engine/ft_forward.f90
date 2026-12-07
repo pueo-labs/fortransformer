@@ -24,6 +24,11 @@ module ft_forward
   use ft_kernels_opt, only: ft_matvec_f32_opt, ft_matvec_f16_opt, ft_matvec_bf16_opt, &
                             ft_matvec_q8_0_opt, ft_matvec_q4_0_opt, &
                             ft_matvec_q4_k_opt, ft_matvec_q5_k_opt, ft_matvec_q6_k_opt
+  use ft_kernels_par, only: ft_matvec_f32_dc, ft_matvec_qkv_f32_dc, ft_matvec_gate_up_f32_dc, &
+                            ft_matvec_f16_dc, ft_matvec_bf16_dc, &
+                            ft_matvec_q8_0_dc, ft_matvec_q4_0_dc, &
+                            ft_matvec_q4_k_dc, ft_matvec_q5_k_dc, ft_matvec_q6_k_dc, &
+                            ft_attention_gqa_f32_dc
   use ft_kv_cache, only: FT_KV_F16, ft_kv_cache_t, ft_kv_cache_store
   use ft_model, only: ft_model_t, ft_weight_2d_t, ft_workspace_t
   implicit none
@@ -55,7 +60,8 @@ contains
 
   !> Evaluate one token at 0-based position pos0 using the reference or Wave 8 optimized path.
   !> Performs zero heap allocations in the forward loop when dump_unit is omitted.
-  subroutine ft_forward_token_ref(model, kv, ws, token_id, pos0, status, dump_unit, trace, use_opt)
+  subroutine ft_forward_token_ref(model, kv, ws, token_id, pos0, status, dump_unit, trace, &
+                                  use_opt, use_par)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
@@ -64,8 +70,8 @@ contains
     type(ft_status_t), intent(out) :: status
     integer, intent(in), optional :: dump_unit
     type(ft_token_trace_t), intent(out), optional :: trace
-    logical, intent(in), optional :: use_opt
-    logical :: do_dump, do_trace, do_opt
+    logical, intent(in), optional :: use_opt, use_par
+    logical :: do_dump, do_trace, do_opt, do_par
     integer :: l, n_pos, d, n_ff, q_dim, kv_dim, du
 
     if (.not. model%loaded) then
@@ -101,6 +107,8 @@ contains
     do_trace = present(trace)
     do_opt = .false.
     if (present(use_opt)) do_opt = use_opt
+    do_par = .false.
+    if (present(use_par)) do_par = use_par
 
     d      = model%hp%n_embd
     n_ff   = model%hp%n_ff
@@ -128,15 +136,23 @@ contains
       if (do_dump) call dump_op(du, "attn_norm", l - 1, pos0, ws%xb, d)
       if (do_trace .and. l == 1) trace%l0_attn_norm_l2 = vec_l2_f64(ws%xb, d)
 
-      ! K4/K6: Q, K, V projections + optional Qwen2 biases
-      call matvec_weight_dispatch(ws%q, model%layers(l)%wq, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
-                                  ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt)
+      ! K4/K6: Q, K, V projections + optional Qwen2 biases (widened F32 QKV region in par mode)
+      if (do_par .and. model%layers(l)%wq%ggml_type == GGML_TYPE_F32 .and. &
+          model%layers(l)%wk%ggml_type == GGML_TYPE_F32 .and. &
+          model%layers(l)%wv%ggml_type == GGML_TYPE_F32) then
+        call ft_matvec_qkv_f32_dc(ws%q, ws%k, ws%v, &
+                                  model%layers(l)%wq%f32, model%layers(l)%wk%f32, &
+                                  model%layers(l)%wv%f32, ws%xb)
+      else
+        call matvec_weight_dispatch(ws%q, model%layers(l)%wq, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
+                                    ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
+        call matvec_weight_dispatch(ws%k, model%layers(l)%wk, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
+                                    ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
+        call matvec_weight_dispatch(ws%v, model%layers(l)%wv, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
+                                    ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
+      end if
       if (allocated(model%layers(l)%bq)) call ft_bias_add_f32_ref(ws%q, model%layers(l)%bq, q_dim)
-      call matvec_weight_dispatch(ws%k, model%layers(l)%wk, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
-                                  ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt)
       if (allocated(model%layers(l)%bk)) call ft_bias_add_f32_ref(ws%k, model%layers(l)%bk, kv_dim)
-      call matvec_weight_dispatch(ws%v, model%layers(l)%wv, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
-                                  ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt)
       if (allocated(model%layers(l)%bv)) call ft_bias_add_f32_ref(ws%v, model%layers(l)%bv, kv_dim)
 
       ! K8: RoPE (NORMAL for Llama, NEOX half-split for Qwen2) on Q and K
@@ -168,6 +184,11 @@ contains
                                         kv%k_f16(:, :, :, l), kv%v_f16(:, :, :, l), &
                                         n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
                                         model%hp%d_head, ws%att_scores, ws%att_probs)
+      else if (do_par) then
+        call ft_attention_gqa_f32_dc(ws%att_out, ws%q, &
+                                     kv%k(:, :, :, l), kv%v(:, :, :, l), &
+                                     n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
+                                     model%hp%d_head, ws%att_scores_2d, ws%att_probs_2d)
       else
         call ft_attention_gqa_f32_ref(ws%att_out, ws%q, &
                                       kv%k(:, :, :, l), kv%v(:, :, :, l), &
@@ -178,7 +199,7 @@ contains
 
       ! K4/K6: output projection + optional bias + K12 residual
       call matvec_weight_dispatch(ws%xb2, model%layers(l)%wo, ws%att_out, ws%act_q8_scales, ws%act_q8_vals, &
-                                  ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt)
+                                  ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
       if (allocated(model%layers(l)%bo)) call ft_bias_add_f32_ref(ws%xb2, model%layers(l)%bo, d)
       if (do_dump) call dump_op(du, "attn_out", l - 1, pos0, ws%xb2, d)
       if (do_trace .and. l == 1) trace%l0_attn_out_l2 = vec_l2_f64(ws%xb2, d)
@@ -191,11 +212,17 @@ contains
       if (do_dump) call dump_op(du, "ffn_norm", l - 1, pos0, ws%xb, d)
 
       ! K4/K6: gate and up projections + optional biases + K11 SwiGLU + K4/K6 down projection
-      call matvec_weight_dispatch(ws%hb, model%layers(l)%wgate, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
-                                  ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt)
+      if (do_par .and. model%layers(l)%wgate%ggml_type == GGML_TYPE_F32 .and. &
+          model%layers(l)%wup%ggml_type == GGML_TYPE_F32) then
+        call ft_matvec_gate_up_f32_dc(ws%hb, ws%hb2, &
+                                      model%layers(l)%wgate%f32, model%layers(l)%wup%f32, ws%xb)
+      else
+        call matvec_weight_dispatch(ws%hb, model%layers(l)%wgate, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
+                                    ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
+        call matvec_weight_dispatch(ws%hb2, model%layers(l)%wup, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
+                                    ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
+      end if
       if (allocated(model%layers(l)%bgate)) call ft_bias_add_f32_ref(ws%hb, model%layers(l)%bgate, n_ff)
-      call matvec_weight_dispatch(ws%hb2, model%layers(l)%wup, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
-                                  ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt)
       if (allocated(model%layers(l)%bup)) call ft_bias_add_f32_ref(ws%hb2, model%layers(l)%bup, n_ff)
       if (do_dump) then
         call dump_op(du, "ffn_gate", l - 1, pos0, ws%hb, n_ff)
@@ -206,7 +233,7 @@ contains
       if (do_dump) call dump_op(du, "ffn_swiglu", l - 1, pos0, ws%hb_out, n_ff)
 
       call matvec_weight_dispatch(ws%xb2, model%layers(l)%wdown, ws%hb_out, ws%act_q8_scales, ws%act_q8_vals, &
-                                  ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt)
+                                  ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
       if (allocated(model%layers(l)%bdown)) call ft_bias_add_f32_ref(ws%xb2, model%layers(l)%bdown, d)
       if (do_dump) call dump_op(du, "ffn_out", l - 1, pos0, ws%xb2, d)
 
@@ -223,10 +250,10 @@ contains
 
     if (model%hp%tied_embeddings) then
       call matvec_weight_dispatch(ws%logits, model%token_embd, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
-                                  ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt)
+                                  ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
     else
       call matvec_weight_dispatch(ws%logits, model%output_weight, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
-                                  ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt)
+                                  ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
     end if
     if (do_dump) call dump_op(du, "result_output", -1, pos0, ws%logits, model%hp%n_vocab)
 
@@ -241,7 +268,8 @@ contains
 
   !> Prefill prompt_ids(1:n) at positions 0..n-1 into the KV cache.
   !> Leaves ws%logits holding the logits after the final prompt token.
-  subroutine ft_prefill_ref(model, kv, ws, prompt_ids, status, dump_unit, last_trace, use_opt)
+  subroutine ft_prefill_ref(model, kv, ws, prompt_ids, status, dump_unit, last_trace, &
+                            use_opt, use_par)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
@@ -249,7 +277,7 @@ contains
     type(ft_status_t), intent(out) :: status
     integer, intent(in), optional :: dump_unit
     type(ft_token_trace_t), intent(out), optional :: last_trace
-    logical, intent(in), optional :: use_opt
+    logical, intent(in), optional :: use_opt, use_par
     integer :: i, n_prompt
 
     n_prompt = size(prompt_ids)
@@ -265,10 +293,11 @@ contains
     do i = 1, n_prompt
       if (i == n_prompt .and. present(last_trace)) then
         call ft_forward_token_ref(model, kv, ws, prompt_ids(i), i - 1, status, &
-                                  dump_unit=dump_unit, trace=last_trace, use_opt=use_opt)
+                                  dump_unit=dump_unit, trace=last_trace, &
+                                  use_opt=use_opt, use_par=use_par)
       else
         call ft_forward_token_ref(model, kv, ws, prompt_ids(i), i - 1, status, &
-                                  dump_unit=dump_unit, use_opt=use_opt)
+                                  dump_unit=dump_unit, use_opt=use_opt, use_par=use_par)
       end if
       if (.not. ft_is_ok(status)) return
     end do
@@ -279,7 +308,8 @@ contains
   !> Returns generated token IDs (excluding prompt_ids) in gen_ids.
   !> Context overflow returns FT_ERR_LIMIT cleanly without silent shifting.
   subroutine ft_generate_greedy_ref(model, kv, ws, prompt_ids, max_new_tokens, &
-                                    gen_ids, status, stop_on_eos, dump_unit, first_trace, use_opt)
+                                    gen_ids, status, stop_on_eos, dump_unit, first_trace, &
+                                    use_opt, use_par)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
@@ -290,7 +320,7 @@ contains
     logical, intent(in), optional :: stop_on_eos
     integer, intent(in), optional :: dump_unit
     type(ft_token_trace_t), intent(out), optional :: first_trace
-    logical, intent(in), optional :: use_opt
+    logical, intent(in), optional :: use_opt, use_par
     logical :: do_eos
     integer :: n_prompt, step, produced, pos0
     integer(int32) :: next_id, second_id
@@ -316,7 +346,8 @@ contains
     end if
 
     call ft_prefill_ref(model, kv, ws, prompt_ids, status, &
-                        dump_unit=dump_unit, last_trace=first_trace, use_opt=use_opt)
+                        dump_unit=dump_unit, last_trace=first_trace, &
+                        use_opt=use_opt, use_par=use_par)
     if (.not. ft_is_ok(status)) return
 
     if (max_new_tokens == 0) then
@@ -340,7 +371,7 @@ contains
       if (step < max_new_tokens) then
         pos0 = n_prompt + step - 1
         call ft_forward_token_ref(model, kv, ws, next_id, pos0, status, &
-                                  dump_unit=dump_unit, use_opt=use_opt)
+                                  dump_unit=dump_unit, use_opt=use_opt, use_par=use_par)
         if (.not. ft_is_ok(status)) return
       end if
     end do
@@ -425,16 +456,41 @@ contains
     end select
   end subroutine embed_weight_ref
 
-  pure subroutine matvec_weight_dispatch(y, w, x, act_scales, act_q, qk_scales, qk_q, qk_bsums, use_opt)
+  pure subroutine matvec_weight_dispatch(y, w, x, act_scales, act_q, qk_scales, qk_q, qk_bsums, &
+                                         use_opt, use_par)
     real(real32), contiguous, intent(out) :: y(:)
     type(ft_weight_2d_t), intent(in) :: w
     real(real32), contiguous, intent(in) :: x(:)
     real(real32), contiguous, intent(inout) :: act_scales(:), qk_scales(:)
     integer(int8), contiguous, intent(inout) :: act_q(:), qk_q(:)
     integer(int32), contiguous, intent(inout) :: qk_bsums(:)
-    logical, intent(in) :: use_opt
+    logical, intent(in) :: use_opt, use_par
 
-    if (use_opt) then
+    if (use_par) then
+      select case (w%ggml_type)
+      case (GGML_TYPE_F32)
+        call ft_matvec_f32_dc(y, w%f32, x)
+      case (GGML_TYPE_F16)
+        call ft_matvec_f16_dc(y, w%raw, w%n_in, w%n_out, w%is_le, x)
+      case (GGML_TYPE_BF16)
+        call ft_matvec_bf16_dc(y, w%raw, w%n_in, w%n_out, w%is_le, x)
+      case (GGML_TYPE_Q8_0)
+        call ft_quantize_q8_0_ref(x, w%n_in, act_scales, act_q)
+        call ft_matvec_q8_0_dc(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
+      case (GGML_TYPE_Q4_0)
+        call ft_quantize_q8_0_ref(x, w%n_in, act_scales, act_q)
+        call ft_matvec_q4_0_dc(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
+      case (GGML_TYPE_Q4_K)
+        call ft_quantize_q8_k_ref(x, w%n_in, qk_scales, qk_q, qk_bsums)
+        call ft_matvec_q4_k_dc(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q, qk_bsums)
+      case (GGML_TYPE_Q5_K)
+        call ft_quantize_q8_k_ref(x, w%n_in, qk_scales, qk_q, qk_bsums)
+        call ft_matvec_q5_k_dc(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q, qk_bsums)
+      case (GGML_TYPE_Q6_K)
+        call ft_quantize_q8_k_ref(x, w%n_in, qk_scales, qk_q, qk_bsums)
+        call ft_matvec_q6_k_dc(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q)
+      end select
+    else if (use_opt) then
       select case (w%ggml_type)
       case (GGML_TYPE_F32)
         call ft_matvec_f32_opt(y, w%f32, x)
