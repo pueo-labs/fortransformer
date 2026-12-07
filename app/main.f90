@@ -99,8 +99,10 @@ program main
     print '(a)', "  fortransformer info <model.gguf>"
     print '(a)', "  fortransformer info --split <model-00001-of-0000N.gguf>"
     print '(a)', "  fortransformer tokenize [--no-bos] [--special] <model.gguf> <text>"
-    print '(a)', "  fortransformer run [--max-tokens N] [--temp T] [--top-k K] [--top-p P] [--min-p M] [--seed S] [--plain] <model.gguf> <prompt>"
-    print '(a)', "  fortransformer chat [--chat chatml|llama3] [--system MSG] [--temp T] [--seed S] [--plain] <model.gguf>"
+    print '(a)', "  fortransformer run [--max-tokens N] [--temp T] [--top-k K] [--seed S] &
+      &[--plain] <model.gguf> <prompt>"
+    print '(a)', "  fortransformer chat [--chat chatml|llama3] [--temp T] [--seed S] &
+      &[--plain] <model.gguf>"
     print '(a)', "  fortransformer bench [--pp N] [--tg M] [--reps R] [--kv-f16] [--opt|--par] <model.gguf>"
     print '(a)', "  fortransformer --version"
   case default
