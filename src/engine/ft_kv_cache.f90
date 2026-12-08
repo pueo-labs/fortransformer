@@ -3,11 +3,13 @@
 !> F16 KV cache stores raw 16-bit IEEE-754 binary16 patterns in int16 for exact
 !> 2x memory savings. Allocated once at init; overflow returns FT_ERR_LIMIT.
 module ft_kv_cache
-  use ft_kinds, only: int16, int32, int64, real32
-  use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, &
+  use ft_kinds, only: int8, int16, int32, int64, real32
+  use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
                        FT_ERR_INVALID_ARG, FT_ERR_LIMIT, FT_ERR_IO, FT_ERR_FORMAT
   use ft_bytes, only: ft_safe_mul_i64
   use ft_f16, only: ft_f32_to_f16_bits, ft_f16_init_lut
+  use ft_pqc_hash, only: ft_keccak_ctx_t, ft_keccak_init, ft_keccak_absorb, &
+                         ft_keccak_absorb_str, ft_keccak_squeeze
   implicit none
   private
 
@@ -15,7 +17,8 @@ module ft_kv_cache
   public :: ft_kv_cache_t
   public :: ft_kv_cache_init, ft_kv_cache_reset, ft_kv_cache_free, &
             ft_kv_cache_store, ft_kv_cache_bytes, &
-            ft_kv_cache_save, ft_kv_cache_load
+            ft_kv_cache_save, ft_kv_cache_load, &
+            ft_kv_radix_key, ft_kv_radix_save, ft_kv_radix_load_longest
 
   integer(int32), parameter :: FT_KV_F32 = 0_int32
   integer(int32), parameter :: FT_KV_F16 = 1_int32
@@ -372,5 +375,132 @@ contains
     cache%n_used = int(n_used32)
     status = ft_status_ok()
   end subroutine ft_kv_cache_load
+
+  !> Wave 16: Compute a content-addressed FIPS 202 SHA3-256 radix prefix key
+  !> binding (model_sha256, kv_type, prompt_ids(1:n_prefix)).
+  subroutine ft_kv_radix_key(model_sha256, kv_type, prompt_ids, n_prefix, key_hex)
+    character(len=64), intent(in) :: model_sha256
+    integer(int32), intent(in) :: kv_type
+    integer(int32), contiguous, intent(in) :: prompt_ids(:)
+    integer, intent(in) :: n_prefix
+    character(len=64), intent(out) :: key_hex
+    type(ft_keccak_ctx_t) :: ctx
+    integer(int8) :: raw(32), word4(4)
+    character(len=16), parameter :: HEX = "0123456789abcdef"
+    integer :: i, b, hi, lo
+    integer(int32) :: v
+
+    call ft_keccak_init(ctx, 136, 6)
+    call ft_keccak_absorb_str(ctx, "FTKV-RADIX-V1:" // model_sha256)
+    call pack_i32_le(kv_type, word4)
+    call ft_keccak_absorb(ctx, word4, 4_int64)
+    do i = 1, min(n_prefix, size(prompt_ids))
+      v = prompt_ids(i)
+      call pack_i32_le(v, word4)
+      call ft_keccak_absorb(ctx, word4, 4_int64)
+    end do
+    call ft_keccak_squeeze(ctx, raw, 32)
+    do i = 1, 32
+      b = int(iand(int(raw(i), int32), 255_int32))
+      hi = b / 16 + 1
+      lo = mod(b, 16) + 1
+      key_hex(2 * i - 1:2 * i - 1) = HEX(hi:hi)
+      key_hex(2 * i:2 * i)         = HEX(lo:lo)
+    end do
+  end subroutine ft_kv_radix_key
+
+  pure subroutine pack_i32_le(v, out4)
+    integer(int32), intent(in) :: v
+    integer(int8), intent(out) :: out4(4)
+    integer :: k
+    integer(int32) :: m
+    do k = 0, 3
+      m = iand(ishft(v, -8 * k), 255_int32)
+      if (m >= 128_int32) then
+        out4(k + 1) = int(m - 256_int32, int8)
+      else
+        out4(k + 1) = int(m, int8)
+      end if
+    end do
+  end subroutine pack_i32_le
+
+  !> Save the prefix KV state into a content-addressed SHA3-256 radix file
+  !> inside cache_dir (<dir>/<sha3_256(1:32)>.ftkv).
+  subroutine ft_kv_radix_save(cache_dir, cache, model_sha256, prompt_ids, n_prefix, status)
+    character(len=*), intent(in) :: cache_dir
+    type(ft_kv_cache_t), intent(in) :: cache
+    character(len=64), intent(in) :: model_sha256
+    integer(int32), contiguous, intent(in) :: prompt_ids(:)
+    integer, intent(in) :: n_prefix
+    type(ft_status_t), intent(out) :: status
+    character(len=64) :: key_hex
+    character(len=:), allocatable :: fpath
+    type(ft_kv_cache_t) :: view_meta
+    integer :: n_p
+
+    n_p = min(n_prefix, min(size(prompt_ids), cache%n_used))
+    if (n_p <= 0) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "radix KV save requires positive prefix length")
+      return
+    end if
+    call ft_kv_radix_key(model_sha256, cache%kv_type, prompt_ids, n_p, key_hex)
+    fpath = trim(cache_dir) // "/" // key_hex(1:32) // ".ftkv"
+
+    ! Save exact prefix slice 1:n_p without mutating caller's cache%n_used
+    if (n_p == cache%n_used) then
+      call ft_kv_cache_save(fpath, cache, model_sha256, prompt_ids(1:n_p), status)
+    else
+      view_meta = cache
+      view_meta%n_used = n_p
+      call ft_kv_cache_save(fpath, view_meta, model_sha256, prompt_ids(1:n_p), status)
+    end if
+  end subroutine ft_kv_radix_save
+
+  !> Probe cache_dir for the longest content-addressed SHA3-256 prefix matching
+  !> prompt_ids(1:k), load it into cache, and return matched_len (0 on miss).
+  subroutine ft_kv_radix_load_longest(cache_dir, cache, model_sha256, prompt_ids, matched_len, status)
+    character(len=*), intent(in) :: cache_dir
+    type(ft_kv_cache_t), intent(inout) :: cache
+    character(len=64), intent(in) :: model_sha256
+    integer(int32), contiguous, intent(in) :: prompt_ids(:)
+    integer, intent(out) :: matched_len
+    type(ft_status_t), intent(out) :: status
+    character(len=64) :: key_hex
+    character(len=:), allocatable :: fpath
+    integer(int32), allocatable :: loaded_ids(:)
+    type(ft_status_t) :: lst
+    integer :: k, max_k
+    logical :: ex
+
+    matched_len = 0
+    max_k = min(size(prompt_ids), cache%n_ctx)
+    if (max_k <= 0 .or. len_trim(cache_dir) == 0) then
+      status = ft_status_ok()
+      return
+    end if
+
+    ! Leave at least 1 token to evaluate for next-token logits when full prompt hits
+    do k = max_k, 1, -1
+      call ft_kv_radix_key(model_sha256, cache%kv_type, prompt_ids, k, key_hex)
+      fpath = trim(cache_dir) // "/" // key_hex(1:32) // ".ftkv"
+      inquire (file=fpath, exist=ex)
+      if (.not. ex) cycle
+
+      call ft_kv_cache_load(fpath, cache, model_sha256, loaded_ids, lst)
+      if (ft_is_ok(lst) .and. allocated(loaded_ids)) then
+        if (size(loaded_ids) == k .and. cache%n_used == k) then
+          if (all(loaded_ids(1:k) == prompt_ids(1:k))) then
+            matched_len = k
+            deallocate (loaded_ids)
+            status = ft_status_ok()
+            return
+          end if
+        end if
+      end if
+      if (allocated(loaded_ids)) deallocate (loaded_ids)
+      call ft_kv_cache_reset(cache)
+    end do
+    status = ft_status_ok()
+  end subroutine ft_kv_radix_load_longest
 
 end module ft_kv_cache

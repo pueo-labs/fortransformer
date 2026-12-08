@@ -25,6 +25,15 @@ module fortransformer
                          ft_sha3_256_bytes, ft_sha3_256_string, ft_sha3_256_file, &
                          ft_sha3_512_bytes, ft_sha3_512_string, ft_sha3_512_file, &
                          ft_shake256_bytes, ft_shake256_string
+  use ft_slh_dsa, only: FT_SLH_N, FT_SLH_PK_BYTES, FT_SLH_SK_BYTES, FT_SLH_SIG_BYTES, &
+                        ft_slh_keygen_internal, ft_slh_sign_internal, ft_slh_verify_internal, &
+                        ft_slh_sign, ft_slh_verify, ft_slh_keygen_from_passphrase, &
+                        ft_slh_sign_file, ft_slh_verify_file, &
+                        ft_slh_bytes_to_hex, ft_slh_hex_to_bytes
+  use ft_sci_tools, only: ft_sci_eval_expr_x, ft_sci_integrate, ft_sci_integrate_str, &
+                          ft_sci_solve_linear, ft_sci_solve_str, &
+                          ft_sci_fft_power, ft_sci_fft_str, &
+                          ft_sci_convert_units, ft_sci_units_str
   use ft_math_portable, only: ft_exp_portable, ft_silu_portable, &
                               ft_swiglu_portable, ft_softmax_portable
   use ft_gguf, only: ft_gguf_kv_t, ft_gguf_tensor_t, ft_gguf_info_t, &
@@ -49,7 +58,8 @@ module fortransformer
                      ft_chat_detect_template, ft_chat_format_tokens
   use ft_kv_cache, only: FT_KV_F32, FT_KV_F16, ft_kv_cache_t, ft_kv_cache_init, &
                          ft_kv_cache_reset, ft_kv_cache_free, ft_kv_cache_store, &
-                         ft_kv_cache_bytes, ft_kv_cache_save, ft_kv_cache_load
+                         ft_kv_cache_bytes, ft_kv_cache_save, ft_kv_cache_load, &
+                         ft_kv_radix_key, ft_kv_radix_save, ft_kv_radix_load_longest
   use ft_model, only: ft_hparams_t, ft_weight_2d_t, ft_layer_t, ft_model_t, &
                       ft_workspace_t, ft_model_load, ft_model_load_f32, &
                       ft_model_free, ft_workspace_init, ft_workspace_free
@@ -69,10 +79,13 @@ module fortransformer
                       ft_agent_default_system_prompt, ft_parse_tool_call, &
                       ft_agent_exec_tool, ft_agent_run, ft_eval_run_suite, &
                       ft_print_agent_report, ft_print_eval_suite_report
-  use ft_constrained, only: ft_choice_result_t, ft_json_fsm_t, &
+  use ft_constrained, only: ft_choice_result_t, ft_json_fsm_t, ft_nml_fsm_t, &
                             ft_json_fsm_init, ft_json_fsm_can_accept, &
                             ft_json_fsm_step, ft_json_fsm_is_done, &
-                            ft_generate_choices_constrained, ft_generate_json_constrained
+                            ft_nml_fsm_init, ft_nml_fsm_can_accept, &
+                            ft_nml_fsm_step, ft_nml_fsm_is_done, &
+                            ft_generate_choices_constrained, ft_generate_json_constrained, &
+                            ft_generate_namelist_constrained
   use ft_team, only: FT_TEAM_MAX_POSTS, FT_TEAM_MAX_ROUNDS, &
                      ft_bb_entry_t, ft_blackboard_t, ft_team_result_t, &
                      ft_bb_init, ft_bb_post, ft_bb_get, ft_bb_snapshot, &
@@ -140,6 +153,15 @@ module fortransformer
             ft_sha3_256_bytes, ft_sha3_256_string, ft_sha3_256_file, &
             ft_sha3_512_bytes, ft_sha3_512_string, ft_sha3_512_file, &
             ft_shake256_bytes, ft_shake256_string
+  public :: FT_SLH_N, FT_SLH_PK_BYTES, FT_SLH_SK_BYTES, FT_SLH_SIG_BYTES, &
+            ft_slh_keygen_internal, ft_slh_sign_internal, ft_slh_verify_internal, &
+            ft_slh_sign, ft_slh_verify, ft_slh_keygen_from_passphrase, &
+            ft_slh_sign_file, ft_slh_verify_file, &
+            ft_slh_bytes_to_hex, ft_slh_hex_to_bytes
+  public :: ft_sci_eval_expr_x, ft_sci_integrate, ft_sci_integrate_str, &
+            ft_sci_solve_linear, ft_sci_solve_str, &
+            ft_sci_fft_power, ft_sci_fft_str, &
+            ft_sci_convert_units, ft_sci_units_str
   public :: ft_exp_portable, ft_silu_portable, ft_swiglu_portable, ft_softmax_portable
   public :: ft_gguf_kv_t, ft_gguf_tensor_t, ft_gguf_info_t, ft_gguf_split_t
   public :: ft_ggml_type_info, ft_ggml_type_name, ft_gguf_inspect, &
@@ -160,7 +182,8 @@ module fortransformer
             ft_chat_detect_template, ft_chat_format_tokens
   public :: FT_KV_F32, FT_KV_F16, ft_kv_cache_t, ft_kv_cache_init, &
             ft_kv_cache_reset, ft_kv_cache_free, ft_kv_cache_store, &
-            ft_kv_cache_bytes, ft_kv_cache_save, ft_kv_cache_load
+            ft_kv_cache_bytes, ft_kv_cache_save, ft_kv_cache_load, &
+            ft_kv_radix_key, ft_kv_radix_save, ft_kv_radix_load_longest
   public :: ft_hparams_t, ft_weight_2d_t, ft_layer_t, ft_model_t, ft_workspace_t, &
             ft_model_load, ft_model_load_f32, ft_model_free, ft_workspace_init, &
             ft_workspace_free
@@ -179,10 +202,13 @@ module fortransformer
             ft_agent_default_system_prompt, ft_parse_tool_call, &
             ft_agent_exec_tool, ft_agent_run, ft_eval_run_suite, &
             ft_print_agent_report, ft_print_eval_suite_report
-  public :: ft_choice_result_t, ft_json_fsm_t, &
+  public :: ft_choice_result_t, ft_json_fsm_t, ft_nml_fsm_t, &
             ft_json_fsm_init, ft_json_fsm_can_accept, &
             ft_json_fsm_step, ft_json_fsm_is_done, &
-            ft_generate_choices_constrained, ft_generate_json_constrained
+            ft_nml_fsm_init, ft_nml_fsm_can_accept, &
+            ft_nml_fsm_step, ft_nml_fsm_is_done, &
+            ft_generate_choices_constrained, ft_generate_json_constrained, &
+            ft_generate_namelist_constrained
   public :: FT_TEAM_MAX_POSTS, FT_TEAM_MAX_ROUNDS, &
             ft_bb_entry_t, ft_blackboard_t, ft_team_result_t, &
             ft_bb_init, ft_bb_post, ft_bb_get, ft_bb_snapshot, &

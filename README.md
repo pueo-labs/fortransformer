@@ -37,22 +37,23 @@ See [docs/architecture.md](docs/architecture.md) and [docs/math.md](docs/math.md
 
 | Layer | Capabilities | Reference |
 |---|---|---|
-| **Format & Crypto** | GGUF v3 LE/BE & multi-shard loader, zero-daemon `models` inventory, FIPS 180-4 `SHA-256` & CNSA 2.0 `SHA-512`, NIST FIPS 202 `SHA3-256`/`SHA3-512`/`SHAKE256` | [docs/gguf.md](docs/gguf.md) |
-| **Inference Engine** | Dense (`llama`, `qwen2`, `qwen3`, `smollm3`, `olmo2`) & Sparse MoE (`olmoe`, `qwen3moe`); `F32`/`F16`/`BF16`/`Q8_0`/`Q4_0`/`Q5_0`/`Q4_K`/`Q5_K`/`Q6_K`; `F32`/`F16` KV cache & `FTKV0001` snapshots; speculative decoding; logit-level `--choices` & `--json-object` constrained decoding | [docs/math.md](docs/math.md) |
+| **Format & Crypto** | GGUF v3 LE/BE & multi-shard loader, zero-daemon `models` inventory, `SHA-256`, CNSA 2.0 `SHA-512`, FIPS 202 `SHA3`/`SHAKE256`, NIST FIPS 205 `SLH-DSA-SHAKE-128f` signatures (`sign`/`verify`) | [docs/gguf.md](docs/gguf.md) |
+| **Inference Engine** | Dense (`llama`, `qwen2`, `qwen3`, `smollm3`, `olmo2`) & Sparse MoE (`olmoe`, `qwen3moe`); 9 quant formats; `F32`/`F16` KV cache, `FTKV0001` & `SHA3-256` radix prefix cache (`--kv-dir`); speculative & constrained (`--choices`/`--json-object`/`--namelist`) decoding | [docs/math.md](docs/math.md) |
 | **Parallel & Repro** | T0/T2-verified `--opt` & multi-core `do concurrent` (`--par`) kernels, `xoshiro128**` RNG, `<= 1 ulp` portable `exp` (`--deterministic`), cross-compiler CPU bit-identity (`gfortran 16 == flang 23`) | [docs/parity.md](docs/parity.md) |
 | **Math/AI Workbench** | Perplexity (`ppl`), next-token probabilities & layer-by-layer `--logit-lens` (`probs`), attention heatmaps (`attn`), embeddings (`embed`), KL-divergence quantization drift (`diff`), K18 roofline (`bench --compare`), `doctor` | [docs/guide.md](docs/guide.md) |
-| **Agentic & Context** | ReAct `agent` (IEEE 754 `real64` calculator, epoch compaction, sandboxed tools), Planner/Executor/Verifier blackboard `team`, CSR Fortran ontology/knowledge `graph`, `pi` DAG session-tree REPL, `stdio` JSON-RPC 2.0 `mcp` & `a2a` servers, `eval` harness | [docs/guide.md](docs/guide.md) |
+| **Agentic & Context** | ReAct `agent` (`real64` calc, `integrate`, `solve`, `fft`, `units`, epoch compaction), Planner/Executor/Verifier `team`, CSR Fortran ontology `graph`, `pi` DAG REPL, `stdio` JSON-RPC 2.0 `mcp` & `a2a` servers, `eval` harness | [docs/guide.md](docs/guide.md) |
 
 ## Support matrix
 
-Verified CPU rows were measured on an AMD Ryzen 9 5950X (Linux x86-64 WSL2) from unchanged standard Fortran 2018 source; full flags, runbooks, and vendor docs live in [docs/benchmarks.md](docs/benchmarks.md) and [docs/research.md](docs/research.md).
+Verified CPU rows were measured on an AMD Ryzen 9 5950X (Linux x86-64 WSL2) and the NVIDIA spike on an RTX 4090 from unchanged standard Fortran 2018 source; full flags, `nsys` receipts, compiler diagnostics, and vendor docs live in [docs/benchmarks.md](docs/benchmarks.md) and [docs/research.md](docs/research.md).
 
 | Backend | Compiler | Compile/link flags only | Status |
 |---|---|---|---|
 | x86-64 CPU (1T) | `gfortran 16.2.0`, `flang 23.1.7` | `-std=f2018 -O3 -funroll-loops` / `-O3` | **verified** (`gfortran == flang == llama.cpp` R2) |
 | Multi-core CPU (`do concurrent`) | LLVM `flang 23.1.7` | `-O3 -fopenmp -fdo-concurrent-to-openmp=host` | **verified** (up to 16T, `4.1x-6.2x` scaling) |
+| NVIDIA GPU (`do concurrent`) | `nvfortran 26.3-0` | `-O3 -Mnofma -stdpar=gpu -gpu=cc89,mem:managed` | **verified F32 spike on RTX 4090** (`nsys` `2.10x` coalesced speedup; quantized blockers in [#13](https://github.com/pueo-labs/fortransformer/issues/13)) |
 | Coarrays / ARM64 CPU | `gfortran 16`, `ifx`, `nvfortran` | `-fcoarray=lib -lcaf_shmem`; `-parallel`; `-stdpar=multicore` | spike tested (`-fcoarray=single`); host runs planned |
-| NVIDIA / AMD / Intel GPU | `nvfortran`, `amdflang`, `ifx` | `-stdpar=gpu`; `-fdo-concurrent-to-openmp=device`; `-fopenmp-target-do-concurrent` | open hardware spikes ([#13](https://github.com/pueo-labs/fortransformer/issues/13), [#14](https://github.com/pueo-labs/fortransformer/issues/14), [#15](https://github.com/pueo-labs/fortransformer/issues/15)) |
+| AMD / Intel GPU | `amdflang`, `ifx` | `-fdo-concurrent-to-openmp=device`; `-fopenmp-target-do-concurrent` | open hardware spikes ([#14](https://github.com/pueo-labs/fortransformer/issues/14), [#15](https://github.com/pueo-labs/fortransformer/issues/15)) |
 
 ## Measured highlights
 

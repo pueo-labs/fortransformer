@@ -41,7 +41,7 @@ program main
                             ft_agent_run, ft_eval_run_suite, &
                             ft_print_agent_report, ft_print_eval_suite_report, &
                             ft_choice_result_t, ft_generate_choices_constrained, &
-                            ft_generate_json_constrained, &
+                            ft_generate_json_constrained, ft_generate_namelist_constrained, &
                             ft_team_result_t, ft_team_run, ft_print_team_report, &
                             ft_team_format_json, ft_team_save_trace_md, &
                             ft_mcp_server_t, ft_mcp_serve_stdio, &
@@ -52,10 +52,14 @@ program main
                             ft_pi_repl, &
                             ft_model_load, ft_model_free, ft_kv_cache_init, &
                             ft_kv_cache_reset, ft_kv_cache_free, ft_kv_cache_save, &
-                            ft_kv_cache_load, ft_workspace_init, ft_workspace_free, &
+                            ft_kv_cache_load, ft_kv_radix_save, ft_kv_radix_load_longest, &
+                            ft_workspace_init, ft_workspace_free, &
                             ft_forward_token_ref, ft_prefill_ref, &
                             ft_generate_sampled_ref, ft_print_token_trace, &
                             ft_sha256_file, ft_sha512_file, ft_sha3_512_file, &
+                            FT_SLH_PK_BYTES, FT_SLH_SK_BYTES, FT_SLH_SIG_BYTES, &
+                            ft_slh_keygen_from_passphrase, ft_slh_sign_file, ft_slh_verify_file, &
+                            ft_slh_bytes_to_hex, ft_slh_hex_to_bytes, &
                             ft_compiler_version_str, &
                             ft_compiler_options_str, &
                             ft_rng_t, ft_rng_seed, ft_sampler_params_t, &
@@ -75,7 +79,7 @@ program main
                             ft_print_ppl_report, ft_print_probs_report, &
                             ft_print_logit_lens_report, ft_print_diff_report, &
                             ft_print_attn_map_report, ft_print_doctor_report, &
-                            ft_ggml_type_name, int32, int64, real32, real64
+                            ft_ggml_type_name, int8, int32, int64, real32, real64
   implicit none
 
   integer :: n_args
@@ -107,6 +111,8 @@ program main
     print '(a)', "  fortransformer mcp [--ctx C] [--opt|--par] [model.gguf]"
     print '(a)', "  fortransformer a2a [--card|--serve] [--ctx C] [--opt|--par] [model.gguf]"
     print '(a)', "  fortransformer models [--sha256|--sha512|--sha3-512] <file1.gguf> [file2.gguf ...]"
+    print '(a)', "  fortransformer sign --passphrase P <file> <sig.ftsig>"
+    print '(a)', "  fortransformer verify <file> <sig.ftsig> <pk_hex>"
     print '(a)', "  fortransformer doctor"
     print '(a)', "This program never uses the network."
     stop
@@ -150,6 +156,10 @@ program main
     call run_mcp_cmd(n_args)
   case ("a2a")
     call run_a2a_cmd(n_args)
+  case ("sign")
+    call run_sign_cmd(n_args)
+  case ("verify")
+    call run_verify_cmd(n_args)
   case ("doctor")
     call ft_print_doctor_report(output_unit)
   case ("-v", "--version", "version")
@@ -567,10 +577,10 @@ contains
     logical :: use_chat, no_think, stream_mode, do_sha, has_save_kv, has_load_kv
     character(len=:), allocatable :: a, val_s, model_path, prompt_text, sys_msg
     character(len=:), allocatable :: p1, p2, detok_gen, detok_all, stop_seq
-    character(len=:), allocatable :: save_kv_path, load_kv_path, draft_path
+    character(len=:), allocatable :: save_kv_path, load_kv_path, kv_dir_path, draft_path
     character(len=:), allocatable :: choices_csv, constrained_json
     character(len=64) :: model_sha
-    logical :: has_draft, json_mode, has_choices, json_obj_mode
+    logical :: has_draft, json_mode, has_choices, json_obj_mode, nml_mode, has_kv_dir
     integer :: draft_k
     type(ft_choice_result_t) :: cres
     type(ft_model_t) :: model
@@ -604,8 +614,10 @@ contains
     json_mode = .false.
     has_choices = .false.
     json_obj_mode = .false.
+    nml_mode = .false.
+    has_kv_dir = .false.
     draft_k = 4
-    allocate (character(len=0) :: stop_seq, draft_path, choices_csv, constrained_json)
+    allocate (character(len=0) :: stop_seq, draft_path, choices_csv, constrained_json, kv_dir_path)
     chat_fmt = 0
     kv_mode = FT_KV_F32
     max_new = 16
@@ -636,6 +648,12 @@ contains
         json_mode = .true.; idx = idx + 1
       else if (a == "--json-object") then
         json_obj_mode = .true.; idx = idx + 1
+      else if (a == "--namelist") then
+        nml_mode = .true.; idx = idx + 1
+      else if (a == "--kv-dir") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, kv_dir_path)
+        has_kv_dir = .true.; idx = idx + 2
       else if (a == "--choices") then
         if (idx + 1 > total_args) call print_usage_and_fail()
         call get_arg_alloc(idx + 1, choices_csv)
@@ -764,7 +782,7 @@ contains
     if (.not. ft_is_ok(st)) call fail_status(st)
 
     model_sha = repeat("0", 64)
-    if (do_sha .or. has_save_kv .or. has_load_kv) then
+    if (do_sha .or. has_save_kv .or. has_load_kv .or. has_kv_dir) then
       call ft_sha256_file(model_path, model_sha, st)
       if (.not. ft_is_ok(st)) call fail_status(st)
     end if
@@ -808,7 +826,11 @@ contains
     end if
 
     start_p0 = 0
-    if (has_load_kv) then
+    if (has_kv_dir .and. size(prompt_ids) > 1) then
+      call ft_kv_radix_load_longest(kv_dir_path, kv, model_sha, prompt_ids(1:size(prompt_ids) - 1), &
+                                    n_match, st)
+      if (ft_is_ok(st)) start_p0 = n_match
+    else if (has_load_kv) then
       call ft_kv_cache_load(load_kv_path, kv, model_sha, loaded_ids, st)
       if (.not. ft_is_ok(st)) then
         call ft_workspace_free(ws); call ft_kv_cache_free(kv)
@@ -903,6 +925,11 @@ contains
                                         gen_ids, constrained_json, st, &
                                         use_opt=use_opt, use_par=use_par, &
                                         deterministic=det_mode, gen_stats=gstats)
+    else if (nml_mode) then
+      call ft_generate_namelist_constrained(model, kv, ws, prompt_ids, max_new, sp, rng, &
+                                            gen_ids, constrained_json, st, &
+                                            use_opt=use_opt, use_par=use_par, &
+                                            deterministic=det_mode, gen_stats=gstats)
     else if (has_draft) then
       call run_speculative_helper(model, kv, ws, draft_path, prompt_ids, max_new, draft_k, &
                                   sp%temperature, rng, run_ctx, kv_mode, use_opt, use_par, &
@@ -935,6 +962,10 @@ contains
     if (.not. ft_is_ok(st)) then
       call ft_workspace_free(ws); call ft_kv_cache_free(kv)
       call ft_model_free(model); call fail_status(st)
+    end if
+
+    if (has_kv_dir .and. size(prompt_ids) > 1 .and. kv%n_used >= size(prompt_ids) - 1) then
+      call ft_kv_radix_save(kv_dir_path, kv, model_sha, prompt_ids, size(prompt_ids) - 1, st)
     end if
 
     if (has_save_kv) then
@@ -2820,6 +2851,123 @@ contains
     end do
     write (output_unit, '(a)') repeat("=", 86)
   end subroutine run_models_cmd
+
+  subroutine run_sign_cmd(total_args)
+    integer, intent(in) :: total_args
+    integer :: idx, u, ios
+    character(len=:), allocatable :: a, pass_s, in_path, sig_path, pk_hex
+    character(len=128) :: sha3_hex
+    integer(int8) :: pk(FT_SLH_PK_BYTES), sk(FT_SLH_SK_BYTES), sig(FT_SLH_SIG_BYTES)
+    type(ft_status_t) :: st
+
+    allocate (character(len=0) :: pass_s)
+    idx = 2
+    do while (idx <= total_args)
+      call get_arg_alloc(idx, a)
+      if (a == "--passphrase") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, pass_s)
+        idx = idx + 2
+      else
+        exit
+      end if
+    end do
+    if (idx + 1 /= total_args .or. len_trim(pass_s) == 0) then
+      write (error_unit, '(a)') "usage: fortransformer sign --passphrase <secret> <file> <sig.ftsig>"
+      stop 2
+    end if
+    call get_arg_alloc(idx, in_path)
+    call get_arg_alloc(idx + 1, sig_path)
+
+    call ft_slh_keygen_from_passphrase(pass_s, pk, sk)
+    call ft_slh_sign_file(in_path, sk, sha3_hex, sig, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+
+    open (newunit=u, file=sig_path, access="stream", form="unformatted", &
+          status="replace", action="write", iostat=ios)
+    if (ios /= 0) then
+      write (error_unit, '(a)') "error: cannot write signature file: " // trim(sig_path)
+      stop 1
+    end if
+    write (u, iostat=ios) "FTSIG205", pk, sig
+    close (u)
+    if (ios /= 0) then
+      write (error_unit, '(a)') "error: write failed for signature file"
+      stop 1
+    end if
+
+    call ft_slh_bytes_to_hex(pk, FT_SLH_PK_BYTES, pk_hex)
+    write (output_unit, '(a)') "=============================================================================="
+    write (output_unit, '(a)') "FORTRANSFORMER FIPS 205 SLH-DSA-SHAKE-128f SIGNATURE RECEIPT"
+    write (output_unit, '(a)') "=============================================================================="
+    write (output_unit, '(a,a)') "  file           ", in_path
+    write (output_unit, '(a,a)') "  sha3-512       ", sha3_hex
+    write (output_unit, '(a,a)') "  public_key     ", pk_hex
+    write (output_unit, '(a,a,a,i0,a)') "  signature      ", sig_path, " (", FT_SLH_SIG_BYTES, " bytes)"
+    write (output_unit, '(a)') "=============================================================================="
+  end subroutine run_sign_cmd
+
+  subroutine run_verify_cmd(total_args)
+    integer, intent(in) :: total_args
+    integer :: u, ios
+    integer(int64) :: fsz, exp_sz
+    character(len=:), allocatable :: in_path, sig_path, pk_hex
+    character(len=8) :: magic
+    character(len=128) :: sha3_hex
+    integer(int8) :: file_pk(FT_SLH_PK_BYTES), exp_pk(FT_SLH_PK_BYTES), sig(FT_SLH_SIG_BYTES)
+    logical :: ok_sig, has_pk, ex
+    type(ft_status_t) :: st
+
+    if (total_args /= 3 .and. total_args /= 4) then
+      write (error_unit, '(a)') "usage: fortransformer verify <file> <sig.ftsig> [expected_pk_hex]"
+      stop 2
+    end if
+    call get_arg_alloc(2, in_path)
+    call get_arg_alloc(3, sig_path)
+    has_pk = (total_args == 4)
+    if (has_pk) call get_arg_alloc(4, pk_hex)
+
+    exp_sz = 8_int64 + int(FT_SLH_PK_BYTES, int64) + int(FT_SLH_SIG_BYTES, int64)
+    inquire (file=sig_path, exist=ex, size=fsz)
+    if (.not. ex .or. fsz /= exp_sz) then
+      write (error_unit, '(a)') "error: signature file missing or invalid length (expected 17128 bytes)"
+      stop 1
+    end if
+
+    open (newunit=u, file=sig_path, access="stream", form="unformatted", &
+          status="old", action="read", iostat=ios)
+    if (ios /= 0) then
+      write (error_unit, '(a)') "error: cannot open signature file: " // trim(sig_path)
+      stop 1
+    end if
+    read (u, iostat=ios) magic, file_pk, sig
+    close (u)
+    if (ios /= 0 .or. magic /= "FTSIG205") then
+      write (error_unit, '(a)') "error: invalid FTSIG205 signature header"
+      stop 1
+    end if
+
+    if (has_pk) then
+      call ft_slh_hex_to_bytes(pk_hex, exp_pk, st)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+      if (any(file_pk /= exp_pk)) then
+        write (error_unit, '(a)') "VERIFY FAIL: public key does not match expected key"
+        stop 1
+      end if
+    else
+      exp_pk = file_pk
+    end if
+
+    call ft_slh_verify_file(in_path, sig, exp_pk, sha3_hex, ok_sig, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    if (ok_sig) then
+      write (output_unit, '(a,a)') "VERIFY PASS (FIPS 205 SLH-DSA-SHAKE-128f): ", trim(in_path)
+      write (output_unit, '(a,a)') "  sha3-512       ", sha3_hex
+    else
+      write (error_unit, '(a,a)') "VERIFY FAIL (FIPS 205 SLH-DSA-SHAKE-128f): ", trim(in_path)
+      stop 1
+    end if
+  end subroutine run_verify_cmd
 
   subroutine read_entire_file(path, text, st)
     character(len=*), intent(in) :: path
