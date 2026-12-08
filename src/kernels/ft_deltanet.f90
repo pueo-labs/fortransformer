@@ -11,7 +11,6 @@
 !> Reference routines use explicit sequential loops with real64 accumulation
 !> (no matmul, dot_product, or sum intrinsics).
 module ft_deltanet
-  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use ft_kinds, only: int32, int64, real32, real64
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, &
                        FT_ERR_INVALID_ARG, FT_ERR_LIMIT
@@ -194,8 +193,8 @@ contains
       v_off = (h - 1) * d_v
       ah = real(alpha(h), real64)
       bh = real(beta(h), real64)
-      if (.not. ieee_is_finite(ah)) ah = 0.0_real64
-      if (.not. ieee_is_finite(bh)) bh = 0.0_real64
+      if (.not. (abs(ah) <= huge(1.0_real64))) ah = 0.0_real64
+      if (.not. (abs(bh) <= huge(1.0_real64))) bh = 0.0_real64
 
       ! 1. Predict v_pred(i) = sum_j (ah * S(i,j,h)) * k(j), then delta-update S(i,:,h)
       ! 2. Read out out_v(i) = sum_j S_new(i,j,h) * q(j)
@@ -237,8 +236,8 @@ contains
       v_off = (h - 1) * d_v
       ah = real(alpha(h), real64)
       bh = real(beta(h), real64)
-      if (.not. ieee_is_finite(ah)) ah = 0.0_real64
-      if (.not. ieee_is_finite(bh)) bh = 0.0_real64
+      if (.not. (abs(ah) <= huge(1.0_real64))) ah = 0.0_real64
+      if (.not. (abs(bh) <= huge(1.0_real64))) bh = 0.0_real64
 
       do i = 1, d_v
         pred = 0.0_real64

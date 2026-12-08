@@ -9,7 +9,8 @@
 program test_par_dc
   use ft_kinds, only: int8, int16, int32, int64, real32
   use ft_status, only: ft_status_t, ft_is_ok
-  use ft_f16, only: ft_f16_init_lut, ft_f16_encode_bytes, ft_bf16_encode_bytes, &
+  use ft_f16, only: ft_f16_init_lut, ft_f16_bits_to_f32, &
+                    ft_f16_encode_bytes, ft_bf16_encode_bytes, &
                     ft_f32_to_f16_bits
   use ft_gguf, only: GGML_TYPE_Q4_K, GGML_TYPE_Q6_K
   use ft_kernels_ref, only: ft_attention_gqa_f32_ref, ft_attention_gqa_f16kv_ref
@@ -26,6 +27,7 @@ program test_par_dc
                             ft_matvec_q4_k_opt, ft_matvec_q5_k_opt, ft_matvec_q6_k_opt
   use ft_kernels_par, only: FT_QT_Q8_0, FT_QT_Q5_0, &
                             FT_QT_Q4_K, FT_QT_Q5_K, FT_QT_Q6_K, &
+                            ft_f16_bits_to_f32_dc, &
                             ft_matvec_f32_dc, ft_matvec_qkv_f32_dc, ft_matvec_gate_up_f32_dc, &
                             ft_matvec_qkv_q_dc, ft_matvec_gate_up_q_dc, &
                             ft_matvec_f16_dc, ft_matvec_bf16_dc, &
@@ -46,13 +48,15 @@ program test_par_dc
   implicit none
 
   call ft_f16_init_lut()
+  call test_dc_f16_bits_exhaustive()
   call test_dc_matvecs_bit_identical_to_opt()
   call test_dc_fused_quant_and_batched_matmul()
   call test_dc_widened_qkv_gate_up_and_gpu_layout()
   call test_dc_head_parallel_gqa_bit_identical()
   call test_dc_end_to_end_models()
+  call test_gpu_offload_purity_gate()
 
-  print '(a)', "test_par_dc: all Wave 9 & Phase 2 do concurrent T0 determinism checks passed"
+  print '(a)', "test_par_dc: all Wave 9, Phase 2 & Wave 20 GPU-purity do concurrent T0 checks passed"
 
 contains
 
@@ -418,5 +422,126 @@ contains
     deallocate (l_opt, l_seq)
     call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(m)
   end subroutine check_par_eq_opt
+
+  !> Wave 20: verify all 65,536 binary16 patterns match ft_f16_bits_to_f32 bit-for-bit
+  !> and verify scalar-register ft_matvec_f32_gpu_dc across all tail remainders 0..7.
+  subroutine test_dc_f16_bits_exhaustive()
+    integer(int32) :: h, b_ref, b_dc
+    integer :: n_in, i, j
+    real(real32), allocatable :: w(:, :), wg(:, :), x(:), y_ref(:), y_gpu(:)
+
+    do h = 0_int32, 65535_int32
+      b_ref = transfer(ft_f16_bits_to_f32(h), 0_int32)
+      b_dc  = transfer(ft_f16_bits_to_f32_dc(h), 0_int32)
+      if (b_ref /= b_dc) error stop "FAIL: ft_f16_bits_to_f32_dc bit mismatch vs ft_f16_bits_to_f32"
+    end do
+
+    do n_in = 8, 15
+      allocate (w(n_in, 7), wg(7, n_in), x(n_in), y_ref(7), y_gpu(7))
+      do j = 1, 7
+        do i = 1, n_in
+          w(i, j) = sin(real(i * 11 + j * 13, real32)) * 0.5_real32
+        end do
+      end do
+      do i = 1, n_in
+        x(i) = cos(real(i * 7, real32)) * 0.75_real32
+      end do
+      call ft_repack_w_gpu_f32(w, wg)
+      call ft_matvec_f32_dc(y_ref, w, x)
+      call ft_matvec_f32_gpu_dc(y_gpu, wg, x)
+      call assert_bits_eq(y_ref, y_gpu, "FAIL: ft_matvec_f32_gpu_dc tail mismatch")
+      deallocate (w, wg, x, y_ref, y_gpu)
+    end do
+  end subroutine test_dc_f16_bits_exhaustive
+
+  !> Wave 20 static regression gate (Issues #13, #14, #15):
+  !> verifies that every do concurrent construct in ft_kernels_par.f90 and
+  !> ft_deltanet.f90 has default(none), zero cross-module calls, and zero
+  !> int(..., int8) narrowing conversions (eliminating nvfortran S-1074 / S-1058).
+  subroutine test_gpu_offload_purity_gate()
+    call check_dc_purity_file("src/kernels/ft_kernels_par.f90", 23)
+    call check_dc_purity_file("src/kernels/ft_deltanet.f90", 1)
+  end subroutine test_gpu_offload_purity_gate
+
+  subroutine check_dc_purity_file(path, min_dc_loops)
+    character(len=*), intent(in) :: path
+    integer, intent(in) :: min_dc_loops
+    integer :: u, ios, dc_depth, inner_depth, n_dc, k, cpos
+    logical :: in_helper
+    character(len=512) :: raw, low, code
+
+    open (newunit=u, file=path, status="old", action="read", iostat=ios)
+    if (ios /= 0) error stop "FAIL: cannot open file for GPU purity gate: " // path
+
+    dc_depth = 0
+    inner_depth = 0
+    n_dc = 0
+    in_helper = .false.
+    do
+      read (u, '(a)', iostat=ios) raw
+      if (ios /= 0) exit
+      low = raw
+      do k = 1, len_trim(low)
+        if (iachar(low(k:k)) >= iachar('A') .and. iachar(low(k:k)) <= iachar('Z')) then
+          low(k:k) = achar(iachar(low(k:k)) + 32)
+        end if
+      end do
+      cpos = index(low, '!')
+      if (cpos > 0) then
+        code = adjustl(low(1:cpos - 1))
+      else
+        code = adjustl(low)
+      end if
+      if (len_trim(code) == 0) cycle
+
+      if (index(code, "function row_dot_quant_any(") > 0) in_helper = .true.
+      if (index(code, "end function row_dot_quant_any") > 0) in_helper = .false.
+
+      if (index(code, "do concurrent") == 1) then
+        if (index(code, "default(none)") == 0) then
+          close (u)
+          error stop "FAIL: do concurrent missing default(none) in " // path
+        end if
+        dc_depth = dc_depth + 1
+        n_dc = n_dc + 1
+        cycle
+      end if
+
+      if (dc_depth > 0) then
+        if (index(code, "end do") == 1 .or. index(code, "enddo") == 1) then
+          if (inner_depth > 0) then
+            inner_depth = inner_depth - 1
+          else
+            dc_depth = dc_depth - 1
+          end if
+          cycle
+        else if (index(code, "do ") == 1 .or. trim(code) == "do") then
+          inner_depth = inner_depth + 1
+        end if
+      end if
+
+      if (dc_depth > 0 .or. in_helper) then
+        if (index(code, ", int8)") > 0 .or. index(code, ",int8)") > 0) then
+          close (u)
+          error stop "FAIL: int(..., int8) narrowing inside do concurrent in " // path
+        end if
+        if (index(code, "ft_f16_decode_bytes(") > 0 .or. &
+            index(code, "ft_bf16_decode_bytes(") > 0 .or. &
+            index(code, "ft_f16_bits_to_f32_fast(") > 0 .or. &
+            index(code, "ft_decode_u32(") > 0 .or. &
+            index(code, "ft_v_expf_sse2_ref(") > 0 .or. &
+            index(code, "ieee_is_finite(") > 0 .or. &
+            index(code, "ieee_rint(") > 0) then
+          close (u)
+          error stop "FAIL: cross-module or host-runtime call inside do concurrent in " // path
+        end if
+      end if
+    end do
+    close (u)
+
+    if (n_dc < min_dc_loops) then
+      error stop "FAIL: unexpected do concurrent loop count in GPU purity gate: " // path
+    end if
+  end subroutine check_dc_purity_file
 
 end program test_par_dc

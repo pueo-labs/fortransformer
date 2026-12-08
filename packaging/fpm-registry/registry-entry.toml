@@ -1,0 +1,8 @@
+# Entry for https://github.com/fortran-lang/fpm-registry (registry.toml)
+# Insert in alphabetical order under [fortransformer] and validate with
+# `python load_registry.py` in the fpm-registry repository.
+# Update the version and tag to "1.0.0" / "v1.0.0" once v1.0.0 is tagged.
+
+[fortransformer]
+"0.9.5" = {git="https://github.com/pueo-labs/fortransformer", tag="v1.0.0-rc5"}
+"latest" = {git="https://github.com/pueo-labs/fortransformer"}

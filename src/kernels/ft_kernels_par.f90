@@ -15,18 +15,16 @@
 module ft_kernels_par
   use, intrinsic :: ieee_arithmetic, only: ieee_rint, ieee_is_finite
   use ft_kinds, only: int8, int16, int32, int64, real32, real64
-  use ft_bytes, only: ft_decode_u32
-  use ft_f16, only: ft_f16_decode_bytes, ft_bf16_decode_bytes, &
-                    ft_f16_bits_to_f32_fast, ft_f32_to_f16_bits
+  use ft_f16, only: ft_f32_to_f16_bits
   use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES, &
                           FT_QK5_0, FT_Q5_0_BYTES
   use ft_kquants_ref, only: FT_QK_K, FT_Q4_K_BYTES, FT_Q5_K_BYTES, FT_Q6_K_BYTES
-  use ft_kernels_ref, only: ft_v_expf_sse2_ref
   implicit none
   private
 
   public :: FT_QT_F16, FT_QT_BF16, FT_QT_Q8_0, FT_QT_Q4_0, FT_QT_Q5_0, &
             FT_QT_Q4_K, FT_QT_Q5_K, FT_QT_Q6_K, FT_PREFILL_TBLK
+  public :: ft_f16_bits_to_f32_dc
   public :: ft_matvec_f32_dc, ft_matvec_qkv_f32_dc, ft_matvec_gate_up_f32_dc
   public :: ft_matvec_qkv_q_dc, ft_matvec_gate_up_q_dc
   public :: ft_matvec_f16_dc, ft_matvec_bf16_dc
@@ -51,12 +49,192 @@ module ft_kernels_par
   integer, parameter :: FT_QT_Q6_K = 8
   integer, parameter :: FT_PREFILL_TBLK = 8
 
+  ! Same-module IEEE-754 binary16/binary32 constants for GPU-offload-pure decode
+  integer(int32), parameter :: DC_F32_INF_BITS  = 2139095040_int32 ! 0x7f800000
+  integer(int32), parameter :: DC_F32_QNAN_BITS = 2143289344_int32 ! 0x7fc00000
+  integer(int32), parameter :: DC_F32_EXP2M24   =  864026624_int32 ! 0x33800000 = 2**-24
+
+  ! Exact IEEE-754 binary32 constants from pinned llama.cpp vec.h:1351-1372
+  integer(int32), parameter :: DC_BITS_R      = 1262485504_int32 ! 0x4b400000
+  integer(int32), parameter :: DC_BITS_LOG2E  = 1069066811_int32 ! 0x3fb8aa3b
+  integer(int32), parameter :: DC_BITS_LN2_HI = 1060205056_int32 ! 0x3f317200
+  integer(int32), parameter :: DC_BITS_LN2_LO =  901758606_int32 ! 0x35bfbe8e
+  integer(int32), parameter :: DC_BITS_C5     = 1007099920_int32 ! 0x3c072010
+  integer(int32), parameter :: DC_BITS_C4     = 1026268951_int32 ! 0x3d2b9f17
+  integer(int32), parameter :: DC_BITS_C3     = 1042984755_int32 ! 0x3e2aaf33
+  integer(int32), parameter :: DC_BITS_C2     = 1056964315_int32 ! 0x3efffedb
+  integer(int32), parameter :: DC_BITS_C1     = 1065353206_int32 ! 0x3f7ffff6
+
+  integer(int64), parameter :: DC_U32_MASK    = 4294967295_int64 ! 0xffffffff
+  integer(int64), parameter :: DC_U32_SIGN    = 2147483648_int64 ! 0x80000000
+  integer(int64), parameter :: DC_U32_MOD     = 4294967296_int64 ! 2**32
+  integer(int64), parameter :: DC_U32_ONE_F32 = 1065353216_int64 ! 0x3f800000
+  integer(int64), parameter :: DC_U32_G_NEG   = 2181038080_int64 ! 0x82000000
+  integer(int64), parameter :: DC_U32_S1_BASE = 2130706432_int64 ! 0x7f000000
+
 contains
 
   pure real(real32) function reduce8_tree(a) result(s)
     real(real32), intent(in) :: a(0:7)
     s = ((a(0) + a(1)) + (a(2) + a(3))) + ((a(4) + a(5)) + (a(6) + a(7)))
   end function reduce8_tree
+
+  !> Wave 20 GPU-offload-pure binary16 -> binary32 decode (same-module pure bit ops,
+  !> zero cross-module calls, zero static LUT lookups, zero scale/ldexpf runtime calls;
+  !> bit-identical to ft_f16_bits_to_f32 across all 65,536 16-bit patterns).
+  pure real(real32) function ft_f16_bits_to_f32_dc(h) result(val)
+    integer(int32), intent(in) :: h
+    integer(int32) :: hu, s, e, m, bits
+    real(real32) :: mag
+
+    hu = iand(h, 65535_int32)
+    s  = iand(hu, 32768_int32)
+    e  = ibits(hu, 10, 5)
+    m  = ibits(hu, 0, 10)
+
+    if (e > 0_int32 .and. e < 31_int32) then
+      bits = ior(ior(ishft(s, 16), ishft(e + 112_int32, 23)), ishft(m, 13))
+      val  = transfer(bits, 0.0_real32)
+    else if (e == 0_int32) then
+      if (m == 0_int32) then
+        bits = ishft(s, 16)
+        val  = transfer(bits, 0.0_real32)
+      else
+        mag  = real(m, real32) * transfer(DC_F32_EXP2M24, 0.0_real32)
+        bits = ior(transfer(mag, 0_int32), ishft(s, 16))
+        val  = transfer(bits, 0.0_real32)
+      end if
+    else
+      if (m == 0_int32) then
+        bits = ior(DC_F32_INF_BITS, ishft(s, 16))
+      else
+        bits = ior(DC_F32_QNAN_BITS, ishft(s, 16))
+      end if
+      val = transfer(bits, 0.0_real32)
+    end if
+  end function ft_f16_bits_to_f32_dc
+
+  !> Same-module pure binary16 byte-pair decode for device/host do concurrent loops.
+  pure real(real32) function f16_decode_bytes_dc(buf, offset1, is_le) result(val)
+    integer(int8), contiguous, intent(in) :: buf(:)
+    integer(int64), intent(in) :: offset1
+    logical, intent(in) :: is_le
+    integer(int32) :: b0, b1, h
+
+    b0 = iand(int(buf(offset1), int32), 255_int32)
+    b1 = iand(int(buf(offset1 + 1_int64), int32), 255_int32)
+    if (is_le) then
+      h = ior(b0, ishft(b1, 8))
+    else
+      h = ior(ishft(b0, 8), b1)
+    end if
+    val = ft_f16_bits_to_f32_dc(h)
+  end function f16_decode_bytes_dc
+
+  !> Same-module pure bfloat16 byte-pair decode for device/host do concurrent loops.
+  pure real(real32) function bf16_decode_bytes_dc(buf, offset1, is_le) result(val)
+    integer(int8), contiguous, intent(in) :: buf(:)
+    integer(int64), intent(in) :: offset1
+    logical, intent(in) :: is_le
+    integer(int32) :: b0, b1, h
+
+    b0 = iand(int(buf(offset1), int32), 255_int32)
+    b1 = iand(int(buf(offset1 + 1_int64), int32), 255_int32)
+    if (is_le) then
+      h = ior(b0, ishft(b1, 8))
+    else
+      h = ior(ishft(b0, 8), b1)
+    end if
+    val = transfer(ishft(h, 16), 0.0_real32)
+  end function bf16_decode_bytes_dc
+
+  !> Same-module pure uint32 byte decode for device/host do concurrent loops.
+  pure integer(int64) function decode_u32_dc(buf, pos, is_le) result(val)
+    integer(int8), contiguous, intent(in) :: buf(:)
+    integer(int64), intent(in) :: pos
+    logical, intent(in) :: is_le
+    integer(int64) :: b0, b1, b2, b3
+
+    b0 = iand(int(buf(pos), int64), 255_int64)
+    b1 = iand(int(buf(pos + 1_int64), int64), 255_int64)
+    b2 = iand(int(buf(pos + 2_int64), int64), 255_int64)
+    b3 = iand(int(buf(pos + 3_int64), int64), 255_int64)
+    if (is_le) then
+      val = ior(ior(b0, ishft(b1, 8)), ior(ishft(b2, 16), ishft(b3, 24)))
+    else
+      val = ior(ior(ishft(b0, 24), ishft(b1, 16)), ior(ishft(b2, 8), b3))
+    end if
+  end function decode_u32_dc
+
+  pure real(real32) function u32_bits_to_f32_dc(u) result(val)
+    integer(int64), intent(in) :: u
+    integer(int32) :: i32
+
+    if (u >= DC_U32_SIGN) then
+      i32 = int(u - DC_U32_MOD, int32)
+    else
+      i32 = int(u, int32)
+    end if
+    val = transfer(i32, 0.0_real32)
+  end function u32_bits_to_f32_dc
+
+  !> Same-module pure copy of pinned llama.cpp non-FMA SSE2 ggml_v_expf
+  !> (bit-identical to ft_v_expf_sse2_ref; zero cross-module calls in do concurrent).
+  pure real(real32) function v_expf_sse2_dc(x) result(y)
+    real(real32), intent(in) :: x
+    real(real32) :: r, log2e, ln2_hi, ln2_lo, c5, c4, c3, c2, c1
+    real(real32) :: z, n, b, b1, u, p_hi, p_lo, j, k, s1, s2, t1
+    integer(int32) :: z_i32, e_i32
+    integer(int64) :: e_u32, k_u32, g_u32, s1_u32, s2_u32
+
+    r      = transfer(DC_BITS_R, 0.0_real32)
+    log2e  = transfer(DC_BITS_LOG2E, 0.0_real32)
+    ln2_hi = transfer(DC_BITS_LN2_HI, 0.0_real32)
+    ln2_lo = transfer(DC_BITS_LN2_LO, 0.0_real32)
+    c5     = transfer(DC_BITS_C5, 0.0_real32)
+    c4     = transfer(DC_BITS_C4, 0.0_real32)
+    c3     = transfer(DC_BITS_C3, 0.0_real32)
+    c2     = transfer(DC_BITS_C2, 0.0_real32)
+    c1     = transfer(DC_BITS_C1, 0.0_real32)
+
+    z  = (x * log2e) + r
+    n  = z - r
+    b1 = x - (n * ln2_hi)
+    b  = b1 - (n * ln2_lo)
+
+    z_i32 = transfer(z, 0_int32)
+    e_i32 = ishft(z_i32, 23)
+    e_u32 = iand(int(e_i32, int64), DC_U32_MASK)
+    k_u32 = iand(e_u32 + DC_U32_ONE_F32, DC_U32_MASK)
+    k     = u32_bits_to_f32_dc(k_u32)
+
+    u    = b * b
+    p_hi = (c5 * b) + c4
+    p_lo = (c3 * b) + c2
+    t1   = (p_hi * u) + p_lo
+    j    = (t1 * u) + (c1 * b)
+
+    if (.not. (abs(n) > 126.0_real32)) then
+      y = (j * k) + k
+      return
+    end if
+
+    if (n <= 0.0_real32) then
+      g_u32 = DC_U32_G_NEG
+    else
+      g_u32 = 0_int64
+    end if
+    s1_u32 = iand(g_u32 + DC_U32_S1_BASE, DC_U32_MASK)
+    s2_u32 = iand(e_u32 - g_u32 + DC_U32_MOD, DC_U32_MASK)
+    s1 = u32_bits_to_f32_dc(s1_u32)
+    s2 = u32_bits_to_f32_dc(s2_u32)
+
+    if (abs(n) > 192.0_real32) then
+      y = s1 * s1
+    else
+      y = ((s2 * j) + s2) * s1
+    end if
+  end function v_expf_sse2_dc
 
   !> Output-parallel F32 matvec (bit-identical to ft_matvec_f32_opt).
   pure subroutine ft_matvec_f32_dc(y, w, x)
@@ -233,7 +411,7 @@ contains
       do i = 1, n_in
         lane = iand(i - 1, 7)
         off = row_off + 2_int64 * int(i - 1, int64)
-        a(lane) = a(lane) + ft_f16_decode_bytes(w_raw, off, is_le) * x(i)
+        a(lane) = a(lane) + f16_decode_bytes_dc(w_raw, off, is_le) * x(i)
       end do
       y(j) = reduce8_tree(a)
     end do
@@ -257,7 +435,7 @@ contains
       do i = 1, n_in
         lane = iand(i - 1, 7)
         off = row_off + 2_int64 * int(i - 1, int64)
-        a(lane) = a(lane) + ft_bf16_decode_bytes(w_raw, off, is_le) * x(i)
+        a(lane) = a(lane) + bf16_decode_bytes_dc(w_raw, off, is_le) * x(i)
       end do
       y(j) = reduce8_tree(a)
     end do
@@ -285,7 +463,7 @@ contains
       sumf = 0.0_real32
       do b = 0, n_blocks - 1
         off = row_off + int(b, int64) * int(FT_Q8_0_BYTES, int64)
-        d_w = ft_f16_decode_bytes(w_raw, off, is_le)
+        d_w = f16_decode_bytes_dc(w_raw, off, is_le)
         qoff = off + 1_int64
         abase = b * FT_QK8_0
         s_b = 0_int32
@@ -320,8 +498,8 @@ contains
       sumf = 0.0_real32
       do b = 0, n_blocks - 1
         off = row_off + int(b, int64) * int(FT_Q5_0_BYTES, int64)
-        d_w = ft_f16_decode_bytes(w_raw, off, is_le)
-        qh = ft_decode_u32(w_raw, off + 2_int64, is_le)
+        d_w = f16_decode_bytes_dc(w_raw, off, is_le)
+        qh = decode_u32_dc(w_raw, off + 2_int64, is_le)
         qoff = off + 6_int64
         abase = b * FT_QK5_0
         s0 = 0_int32; s1 = 0_int32
@@ -363,7 +541,7 @@ contains
       sumf = 0.0_real32
       do b = 0, n_blocks - 1
         off = row_off + int(b, int64) * int(FT_Q4_0_BYTES, int64)
-        d_w = ft_f16_decode_bytes(w_raw, off, is_le)
+        d_w = f16_decode_bytes_dc(w_raw, off, is_le)
         qoff = off + 1_int64
         abase = b * FT_QK4_0
         s_b = 0_int32
@@ -380,9 +558,9 @@ contains
     end do
   end subroutine ft_matvec_q4_0_dc
 
-  !> Wave 15 output-parallel Q4_K matvec: L1-resident int8 nibble tiles + exact
-  !> scalar int32 inner reductions (T0 bit-identical to ft_matvec_q4_k_opt and
-  !> ft_matmul_q4_k_dc; T2-verified vs ft_kquants_ref).
+  !> Wave 20 GPU-offload-pure output-parallel Q4_K matvec: fused zero-tile
+  !> nibble unpack + exact scalar int32 inner reductions (zero stack scratch
+  !> arrays, zero int8 narrowing, T0 bit-identical to ft_matvec_q4_k_opt).
   pure subroutine ft_matvec_q4_k_dc(y, w_raw, n_in, n_out, is_le, act_sc, act_q, act_bs)
     real(real32), contiguous, intent(out) :: y(:)
     integer(int8), contiguous, intent(in) :: w_raw(:), act_q(:)
@@ -392,7 +570,6 @@ contains
     logical, intent(in) :: is_le
     integer :: n_sb, j, b, g, l, bs_base, act_base
     integer(int64) :: row_bytes, row_off, off, qs_off
-    integer(int8) :: w0(0:31), w1(0:31)
     integer(int32) :: sc(0:7), mn(0:7), aux, s0, s1, sumi, ub, q0, q1, q2, sc0, sc1
     real(real32) :: sumf, d_w, dmin_w, d_a
 
@@ -402,14 +579,14 @@ contains
     do concurrent (j = 1:n_out) default(none) &
         shared(y, w_raw, act_sc, act_q, act_bs, n_sb, row_bytes, is_le) &
         local(row_off, off, qs_off, sumf, d_w, dmin_w, d_a, &
-              w0, w1, sc, mn, aux, s0, s1, sumi, ub, q0, q1, q2, sc0, sc1, &
+              sc, mn, aux, s0, s1, sumi, ub, q0, q1, q2, sc0, sc1, &
               b, g, l, bs_base, act_base)
       row_off = int(j - 1, int64) * row_bytes + 1_int64
       sumf = 0.0_real32
       do b = 0, n_sb - 1
         off = row_off + int(b, int64) * int(FT_Q4_K_BYTES, int64)
-        d_w    = ft_f16_decode_bytes(w_raw, off, is_le)
-        dmin_w = ft_f16_decode_bytes(w_raw, off + 2_int64, is_le)
+        d_w    = f16_decode_bytes_dc(w_raw, off, is_le)
+        dmin_w = f16_decode_bytes_dc(w_raw, off + 2_int64, is_le)
         d_a    = act_sc(b + 1)
         do g = 0, 3
           q0 = iand(int(w_raw(off + 4_int64  + int(g, int64)), int32), 255_int32)
@@ -431,16 +608,12 @@ contains
           act_base = b * FT_QK_K + 64 * g
           sc0 = sc(2 * g)
           sc1 = sc(2 * g + 1)
-          do l = 0, 31
-            ub = iand(int(w_raw(qs_off + int(l, int64)), int32), 255_int32)
-            w0(l) = int(iand(ub, 15_int32), int8)
-            w1(l) = int(ishft(ub, -4), int8)
-          end do
           s0 = 0_int32
           s1 = 0_int32
           do l = 0, 31
-            s0 = s0 + int(w0(l), int32) * int(act_q(act_base + l + 1), int32)
-            s1 = s1 + int(w1(l), int32) * int(act_q(act_base + l + 33), int32)
+            ub = iand(int(w_raw(qs_off + int(l, int64)), int32), 255_int32)
+            s0 = s0 + iand(ub, 15_int32) * int(act_q(act_base + l + 1), int32)
+            s1 = s1 + ishft(ub, -4)      * int(act_q(act_base + l + 33), int32)
           end do
           aux = aux + sc0 * s0 + sc1 * s1
         end do
@@ -450,8 +623,8 @@ contains
     end do
   end subroutine ft_matvec_q4_k_dc
 
-  !> Wave 15 output-parallel Q5_K matvec: L1-resident int8 tiles + exact scalar
-  !> int32 inner reductions (T0 bit-identical to ft_matvec_q5_k_opt and _matmul_).
+  !> Wave 20 GPU-offload-pure output-parallel Q5_K matvec: fused zero-tile
+  !> unpack + exact scalar int32 inner reductions (T0 bit-identical to _opt).
   pure subroutine ft_matvec_q5_k_dc(y, w_raw, n_in, n_out, is_le, act_sc, act_q, act_bs)
     real(real32), contiguous, intent(out) :: y(:)
     integer(int8), contiguous, intent(in) :: w_raw(:), act_q(:)
@@ -461,7 +634,6 @@ contains
     logical, intent(in) :: is_le
     integer :: n_sb, j, b, g, l, bs_base, act_base, b1, b2
     integer(int64) :: row_bytes, row_off, off, qh_off, qs_off
-    integer(int8) :: w0(0:31), w1(0:31)
     integer(int32) :: sc(0:7), mn(0:7), aux, s0, s1, sumi, ub, qhb, q0, q1, q2, sc0, sc1
     real(real32) :: sumf, d_w, dmin_w, d_a
 
@@ -471,14 +643,14 @@ contains
     do concurrent (j = 1:n_out) default(none) &
         shared(y, w_raw, act_sc, act_q, act_bs, n_sb, row_bytes, is_le) &
         local(row_off, off, qh_off, qs_off, sumf, d_w, dmin_w, d_a, &
-              w0, w1, sc, mn, aux, s0, s1, sumi, ub, qhb, q0, q1, q2, sc0, sc1, &
+              sc, mn, aux, s0, s1, sumi, ub, qhb, q0, q1, q2, sc0, sc1, &
               b, g, l, bs_base, act_base, b1, b2)
       row_off = int(j - 1, int64) * row_bytes + 1_int64
       sumf = 0.0_real32
       do b = 0, n_sb - 1
         off = row_off + int(b, int64) * int(FT_Q5_K_BYTES, int64)
-        d_w    = ft_f16_decode_bytes(w_raw, off, is_le)
-        dmin_w = ft_f16_decode_bytes(w_raw, off + 2_int64, is_le)
+        d_w    = f16_decode_bytes_dc(w_raw, off, is_le)
+        dmin_w = f16_decode_bytes_dc(w_raw, off + 2_int64, is_le)
         d_a    = act_sc(b + 1)
         do g = 0, 3
           q0 = iand(int(w_raw(off + 4_int64  + int(g, int64)), int32), 255_int32)
@@ -503,17 +675,15 @@ contains
           act_base = b * FT_QK_K + 64 * g
           sc0 = sc(b1)
           sc1 = sc(b2)
-          do l = 0, 31
-            ub  = iand(int(w_raw(qs_off + int(l, int64)), int32), 255_int32)
-            qhb = iand(int(w_raw(qh_off + int(l, int64)), int32), 255_int32)
-            w0(l) = int(ior(iand(ub, 15_int32), ishft(iand(ishft(qhb, -b1), 1_int32), 4)), int8)
-            w1(l) = int(ior(ishft(ub, -4),      ishft(iand(ishft(qhb, -b2), 1_int32), 4)), int8)
-          end do
           s0 = 0_int32
           s1 = 0_int32
           do l = 0, 31
-            s0 = s0 + int(w0(l), int32) * int(act_q(act_base + l + 1), int32)
-            s1 = s1 + int(w1(l), int32) * int(act_q(act_base + l + 33), int32)
+            ub  = iand(int(w_raw(qs_off + int(l, int64)), int32), 255_int32)
+            qhb = iand(int(w_raw(qh_off + int(l, int64)), int32), 255_int32)
+            s0 = s0 + ior(iand(ub, 15_int32), ishft(iand(ishft(qhb, -b1), 1_int32), 4)) * &
+                      int(act_q(act_base + l + 1), int32)
+            s1 = s1 + ior(ishft(ub, -4),      ishft(iand(ishft(qhb, -b2), 1_int32), 4)) * &
+                      int(act_q(act_base + l + 33), int32)
           end do
           aux = aux + sc0 * s0 + sc1 * s1
         end do
@@ -523,8 +693,8 @@ contains
     end do
   end subroutine ft_matvec_q5_k_dc
 
-  !> Wave 15 output-parallel Q6_K matvec: L1-resident int8 tiles + exact scalar
-  !> int32 inner reductions (T0 bit-identical to ft_matvec_q6_k_opt and _matmul_).
+  !> Wave 20 GPU-offload-pure output-parallel Q6_K matvec: fused zero-tile
+  !> unpack + exact scalar int32 inner reductions (T0 bit-identical to _opt).
   pure subroutine ft_matvec_q6_k_dc(y, w_raw, n_in, n_out, is_le, act_sc, act_q)
     real(real32), contiguous, intent(out) :: y(:)
     integer(int8), contiguous, intent(in) :: w_raw(:), act_q(:)
@@ -533,7 +703,6 @@ contains
     logical, intent(in) :: is_le
     integer :: n_sb, j, b, half, ig, l, act_base
     integer(int64) :: row_bytes, row_off, off, ql_off, qh_off, sc_off
-    integer(int8) :: w1(0:15), w2(0:15), w3(0:15), w4(0:15)
     integer(int32) :: aux, t1, t2, t3, t4, ql0, ql1, qhb, s0, s2, s4, s6
     real(real32) :: sumf, d_w, d_a
 
@@ -543,13 +712,13 @@ contains
     do concurrent (j = 1:n_out) default(none) &
         shared(y, w_raw, act_sc, act_q, n_sb, row_bytes, is_le) &
         local(row_off, off, ql_off, qh_off, sc_off, sumf, d_w, d_a, &
-              w1, w2, w3, w4, aux, t1, t2, t3, t4, ql0, ql1, qhb, &
+              aux, t1, t2, t3, t4, ql0, ql1, qhb, &
               s0, s2, s4, s6, b, half, ig, l, act_base)
       row_off = int(j - 1, int64) * row_bytes + 1_int64
       sumf = 0.0_real32
       do b = 0, n_sb - 1
         off = row_off + int(b, int64) * int(FT_Q6_K_BYTES, int64)
-        d_w = ft_f16_decode_bytes(w_raw, off + 208_int64, is_le)
+        d_w = f16_decode_bytes_dc(w_raw, off + 208_int64, is_le)
         d_a = act_sc(b + 1)
         aux = 0_int32
         do half = 0, 1
@@ -562,21 +731,19 @@ contains
             s2 = int(w_raw(sc_off + int(ig + 2, int64)), int32)
             s4 = int(w_raw(sc_off + int(ig + 4, int64)), int32)
             s6 = int(w_raw(sc_off + int(ig + 6, int64)), int32)
+            t1 = 0_int32; t2 = 0_int32; t3 = 0_int32; t4 = 0_int32
             do l = 0, 15
               ql0 = iand(int(w_raw(ql_off + int(16 * ig + l, int64)), int32), 255_int32)
               ql1 = iand(int(w_raw(ql_off + int(16 * ig + l + 32, int64)), int32), 255_int32)
               qhb = iand(int(w_raw(qh_off + int(16 * ig + l, int64)), int32), 255_int32)
-              w1(l) = int(ior(iand(ql0, 15_int32), ishft(iand(qhb, 3_int32), 4)) - 32_int32, int8)
-              w2(l) = int(ior(iand(ql1, 15_int32), ishft(iand(ishft(qhb, -2), 3_int32), 4)) - 32_int32, int8)
-              w3(l) = int(ior(ishft(ql0, -4),      ishft(iand(ishft(qhb, -4), 3_int32), 4)) - 32_int32, int8)
-              w4(l) = int(ior(ishft(ql1, -4),      ishft(iand(ishft(qhb, -6), 3_int32), 4)) - 32_int32, int8)
-            end do
-            t1 = 0_int32; t2 = 0_int32; t3 = 0_int32; t4 = 0_int32
-            do l = 0, 15
-              t1 = t1 + int(w1(l), int32) * int(act_q(act_base + 16 * ig + l + 1), int32)
-              t2 = t2 + int(w2(l), int32) * int(act_q(act_base + 16 * ig + l + 33), int32)
-              t3 = t3 + int(w3(l), int32) * int(act_q(act_base + 16 * ig + l + 65), int32)
-              t4 = t4 + int(w4(l), int32) * int(act_q(act_base + 16 * ig + l + 97), int32)
+              t1 = t1 + (ior(iand(ql0, 15_int32), ishft(iand(qhb, 3_int32), 4)) - 32_int32) * &
+                        int(act_q(act_base + 16 * ig + l + 1), int32)
+              t2 = t2 + (ior(iand(ql1, 15_int32), ishft(iand(ishft(qhb, -2), 3_int32), 4)) - 32_int32) * &
+                        int(act_q(act_base + 16 * ig + l + 33), int32)
+              t3 = t3 + (ior(ishft(ql0, -4),      ishft(iand(ishft(qhb, -4), 3_int32), 4)) - 32_int32) * &
+                        int(act_q(act_base + 16 * ig + l + 65), int32)
+              t4 = t4 + (ior(ishft(ql1, -4),      ishft(iand(ishft(qhb, -6), 3_int32), 4)) - 32_int32) * &
+                        int(act_q(act_base + 16 * ig + l + 97), int32)
             end do
             aux = aux + s0 * t1 + s2 * t2 + s4 * t3 + s6 * t4
           end do
@@ -633,10 +800,10 @@ contains
 
       sum_d = 0.0_real64
       do t = 1, n4, 4
-        v0 = ft_v_expf_sse2_ref(scores_2d(t + 0, h) - vmax)
-        v1 = ft_v_expf_sse2_ref(scores_2d(t + 1, h) - vmax)
-        v2 = ft_v_expf_sse2_ref(scores_2d(t + 2, h) - vmax)
-        v3 = ft_v_expf_sse2_ref(scores_2d(t + 3, h) - vmax)
+        v0 = v_expf_sse2_dc(scores_2d(t + 0, h) - vmax)
+        v1 = v_expf_sse2_dc(scores_2d(t + 1, h) - vmax)
+        v2 = v_expf_sse2_dc(scores_2d(t + 2, h) - vmax)
+        v3 = v_expf_sse2_dc(scores_2d(t + 3, h) - vmax)
         probs_2d(t + 0, h) = v0
         probs_2d(t + 1, h) = v1
         probs_2d(t + 2, h) = v2
@@ -703,7 +870,7 @@ contains
         acc = 0.0_real64
         do i = 1, d_h
           bits16 = iand(int(k_layer_f16(i, kv_h, t), int32), 65535_int32)
-          kv_val = ft_f16_bits_to_f32_fast(bits16)
+          kv_val = ft_f16_bits_to_f32_dc(bits16)
           prod = q(q_off + i) * kv_val
           acc = acc + real(prod, real64)
         end do
@@ -717,10 +884,10 @@ contains
 
       sum_d = 0.0_real64
       do t = 1, n4, 4
-        v0 = ft_v_expf_sse2_ref(scores_2d(t + 0, h) - vmax)
-        v1 = ft_v_expf_sse2_ref(scores_2d(t + 1, h) - vmax)
-        v2 = ft_v_expf_sse2_ref(scores_2d(t + 2, h) - vmax)
-        v3 = ft_v_expf_sse2_ref(scores_2d(t + 3, h) - vmax)
+        v0 = v_expf_sse2_dc(scores_2d(t + 0, h) - vmax)
+        v1 = v_expf_sse2_dc(scores_2d(t + 1, h) - vmax)
+        v2 = v_expf_sse2_dc(scores_2d(t + 2, h) - vmax)
+        v3 = v_expf_sse2_dc(scores_2d(t + 3, h) - vmax)
         probs_2d(t + 0, h) = v0
         probs_2d(t + 1, h) = v1
         probs_2d(t + 2, h) = v2
@@ -744,7 +911,7 @@ contains
         acc = 0.0_real64
         do t = t0, n_pos
           bits16 = iand(int(v_layer_f16(i, kv_h, t), int32), 65535_int32)
-          kv_val = ft_f16_bits_to_f32_fast(bits16)
+          kv_val = ft_f16_bits_to_f32_dc(bits16)
           prod = kv_val * probs_2d(t - t0 + 1, h)
           acc = acc + real(prod, real64)
         end do
@@ -791,7 +958,7 @@ contains
         acc = 0.0_real64
         do b = 1, n_blk
           bits16 = iand(int(k_sc(b, kv_h, t), int32), 65535_int32)
-          d_blk = ft_f16_bits_to_f32_fast(bits16)
+          d_blk = ft_f16_bits_to_f32_dc(bits16)
           c0 = (b - 1) * 32 + 1
           c1 = min(d_h, b * 32)
           do i = c0, c1
@@ -810,10 +977,10 @@ contains
 
       sum_d = 0.0_real64
       do t = 1, n4, 4
-        v0 = ft_v_expf_sse2_ref(scores_2d(t + 0, h) - vmax)
-        v1 = ft_v_expf_sse2_ref(scores_2d(t + 1, h) - vmax)
-        v2 = ft_v_expf_sse2_ref(scores_2d(t + 2, h) - vmax)
-        v3 = ft_v_expf_sse2_ref(scores_2d(t + 3, h) - vmax)
+        v0 = v_expf_sse2_dc(scores_2d(t + 0, h) - vmax)
+        v1 = v_expf_sse2_dc(scores_2d(t + 1, h) - vmax)
+        v2 = v_expf_sse2_dc(scores_2d(t + 2, h) - vmax)
+        v3 = v_expf_sse2_dc(scores_2d(t + 3, h) - vmax)
         probs_2d(t + 0, h) = v0
         probs_2d(t + 1, h) = v1
         probs_2d(t + 2, h) = v2
@@ -838,7 +1005,7 @@ contains
         acc = 0.0_real64
         do t = t0, n_pos
           bits16 = iand(int(v_sc(b, kv_h, t), int32), 65535_int32)
-          d_blk = ft_f16_bits_to_f32_fast(bits16)
+          d_blk = ft_f16_bits_to_f32_dc(bits16)
           kv_val = real(v_q8(i, kv_h, t), real32) * d_blk
           prod = kv_val * probs_2d(t - t0 + 1, h)
           acc = acc + real(prod, real64)
@@ -864,33 +1031,46 @@ contains
 
   !> GPU-coalesced F32 matvec over W_gpu(n_out, n_in):
   !> bit-identical to ft_matvec_f32_dc / ft_matvec_f32_opt (same 8-lane balanced tree).
+  !> Uses 8 scalar accumulators (zero dynamic local-array indexing or GPU register spill).
   pure subroutine ft_matvec_f32_gpu_dc(y, w_gpu, x)
     real(real32), contiguous, intent(out) :: y(:)
     real(real32), contiguous, intent(in) :: w_gpu(:, :), x(:)
     integer :: n_out, n_in, n8, j, i, r
-    real(real32) :: a(0:7)
+    real(real32) :: a0, a1, a2, a3, a4, a5, a6, a7, prod
 
     n_out = size(w_gpu, 1)
     n_in  = size(w_gpu, 2)
     n8    = n_in - mod(n_in, 8)
 
-    do concurrent (j = 1:n_out) default(none) shared(y, w_gpu, x, n_in, n8) local(a, i, r)
-      a = 0.0_real32
+    do concurrent (j = 1:n_out) default(none) shared(y, w_gpu, x, n_in, n8) &
+        local(a0, a1, a2, a3, a4, a5, a6, a7, prod, i, r)
+      a0 = 0.0_real32; a1 = 0.0_real32; a2 = 0.0_real32; a3 = 0.0_real32
+      a4 = 0.0_real32; a5 = 0.0_real32; a6 = 0.0_real32; a7 = 0.0_real32
       do i = 1, n8, 8
-        a(0) = a(0) + w_gpu(j, i + 0) * x(i + 0)
-        a(1) = a(1) + w_gpu(j, i + 1) * x(i + 1)
-        a(2) = a(2) + w_gpu(j, i + 2) * x(i + 2)
-        a(3) = a(3) + w_gpu(j, i + 3) * x(i + 3)
-        a(4) = a(4) + w_gpu(j, i + 4) * x(i + 4)
-        a(5) = a(5) + w_gpu(j, i + 5) * x(i + 5)
-        a(6) = a(6) + w_gpu(j, i + 6) * x(i + 6)
-        a(7) = a(7) + w_gpu(j, i + 7) * x(i + 7)
+        a0 = a0 + w_gpu(j, i + 0) * x(i + 0)
+        a1 = a1 + w_gpu(j, i + 1) * x(i + 1)
+        a2 = a2 + w_gpu(j, i + 2) * x(i + 2)
+        a3 = a3 + w_gpu(j, i + 3) * x(i + 3)
+        a4 = a4 + w_gpu(j, i + 4) * x(i + 4)
+        a5 = a5 + w_gpu(j, i + 5) * x(i + 5)
+        a6 = a6 + w_gpu(j, i + 6) * x(i + 6)
+        a7 = a7 + w_gpu(j, i + 7) * x(i + 7)
       end do
       do i = n8 + 1, n_in
         r = i - n8 - 1
-        a(r) = a(r) + w_gpu(j, i) * x(i)
+        prod = w_gpu(j, i) * x(i)
+        select case (r)
+        case (0); a0 = a0 + prod
+        case (1); a1 = a1 + prod
+        case (2); a2 = a2 + prod
+        case (3); a3 = a3 + prod
+        case (4); a4 = a4 + prod
+        case (5); a5 = a5 + prod
+        case (6); a6 = a6 + prod
+        case default; a7 = a7 + prod
+        end select
       end do
-      y(j) = reduce8_tree(a)
+      y(j) = ((a0 + a1) + (a2 + a3)) + ((a4 + a5) + (a6 + a7))
     end do
   end subroutine ft_matvec_f32_gpu_dc
 
@@ -906,7 +1086,6 @@ contains
     integer(int32), contiguous, intent(in) :: act_qk_bs(:)
     integer :: n_blocks, n_sb, b, g, half, ig, l, lane, abase, bs_base, act_base, b1, b2
     integer(int64) :: row_bytes, row_off, off, qoff, qh, qs_off, qh_off, ql_off, sc_off
-    integer(int8) :: w0(0:31), w1(0:31), wq1(0:15), wq2(0:15), wq3(0:15), wq4(0:15)
     integer(int32) :: s_b, s0, s1, s2, s4, s6, ub, qlo, qhi, xh0, xh1, x0, x1
     integer(int32) :: sc(0:7), mn(0:7), aux, t1, t2, t3, t4
     integer(int32) :: sumi, q0, q1, q2, ql0, ql1, qhb, sc0, sc1
@@ -920,7 +1099,7 @@ contains
       do l = 1, n_in
         lane = iand(l - 1, 7)
         off = row_off + 2_int64 * int(l - 1, int64)
-        a(lane) = a(lane) + ft_f16_decode_bytes(w_raw, off, is_le) * x(l)
+        a(lane) = a(lane) + f16_decode_bytes_dc(w_raw, off, is_le) * x(l)
       end do
       res = reduce8_tree(a)
 
@@ -930,7 +1109,7 @@ contains
       do l = 1, n_in
         lane = iand(l - 1, 7)
         off = row_off + 2_int64 * int(l - 1, int64)
-        a(lane) = a(lane) + ft_bf16_decode_bytes(w_raw, off, is_le) * x(l)
+        a(lane) = a(lane) + bf16_decode_bytes_dc(w_raw, off, is_le) * x(l)
       end do
       res = reduce8_tree(a)
 
@@ -941,7 +1120,7 @@ contains
       sumf = 0.0_real32
       do b = 0, n_blocks - 1
         off = row_off + int(b, int64) * int(FT_Q8_0_BYTES, int64)
-        d_w = ft_f16_decode_bytes(w_raw, off, is_le)
+        d_w = f16_decode_bytes_dc(w_raw, off, is_le)
         qoff = off + 1_int64
         abase = b * FT_QK8_0
         s_b = 0_int32
@@ -959,7 +1138,7 @@ contains
       sumf = 0.0_real32
       do b = 0, n_blocks - 1
         off = row_off + int(b, int64) * int(FT_Q4_0_BYTES, int64)
-        d_w = ft_f16_decode_bytes(w_raw, off, is_le)
+        d_w = f16_decode_bytes_dc(w_raw, off, is_le)
         qoff = off + 1_int64
         abase = b * FT_QK4_0
         s_b = 0_int32
@@ -981,8 +1160,8 @@ contains
       sumf = 0.0_real32
       do b = 0, n_blocks - 1
         off = row_off + int(b, int64) * int(FT_Q5_0_BYTES, int64)
-        d_w = ft_f16_decode_bytes(w_raw, off, is_le)
-        qh = ft_decode_u32(w_raw, off + 2_int64, is_le)
+        d_w = f16_decode_bytes_dc(w_raw, off, is_le)
+        qh = decode_u32_dc(w_raw, off + 2_int64, is_le)
         qoff = off + 6_int64
         abase = b * FT_QK5_0
         s0 = 0_int32; s1 = 0_int32
@@ -1007,8 +1186,8 @@ contains
       sumf = 0.0_real32
       do b = 0, n_sb - 1
         off = row_off + int(b, int64) * int(FT_Q4_K_BYTES, int64)
-        d_w    = ft_f16_decode_bytes(w_raw, off, is_le)
-        dmin_w = ft_f16_decode_bytes(w_raw, off + 2_int64, is_le)
+        d_w    = f16_decode_bytes_dc(w_raw, off, is_le)
+        dmin_w = f16_decode_bytes_dc(w_raw, off + 2_int64, is_le)
         d_a    = act_qk_sc(b + 1)
         do g = 0, 3
           q0 = iand(int(w_raw(off + 4_int64  + int(g, int64)), int32), 255_int32)
@@ -1030,16 +1209,12 @@ contains
           act_base = b * FT_QK_K + 64 * g
           sc0 = sc(2 * g)
           sc1 = sc(2 * g + 1)
-          do l = 0, 31
-            ub = iand(int(w_raw(qs_off + int(l, int64)), int32), 255_int32)
-            w0(l) = int(iand(ub, 15_int32), int8)
-            w1(l) = int(ishft(ub, -4), int8)
-          end do
           s0 = 0_int32
           s1 = 0_int32
           do l = 0, 31
-            s0 = s0 + int(w0(l), int32) * int(act_qk_q(act_base + l + 1), int32)
-            s1 = s1 + int(w1(l), int32) * int(act_qk_q(act_base + l + 33), int32)
+            ub = iand(int(w_raw(qs_off + int(l, int64)), int32), 255_int32)
+            s0 = s0 + iand(ub, 15_int32) * int(act_qk_q(act_base + l + 1), int32)
+            s1 = s1 + ishft(ub, -4)      * int(act_qk_q(act_base + l + 33), int32)
           end do
           aux = aux + sc0 * s0 + sc1 * s1
         end do
@@ -1054,8 +1229,8 @@ contains
       sumf = 0.0_real32
       do b = 0, n_sb - 1
         off = row_off + int(b, int64) * int(FT_Q5_K_BYTES, int64)
-        d_w    = ft_f16_decode_bytes(w_raw, off, is_le)
-        dmin_w = ft_f16_decode_bytes(w_raw, off + 2_int64, is_le)
+        d_w    = f16_decode_bytes_dc(w_raw, off, is_le)
+        dmin_w = f16_decode_bytes_dc(w_raw, off + 2_int64, is_le)
         d_a    = act_qk_sc(b + 1)
         do g = 0, 3
           q0 = iand(int(w_raw(off + 4_int64  + int(g, int64)), int32), 255_int32)
@@ -1078,17 +1253,15 @@ contains
           qs_off = off + 48_int64 + int(32 * g, int64)
           act_base = b * FT_QK_K + 64 * g
           sc0 = sc(b1); sc1 = sc(b2)
-          do l = 0, 31
-            ub  = iand(int(w_raw(qs_off + int(l, int64)), int32), 255_int32)
-            qhb = iand(int(w_raw(qh_off + int(l, int64)), int32), 255_int32)
-            w0(l) = int(ior(iand(ub, 15_int32), ishft(iand(ishft(qhb, -b1), 1_int32), 4)), int8)
-            w1(l) = int(ior(ishft(ub, -4),      ishft(iand(ishft(qhb, -b2), 1_int32), 4)), int8)
-          end do
           s0 = 0_int32
           s1 = 0_int32
           do l = 0, 31
-            s0 = s0 + int(w0(l), int32) * int(act_qk_q(act_base + l + 1), int32)
-            s1 = s1 + int(w1(l), int32) * int(act_qk_q(act_base + l + 33), int32)
+            ub  = iand(int(w_raw(qs_off + int(l, int64)), int32), 255_int32)
+            qhb = iand(int(w_raw(qh_off + int(l, int64)), int32), 255_int32)
+            s0 = s0 + ior(iand(ub, 15_int32), ishft(iand(ishft(qhb, -b1), 1_int32), 4)) * &
+                      int(act_qk_q(act_base + l + 1), int32)
+            s1 = s1 + ior(ishft(ub, -4),      ishft(iand(ishft(qhb, -b2), 1_int32), 4)) * &
+                      int(act_qk_q(act_base + l + 33), int32)
           end do
           aux = aux + sc0 * s0 + sc1 * s1
         end do
@@ -1103,7 +1276,7 @@ contains
       sumf = 0.0_real32
       do b = 0, n_sb - 1
         off = row_off + int(b, int64) * int(FT_Q6_K_BYTES, int64)
-        d_w = ft_f16_decode_bytes(w_raw, off + 208_int64, is_le)
+        d_w = f16_decode_bytes_dc(w_raw, off + 208_int64, is_le)
         d_a = act_qk_sc(b + 1)
         aux = 0_int32
         do half = 0, 1
@@ -1116,21 +1289,19 @@ contains
             s2 = int(w_raw(sc_off + int(ig + 2, int64)), int32)
             s4 = int(w_raw(sc_off + int(ig + 4, int64)), int32)
             s6 = int(w_raw(sc_off + int(ig + 6, int64)), int32)
+            t1 = 0_int32; t2 = 0_int32; t3 = 0_int32; t4 = 0_int32
             do l = 0, 15
               ql0 = iand(int(w_raw(ql_off + int(16 * ig + l, int64)), int32), 255_int32)
               ql1 = iand(int(w_raw(ql_off + int(16 * ig + l + 32, int64)), int32), 255_int32)
               qhb = iand(int(w_raw(qh_off + int(16 * ig + l, int64)), int32), 255_int32)
-              wq1(l) = int(ior(iand(ql0, 15_int32), ishft(iand(qhb, 3_int32), 4)) - 32_int32, int8)
-              wq2(l) = int(ior(iand(ql1, 15_int32), ishft(iand(ishft(qhb, -2), 3_int32), 4)) - 32_int32, int8)
-              wq3(l) = int(ior(ishft(ql0, -4),      ishft(iand(ishft(qhb, -4), 3_int32), 4)) - 32_int32, int8)
-              wq4(l) = int(ior(ishft(ql1, -4),      ishft(iand(ishft(qhb, -6), 3_int32), 4)) - 32_int32, int8)
-            end do
-            t1 = 0_int32; t2 = 0_int32; t3 = 0_int32; t4 = 0_int32
-            do l = 0, 15
-              t1 = t1 + int(wq1(l), int32) * int(act_qk_q(act_base + 16 * ig + l + 1), int32)
-              t2 = t2 + int(wq2(l), int32) * int(act_qk_q(act_base + 16 * ig + l + 33), int32)
-              t3 = t3 + int(wq3(l), int32) * int(act_qk_q(act_base + 16 * ig + l + 65), int32)
-              t4 = t4 + int(wq4(l), int32) * int(act_qk_q(act_base + 16 * ig + l + 97), int32)
+              t1 = t1 + (ior(iand(ql0, 15_int32), ishft(iand(qhb, 3_int32), 4)) - 32_int32) * &
+                        int(act_qk_q(act_base + 16 * ig + l + 1), int32)
+              t2 = t2 + (ior(iand(ql1, 15_int32), ishft(iand(ishft(qhb, -2), 3_int32), 4)) - 32_int32) * &
+                        int(act_qk_q(act_base + 16 * ig + l + 33), int32)
+              t3 = t3 + (ior(ishft(ql0, -4),      ishft(iand(ishft(qhb, -4), 3_int32), 4)) - 32_int32) * &
+                        int(act_qk_q(act_base + 16 * ig + l + 65), int32)
+              t4 = t4 + (ior(ishft(ql1, -4),      ishft(iand(ishft(qhb, -6), 3_int32), 4)) - 32_int32) * &
+                        int(act_qk_q(act_base + 16 * ig + l + 97), int32)
             end do
             aux = aux + s0 * t1 + s2 * t2 + s4 * t3 + s6 * t4
           end do
@@ -1264,7 +1435,7 @@ contains
       do i = 1, n_in
         lane = iand(i - 1, 7)
         off = row_off + 2_int64 * int(i - 1, int64)
-        wv = ft_f16_decode_bytes(w_raw, off, is_le)
+        wv = f16_decode_bytes_dc(w_raw, off, is_le)
         do t = 1, nb
           a(lane, t) = a(lane, t) + wv * x(i, t)
         end do
@@ -1293,7 +1464,7 @@ contains
       do i = 1, n_in
         lane = iand(i - 1, 7)
         off = row_off + 2_int64 * int(i - 1, int64)
-        wv = ft_bf16_decode_bytes(w_raw, off, is_le)
+        wv = bf16_decode_bytes_dc(w_raw, off, is_le)
         do t = 1, nb
           a(lane, t) = a(lane, t) + wv * x(i, t)
         end do
@@ -1327,7 +1498,7 @@ contains
       sumf(1:nb) = 0.0_real32
       do b = 0, n_blocks - 1
         off = row_off + int(b, int64) * int(FT_Q8_0_BYTES, int64)
-        d_w = ft_f16_decode_bytes(w_raw, off, is_le)
+        d_w = f16_decode_bytes_dc(w_raw, off, is_le)
         qoff = off + 1_int64
         abase = b * FT_QK8_0
         do t = 1, nb
@@ -1367,7 +1538,7 @@ contains
       sumf(1:nb) = 0.0_real32
       do b = 0, n_blocks - 1
         off = row_off + int(b, int64) * int(FT_Q4_0_BYTES, int64)
-        d_w = ft_f16_decode_bytes(w_raw, off, is_le)
+        d_w = f16_decode_bytes_dc(w_raw, off, is_le)
         qoff = off + 1_int64
         abase = b * FT_QK4_0
         do l = 1, 16
@@ -1413,8 +1584,8 @@ contains
       sumf(1:nb) = 0.0_real32
       do b = 0, n_blocks - 1
         off = row_off + int(b, int64) * int(FT_Q5_0_BYTES, int64)
-        d_w = ft_f16_decode_bytes(w_raw, off, is_le)
-        qh = ft_decode_u32(w_raw, off + 2_int64, is_le)
+        d_w = f16_decode_bytes_dc(w_raw, off, is_le)
+        qh = decode_u32_dc(w_raw, off + 2_int64, is_le)
         qoff = off + 6_int64
         abase = b * FT_QK5_0
         do l = 0, 15
@@ -1439,9 +1610,8 @@ contains
     end do
   end subroutine ft_matmul_q5_0_dc
 
-  !> Wave 15 batched Q4_K matmul (1 <= nb <= FT_PREFILL_TBLK): unpacks each
-  !> Q4_K superblock ONCE into L1-resident int8 tiles across all nb tokens with
-  !> scalar int32 inner reductions (T0 bit-identical to ft_matvec_q4_k_dc).
+  !> Wave 20 GPU-offload-pure batched Q4_K matmul (1 <= nb <= FT_PREFILL_TBLK):
+  !> fused zero-tile nibble unpack + scalar int32 inner reductions (T0 bit-identical).
   pure subroutine ft_matmul_q4_k_dc(y, w_raw, n_in, n_out, is_le, act_sc, act_q, act_bs, nb)
     real(real32), contiguous, intent(out) :: y(:, :)
     integer(int8), contiguous, intent(in) :: w_raw(:), act_q(:, :)
@@ -1451,7 +1621,6 @@ contains
     logical, intent(in) :: is_le
     integer :: n_sb, j, b, g, l, bs_base, act_base, t
     integer(int64) :: row_bytes, row_off, off, qs_off
-    integer(int8) :: w0(0:31), w1(0:31)
     integer(int32) :: sc(0:7), mn(0:7), aux(FT_PREFILL_TBLK)
     integer(int32) :: s0, s1, sumi, ub, q0, q1, q2, sc0, sc1
     real(real32) :: sumf(FT_PREFILL_TBLK), d_w, dmin_w, d_a
@@ -1462,14 +1631,14 @@ contains
     do concurrent (j = 1:n_out) default(none) &
         shared(y, w_raw, act_sc, act_q, act_bs, n_sb, row_bytes, is_le, nb) &
         local(row_off, off, qs_off, sumf, d_w, dmin_w, d_a, &
-              w0, w1, sc, mn, aux, s0, s1, sumi, ub, q0, q1, q2, sc0, sc1, &
+              sc, mn, aux, s0, s1, sumi, ub, q0, q1, q2, sc0, sc1, &
               b, g, l, bs_base, act_base, t)
       row_off = int(j - 1, int64) * row_bytes + 1_int64
       sumf(1:nb) = 0.0_real32
       do b = 0, n_sb - 1
         off = row_off + int(b, int64) * int(FT_Q4_K_BYTES, int64)
-        d_w    = ft_f16_decode_bytes(w_raw, off, is_le)
-        dmin_w = ft_f16_decode_bytes(w_raw, off + 2_int64, is_le)
+        d_w    = f16_decode_bytes_dc(w_raw, off, is_le)
+        dmin_w = f16_decode_bytes_dc(w_raw, off + 2_int64, is_le)
         do g = 0, 3
           q0 = iand(int(w_raw(off + 4_int64  + int(g, int64)), int32), 255_int32)
           q1 = iand(int(w_raw(off + 8_int64  + int(g, int64)), int32), 255_int32)
@@ -1485,17 +1654,13 @@ contains
           act_base = b * FT_QK_K + 64 * g
           sc0 = sc(2 * g)
           sc1 = sc(2 * g + 1)
-          do l = 0, 31
-            ub = iand(int(w_raw(qs_off + int(l, int64)), int32), 255_int32)
-            w0(l) = int(iand(ub, 15_int32), int8)
-            w1(l) = int(ishft(ub, -4), int8)
-          end do
           do t = 1, nb
             s0 = 0_int32
             s1 = 0_int32
             do l = 0, 31
-              s0 = s0 + int(w0(l), int32) * int(act_q(act_base + l + 1, t), int32)
-              s1 = s1 + int(w1(l), int32) * int(act_q(act_base + l + 33, t), int32)
+              ub = iand(int(w_raw(qs_off + int(l, int64)), int32), 255_int32)
+              s0 = s0 + iand(ub, 15_int32) * int(act_q(act_base + l + 1, t), int32)
+              s1 = s1 + ishft(ub, -4)      * int(act_q(act_base + l + 33, t), int32)
             end do
             aux(t) = aux(t) + sc0 * s0 + sc1 * s1
           end do
@@ -1516,9 +1681,8 @@ contains
     end do
   end subroutine ft_matmul_q4_k_dc
 
-  !> Wave 15 batched Q5_K matmul (1 <= nb <= FT_PREFILL_TBLK): unpacks each
-  !> Q5_K superblock ONCE into L1-resident int8 tiles across all nb tokens with
-  !> scalar int32 inner reductions (T0 bit-identical to ft_matvec_q5_k_dc).
+  !> Wave 20 GPU-offload-pure batched Q5_K matmul (1 <= nb <= FT_PREFILL_TBLK):
+  !> fused zero-tile unpack + scalar int32 inner reductions (T0 bit-identical).
   pure subroutine ft_matmul_q5_k_dc(y, w_raw, n_in, n_out, is_le, act_sc, act_q, act_bs, nb)
     real(real32), contiguous, intent(out) :: y(:, :)
     integer(int8), contiguous, intent(in) :: w_raw(:), act_q(:, :)
@@ -1528,7 +1692,6 @@ contains
     logical, intent(in) :: is_le
     integer :: n_sb, j, b, g, l, bs_base, act_base, b1, b2, t
     integer(int64) :: row_bytes, row_off, off, qh_off, qs_off
-    integer(int8) :: w0(0:31), w1(0:31)
     integer(int32) :: sc(0:7), mn(0:7), aux(FT_PREFILL_TBLK)
     integer(int32) :: s0, s1, sumi, ub, qhb, q0, q1, q2, sc0, sc1
     real(real32) :: sumf(FT_PREFILL_TBLK), d_w, dmin_w, d_a
@@ -1539,14 +1702,14 @@ contains
     do concurrent (j = 1:n_out) default(none) &
         shared(y, w_raw, act_sc, act_q, act_bs, n_sb, row_bytes, is_le, nb) &
         local(row_off, off, qh_off, qs_off, sumf, d_w, dmin_w, d_a, &
-              w0, w1, sc, mn, aux, s0, s1, sumi, ub, qhb, q0, q1, q2, sc0, sc1, &
+              sc, mn, aux, s0, s1, sumi, ub, qhb, q0, q1, q2, sc0, sc1, &
               b, g, l, bs_base, act_base, b1, b2, t)
       row_off = int(j - 1, int64) * row_bytes + 1_int64
       sumf(1:nb) = 0.0_real32
       do b = 0, n_sb - 1
         off = row_off + int(b, int64) * int(FT_Q5_K_BYTES, int64)
-        d_w    = ft_f16_decode_bytes(w_raw, off, is_le)
-        dmin_w = ft_f16_decode_bytes(w_raw, off + 2_int64, is_le)
+        d_w    = f16_decode_bytes_dc(w_raw, off, is_le)
+        dmin_w = f16_decode_bytes_dc(w_raw, off + 2_int64, is_le)
         do g = 0, 3
           q0 = iand(int(w_raw(off + 4_int64  + int(g, int64)), int32), 255_int32)
           q1 = iand(int(w_raw(off + 8_int64  + int(g, int64)), int32), 255_int32)
@@ -1563,18 +1726,16 @@ contains
           qs_off = off + 48_int64 + int(32 * g, int64)
           act_base = b * FT_QK_K + 64 * g
           sc0 = sc(b1); sc1 = sc(b2)
-          do l = 0, 31
-            ub  = iand(int(w_raw(qs_off + int(l, int64)), int32), 255_int32)
-            qhb = iand(int(w_raw(qh_off + int(l, int64)), int32), 255_int32)
-            w0(l) = int(ior(iand(ub, 15_int32), ishft(iand(ishft(qhb, -b1), 1_int32), 4)), int8)
-            w1(l) = int(ior(ishft(ub, -4),      ishft(iand(ishft(qhb, -b2), 1_int32), 4)), int8)
-          end do
           do t = 1, nb
             s0 = 0_int32
             s1 = 0_int32
             do l = 0, 31
-              s0 = s0 + int(w0(l), int32) * int(act_q(act_base + l + 1, t), int32)
-              s1 = s1 + int(w1(l), int32) * int(act_q(act_base + l + 33, t), int32)
+              ub  = iand(int(w_raw(qs_off + int(l, int64)), int32), 255_int32)
+              qhb = iand(int(w_raw(qh_off + int(l, int64)), int32), 255_int32)
+              s0 = s0 + ior(iand(ub, 15_int32), ishft(iand(ishft(qhb, -b1), 1_int32), 4)) * &
+                        int(act_q(act_base + l + 1, t), int32)
+              s1 = s1 + ior(ishft(ub, -4),      ishft(iand(ishft(qhb, -b2), 1_int32), 4)) * &
+                        int(act_q(act_base + l + 33, t), int32)
             end do
             aux(t) = aux(t) + sc0 * s0 + sc1 * s1
           end do
@@ -1595,9 +1756,8 @@ contains
     end do
   end subroutine ft_matmul_q5_k_dc
 
-  !> Wave 15 batched Q6_K matmul (1 <= nb <= FT_PREFILL_TBLK): unpacks each
-  !> Q6_K superblock ONCE into L1-resident int8 tiles across all nb tokens with
-  !> scalar int32 inner reductions (T0 bit-identical to ft_matvec_q6_k_dc).
+  !> Wave 20 GPU-offload-pure batched Q6_K matmul (1 <= nb <= FT_PREFILL_TBLK):
+  !> fused zero-tile unpack + scalar int32 inner reductions (T0 bit-identical).
   pure subroutine ft_matmul_q6_k_dc(y, w_raw, n_in, n_out, is_le, act_sc, act_q, nb)
     real(real32), contiguous, intent(out) :: y(:, :)
     integer(int8), contiguous, intent(in) :: w_raw(:), act_q(:, :)
@@ -1606,7 +1766,6 @@ contains
     logical, intent(in) :: is_le
     integer :: n_sb, j, b, half, ig, l, act_base, t
     integer(int64) :: row_bytes, row_off, off, ql_off, qh_off, sc_off
-    integer(int8) :: w1(0:15), w2(0:15), w3(0:15), w4(0:15)
     integer(int32) :: aux(FT_PREFILL_TBLK), t1, t2, t3, t4
     integer(int32) :: ql0, ql1, qhb, s0, s2, s4, s6
     real(real32) :: sumf(FT_PREFILL_TBLK), d_w
@@ -1617,13 +1776,13 @@ contains
     do concurrent (j = 1:n_out) default(none) &
         shared(y, w_raw, act_sc, act_q, n_sb, row_bytes, is_le, nb) &
         local(row_off, off, ql_off, qh_off, sc_off, sumf, d_w, &
-              w1, w2, w3, w4, aux, t1, t2, t3, t4, ql0, ql1, qhb, &
+              aux, t1, t2, t3, t4, ql0, ql1, qhb, &
               s0, s2, s4, s6, b, half, ig, l, act_base, t)
       row_off = int(j - 1, int64) * row_bytes + 1_int64
       sumf(1:nb) = 0.0_real32
       do b = 0, n_sb - 1
         off = row_off + int(b, int64) * int(FT_Q6_K_BYTES, int64)
-        d_w = ft_f16_decode_bytes(w_raw, off + 208_int64, is_le)
+        d_w = f16_decode_bytes_dc(w_raw, off + 208_int64, is_le)
         aux(1:nb) = 0_int32
         do half = 0, 1
           ql_off = off + int(64 * half, int64)
@@ -1635,22 +1794,20 @@ contains
             s2 = int(w_raw(sc_off + int(ig + 2, int64)), int32)
             s4 = int(w_raw(sc_off + int(ig + 4, int64)), int32)
             s6 = int(w_raw(sc_off + int(ig + 6, int64)), int32)
-            do l = 0, 15
-              ql0 = iand(int(w_raw(ql_off + int(16 * ig + l, int64)), int32), 255_int32)
-              ql1 = iand(int(w_raw(ql_off + int(16 * ig + l + 32, int64)), int32), 255_int32)
-              qhb = iand(int(w_raw(qh_off + int(16 * ig + l, int64)), int32), 255_int32)
-              w1(l) = int(ior(iand(ql0, 15_int32), ishft(iand(qhb, 3_int32), 4)) - 32_int32, int8)
-              w2(l) = int(ior(iand(ql1, 15_int32), ishft(iand(ishft(qhb, -2), 3_int32), 4)) - 32_int32, int8)
-              w3(l) = int(ior(ishft(ql0, -4),      ishft(iand(ishft(qhb, -4), 3_int32), 4)) - 32_int32, int8)
-              w4(l) = int(ior(ishft(ql1, -4),      ishft(iand(ishft(qhb, -6), 3_int32), 4)) - 32_int32, int8)
-            end do
             do t = 1, nb
               t1 = 0_int32; t2 = 0_int32; t3 = 0_int32; t4 = 0_int32
               do l = 0, 15
-                t1 = t1 + int(w1(l), int32) * int(act_q(act_base + 16 * ig + l + 1, t), int32)
-                t2 = t2 + int(w2(l), int32) * int(act_q(act_base + 16 * ig + l + 33, t), int32)
-                t3 = t3 + int(w3(l), int32) * int(act_q(act_base + 16 * ig + l + 65, t), int32)
-                t4 = t4 + int(w4(l), int32) * int(act_q(act_base + 16 * ig + l + 97, t), int32)
+                ql0 = iand(int(w_raw(ql_off + int(16 * ig + l, int64)), int32), 255_int32)
+                ql1 = iand(int(w_raw(ql_off + int(16 * ig + l + 32, int64)), int32), 255_int32)
+                qhb = iand(int(w_raw(qh_off + int(16 * ig + l, int64)), int32), 255_int32)
+                t1 = t1 + (ior(iand(ql0, 15_int32), ishft(iand(qhb, 3_int32), 4)) - 32_int32) * &
+                          int(act_q(act_base + 16 * ig + l + 1, t), int32)
+                t2 = t2 + (ior(iand(ql1, 15_int32), ishft(iand(ishft(qhb, -2), 3_int32), 4)) - 32_int32) * &
+                          int(act_q(act_base + 16 * ig + l + 33, t), int32)
+                t3 = t3 + (ior(ishft(ql0, -4),      ishft(iand(ishft(qhb, -4), 3_int32), 4)) - 32_int32) * &
+                          int(act_q(act_base + 16 * ig + l + 65, t), int32)
+                t4 = t4 + (ior(ishft(ql1, -4),      ishft(iand(ishft(qhb, -6), 3_int32), 4)) - 32_int32) * &
+                          int(act_q(act_base + 16 * ig + l + 97, t), int32)
               end do
               aux(t) = aux(t) + s0 * t1 + s2 * t2 + s4 * t3 + s6 * t4
             end do
@@ -1701,7 +1858,7 @@ contains
         if (abs(v(i)) > amax) amax = abs(v(i))
       end do
       d = amax / 127.0_real32
-      act_sc(b) = ft_f16_bits_to_f32_fast(ft_f32_to_f16_bits(d))
+      act_sc(b) = ft_f16_bits_to_f32_dc(ft_f32_to_f16_bits(d))
       if (d > tiny(1.0_real32) .and. ieee_is_finite(d)) then
         id = 1.0_real32 / d
         do i = 1, FT_QK8_0

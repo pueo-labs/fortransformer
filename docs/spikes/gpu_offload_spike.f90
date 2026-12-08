@@ -8,15 +8,16 @@
 !>       docs/spikes/gpu_offload_spike.f90 -o /tmp/gpu_offload_spike && /tmp/gpu_offload_spike
 !>
 !>   NVIDIA GPU (Issue #13, nvfortran 26.3+):
-!>     nvfortran -stdpar=gpu -gpu=cc89,mem:managed -O3 -Minfo=stdpar,accel \
+!>     nvfortran -O3 -Mnofma -stdpar=gpu -gpu=cc89,mem:managed -Minfo=stdpar,accel \
 !>       docs/spikes/gpu_offload_spike.f90 -o /tmp/gpu_offload_spike
 !>
-!>   AMD GPU (Issue #14, amdflang):
-!>     amdflang -fopenmp -fdo-concurrent-to-openmp=device --offload-arch=gfx1100 -O3 \
+!>   AMD GPU (Issue #14, amdflang AFAR 24.4.0+):
+!>     amdflang -O3 -fopenmp -fdo-concurrent-to-openmp=device --offload-arch=gfx1100 \
 !>       docs/spikes/gpu_offload_spike.f90 -o /tmp/gpu_offload_spike
+!>     (add -fopenmp-force-usm and HSA_XNACK=1 on USM-capable MI250X/MI300A targets)
 !>
-!>   Intel GPU (Issue #15, ifx):
-!>     ifx -fiopenmp -fopenmp-targets=spir64 -fopenmp-target-do-concurrent -O3 \
+!>   Intel GPU (Issue #15, ifx 2026.2+):
+!>     ifx -O3 -fiopenmp -fopenmp-targets=spir64 -fopenmp-target-do-concurrent \
 !>       docs/spikes/gpu_offload_spike.f90 -o /tmp/gpu_offload_spike
 !>
 !> Verifies:

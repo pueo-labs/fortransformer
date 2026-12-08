@@ -1,0 +1,54 @@
+# conda-forge v1 recipe (rattler-build / staged-recipes compatible)
+# Before opening a PR to conda-forge/staged-recipes:
+#   1. Update `version` and `tag` to the final release (e.g. 1.0.0 / v1.0.0).
+#   2. Compute the tarball SHA-256:
+#        curl -fsSL https://github.com/pueo-labs/fortransformer/archive/refs/tags/v1.0.0.tar.gz | sha256sum
+#   3. Replace REPLACE_WITH_RELEASE_TARBALL_SHA256 with the computed hex digest.
+
+schema_version: 1
+
+context:
+  name: fortransformer
+  version: "1.0.0-rc5"
+  tag: "v1.0.0-rc5"
+
+package:
+  name: ${{ name|lower }}
+  version: ${{ version }}
+
+source:
+  url: https://github.com/pueo-labs/fortransformer/archive/refs/tags/${{ tag }}.tar.gz
+  sha256: REPLACE_WITH_RELEASE_TARBALL_SHA256
+
+build:
+  number: 0
+  skip:
+    - win
+
+requirements:
+  build:
+    - ${{ compiler('fortran') }}
+    - fpm
+
+tests:
+  - script:
+      - fortransformer --version
+      - fortransformer doctor
+
+about:
+  homepage: https://github.com/pueo-labs/fortransformer
+  repository: https://github.com/pueo-labs/fortransformer
+  documentation: https://github.com/pueo-labs/fortransformer/blob/main/README.md
+  license: Apache-2.0
+  license_file: LICENSE
+  summary: Modern transformer inference engine written in 100% standard Fortran 2018
+  description: |
+    fortransformer is a zero-dependency transformer inference engine written in
+    100% standard Fortran 2018. It loads GGUF and Safetensors models via standard
+    stream I/O, supports F32, F16, BF16, Q8_0, Q4_0, Q5_0, Q4_K, Q5_K, and Q6_K
+    quantization, runs offline with zero network calls, and scales across CPU
+    cores via standard Fortran 2018 do concurrent.
+
+extra:
+  recipe-maintainers:
+    - pueo-labs
