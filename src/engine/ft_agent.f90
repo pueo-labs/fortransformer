@@ -203,6 +203,10 @@ contains
     character(len=1) :: op
 
     val = 0.0_real64
+    if (depth > CALC_MAX_DEPTH) then
+      st = ft_status_err(FT_ERR_LIMIT, "expression nesting too deep")
+      return
+    end if
     call parse_power(s, pos, depth + 1, val, st)
     if (.not. ft_is_ok(st)) return
     do
@@ -237,6 +241,10 @@ contains
     real(real64) :: expo
 
     val = 0.0_real64
+    if (depth > CALC_MAX_DEPTH) then
+      st = ft_status_err(FT_ERR_LIMIT, "expression nesting too deep")
+      return
+    end if
     call parse_unary(s, pos, depth + 1, val, st)
     if (.not. ft_is_ok(st)) return
     call skip_ws(s, pos)
@@ -273,6 +281,10 @@ contains
     type(ft_status_t), intent(inout) :: st
 
     val = 0.0_real64
+    if (depth > CALC_MAX_DEPTH) then
+      st = ft_status_err(FT_ERR_LIMIT, "expression nesting too deep")
+      return
+    end if
     call skip_ws(s, pos)
     if (pos > len(s)) then
       st = ft_status_err(FT_ERR_FORMAT, "unexpected end of expression")
@@ -329,6 +341,10 @@ contains
     character(len=:), allocatable :: ident
 
     val = 0.0_real64
+    if (depth > CALC_MAX_DEPTH) then
+      st = ft_status_err(FT_ERR_LIMIT, "expression nesting too deep")
+      return
+    end if
     call skip_ws(s, pos)
     if (pos > len(s)) then
       st = ft_status_err(FT_ERR_FORMAT, "unexpected end of expression")

@@ -176,7 +176,19 @@ Design decisions, each stated up front so a spike can disprove it:
 Dense decoder models (`llama`, `qwen2`, `qwen3`, `smollm3` NoPE, and `olmo2` / OLMo-3 post-norm + SWA) and Sparse Mixture-of-Experts models (`olmoe` and `qwen3moe`) are supported and verified in 100% standard Fortran 2018:
 
 - **Done (Sparse MoE):** 3D stacked expert streaming loader (zero extra peak RAM copy across all 9 quant formats), `real64` softmax router + stable top-k selection + optional F16-clamped weight renormalization (`qwen3moe`) + active-vs-total K18 roofline accounting. Verified offline (`test_moe`: T0 bit-exact `ref == opt == par` on quantized `olmoe` and `qwen3moe`) and live on official AllenAI `OLMoE-1B-7B-0125-Instruct-Q4_K_M.gguf` (`6.92B` total / `1.18B` active, `64` experts top-8, `8.9 tok/s` on `flang 23` 16T, 64/64 SHA-256, exact 9/9 match up to a `0.0158`-margin certified tie).
+- **Done (Agentic, Ontology, Constrained Decoding & PQC Integrity):** Pure-Fortran ReAct agent (`ft_agent`), blackboard Planner/Executor/Verifier bot team (`ft_team`), CSR Fortran ontology/knowledge graph (`ft_graph`), `pi`-style DAG session-tree REPL (`ft_pi`), `stdio` JSON-RPC 2.0 MCP & A2A servers (`ft_mcp`, `ft_a2a`), logit-level `--choices` & `--json-object` constrained decoding (`ft_constrained`), CNSA 2.0 SHA-512 & NIST FIPS 202 SHA3-256/SHA3-512/SHAKE256 (`ft_pqc_hash`), and full 27-suite ASan/UBSan + `-fcheck=all` adversarial security audit (`test_security_fuzz`).
 - **Planned (hybrid linear / recurrent attention):** Gated DeltaNet (`qwen4exp`) and Per-Layer Embeddings (`gemma4` / Nemotron-3.5).
+
+## Wave 15: Ceiling performance, SoA weight repacking, operator fusion, and async streaming (planned)
+
+Pushing 100% standard Fortran 2018 to its practical hardware ceiling while keeping T0/T2 parity and zero C / zero directives:
+
+- **Load-time SoA repacking for quantized weights (`Q4_K`, `Q4_0`, `Q8_0`):** Unpack mixed AoS GGUF super-block headers (`d`, `dmin`, 6-bit sub-block scales/mins) once at load time into contiguous `real32` Structure-of-Arrays tables alongside stride-1 quantized weights, eliminating per-token F16 LUT lookups and bit-header unpacking while staying T0 bit-identical.
+- **Register-blocked GEMM micro-kernels for prefill (`pp`):** Upgrade batched prefill from `8x1` to `4x8` / `8x4` register-blocked panels so every dequantized weight tile is amortized across multiple tokens in registers, lifting `pp` throughput.
+- **Operator fusion for decode (`tg`):** Fuse `RMSNorm + Q8_0/Q8_K activation quantization` and `RoPE + F16/F32 KV-cache store` into single passes to cut activation memory traffic and fork barriers.
+- **Single-handle direct `pos=` stream loader & standard `asynchronous="yes"` double-buffered layer I/O:** Eliminate hundreds of per-tensor open/close syscalls for faster cold start, overlap disk reads with SoA repacking, and enable optional out-of-core layer streaming for models larger than host RAM.
+
+**Exit:** Verified T0/T2 parity (`max|dlogit|` and KL divergence printed next to every row) plus measured before/after cold-start, `pp`, and `tg` lift on real GGUFs across `gfortran 16` and `flang 23`.
 
 ## Open items
 

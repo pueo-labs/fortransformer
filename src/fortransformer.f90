@@ -18,6 +18,13 @@ module fortransformer
                        ft_sha256_update_str, ft_sha256_final, &
                        ft_sha256_bytes, ft_sha256_string, ft_sha256_file, &
                        ft_compiler_version_str, ft_compiler_options_str
+  use ft_pqc_hash, only: ft_sha512_ctx_t, ft_keccak_ctx_t, &
+                         ft_sha512_init, ft_sha512_update, ft_sha512_update_str, ft_sha512_final, &
+                         ft_sha512_bytes, ft_sha512_string, ft_sha512_file, &
+                         ft_keccak_init, ft_keccak_absorb, ft_keccak_absorb_str, ft_keccak_squeeze, &
+                         ft_sha3_256_bytes, ft_sha3_256_string, ft_sha3_256_file, &
+                         ft_sha3_512_bytes, ft_sha3_512_string, ft_sha3_512_file, &
+                         ft_shake256_bytes, ft_shake256_string
   use ft_math_portable, only: ft_exp_portable, ft_silu_portable, &
                               ft_swiglu_portable, ft_softmax_portable
   use ft_gguf, only: ft_gguf_kv_t, ft_gguf_tensor_t, ft_gguf_info_t, &
@@ -126,6 +133,13 @@ module fortransformer
             ft_sha256_update_str, ft_sha256_final, &
             ft_sha256_bytes, ft_sha256_string, ft_sha256_file, &
             ft_compiler_version_str, ft_compiler_options_str
+  public :: ft_sha512_ctx_t, ft_keccak_ctx_t, &
+            ft_sha512_init, ft_sha512_update, ft_sha512_update_str, ft_sha512_final, &
+            ft_sha512_bytes, ft_sha512_string, ft_sha512_file, &
+            ft_keccak_init, ft_keccak_absorb, ft_keccak_absorb_str, ft_keccak_squeeze, &
+            ft_sha3_256_bytes, ft_sha3_256_string, ft_sha3_256_file, &
+            ft_sha3_512_bytes, ft_sha3_512_string, ft_sha3_512_file, &
+            ft_shake256_bytes, ft_shake256_string
   public :: ft_exp_portable, ft_silu_portable, ft_swiglu_portable, ft_softmax_portable
   public :: ft_gguf_kv_t, ft_gguf_tensor_t, ft_gguf_info_t, ft_gguf_split_t
   public :: ft_ggml_type_info, ft_ggml_type_name, ft_gguf_inspect, &

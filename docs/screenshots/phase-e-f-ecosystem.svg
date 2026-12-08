@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="600" viewBox="0 0 820 600">
+  <rect x="1" y="1" width="818" height="598" rx="10" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+  <path d="M11 1 H809 Q819 1 819 11 V38 H1 V11 Q1 1 11 1 Z" fill="#161b22"/>
+  <line x1="1" y1="38" x2="819" y2="38" stroke="#30363d" stroke-width="1"/>
+  <circle cx="22" cy="20" r="5.5" fill="#ff5f56"/>
+  <circle cx="40" cy="20" r="5.5" fill="#ffbd2e"/>
+  <circle cx="58" cy="20" r="5.5" fill="#27c93f"/>
+  <text x="410" y="24" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">fortransformer 1.0.0-rc1: Sparse MoE, MCP/A2A, CSR Graph, PQC Hashing &amp; ASan/UBSan</text>
+  <text x="20" y="66" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ fortransformer info --sha512 --sha3-512 stories260K.gguf</text>
+  <text x="20" y="86" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  sha512         1b3074f254da7c22...5ae828909a5da499bec7cb  [128/128 == sha512sum]</text>
+  <text x="20" y="106" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  sha3-512       05b7afb83de9c30c...13fd4add25df01245045cc849fa [FIPS 202 EXACT]</text>
+  <text x="20" y="126" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13"></text>
+  <text x="20" y="146" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ fortransformer models /tmp/ft_models/*.gguf   (11 real GGUFs, zero daemon)</text>
+  <text x="20" y="166" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  OLMoE-1B-7B-0125-Instruct    olmoe      64x8      4213.5    259  OK (9/9 to 0.0158 tie)</text>
+  <text x="20" y="186" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  SwitchXL Think SmolLM3 3B    smollm3    dense     1915.3    326  OK (16/16 exact vs R2)</text>
+  <text x="20" y="206" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  Qwen3-1.7B                   qwen3      dense     1282.4    311  OK (4/4 agent eval)</text>
+  <text x="20" y="226" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13"></text>
+  <text x="20" y="246" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ fortransformer run --par --choices &quot;Paris,London,Berlin,Tokyo&quot; --json Qwen3-1.7B</text>
+  <text x="20" y="266" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  {&quot;choice&quot;:&quot;Paris&quot;,&quot;prob&quot;:0.991686,&quot;entropy_bits&quot;:0.077512}   [json.tool: PASS]</text>
+  <text x="20" y="286" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13"></text>
+  <text x="20" y="306" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ fortransformer graph --hops 2 --query ft_model src/engine/*.f90</text>
+  <text x="20" y="326" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  graph          nodes=121   triples=134   csr_indexed=T</text>
+  <text x="20" y="346" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  - (ft_model :module) --uses--&gt; (ft_gguf :module) [src/engine/ft_model.f90:12]</text>
+  <text x="20" y="366" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  - (ft_model :module) --defines_subroutine--&gt; (ft_model_load) [ft_model.f90:158]</text>
+  <text x="20" y="386" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13"></text>
+  <text x="20" y="406" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ printf '{&quot;jsonrpc&quot;:&quot;2.0&quot;,&quot;id&quot;:3,&quot;method&quot;:&quot;tools/call&quot;,...}' | fortransformer mcp</text>
+  <text x="20" y="426" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  {&quot;jsonrpc&quot;:&quot;2.0&quot;,&quot;id&quot;:3,&quot;result&quot;:{&quot;content&quot;:[{&quot;type&quot;:&quot;text&quot;,&quot;text&quot;:&quot;2816.828891&quot;}]}}</text>
+  <text x="20" y="446" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13"></text>
+  <text x="20" y="466" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ fpm test --flag &quot;-std=f2018 -g -O1 -fcheck=all -fsanitize=address,undefined&quot;</text>
+  <text x="20" y="486" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  test_pqc_hash: all CNSA 2.0 SHA-512 and NIST FIPS 202 SHA3/SHAKE256 vectors passed</text>
+  <text x="20" y="506" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  test_security_fuzz: all adversarial security, bounds, and fuzz checks passed</text>
+  <text x="20" y="526" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  ASan + UBSan + -fcheck=all: ALL 27 TEST SUITES PASSED (68 audited files, 0 errors)</text>
+  <line x1="20" y1="566" x2="800" y2="566" stroke="#21262d" stroke-width="1"/>
+  <text x="20" y="586" fill="#6e7681" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11">100% Fortran 2018 | gfortran 16.2 &amp; flang 23.1 | 0 C, 0 libs, 0 net | 27/27 ASan/UBSan PASS</text>
+</svg>

@@ -97,6 +97,7 @@ contains
     character(len=:), allocatable :: lid
     integer :: i
 
+    if (.not. allocated(kg%nodes)) call ft_kg_init(kg)
     lid = to_lower(trim(id))
     do i = 1, kg%n_nodes
       if (to_lower(kg%nodes(i)%id) == lid) then

@@ -93,7 +93,8 @@ contains
       if (js(i:i) /= ' ' .and. js(i:i) /= char(9)) exit
       i = i + 1
     end do
-    if (i > n .or. js(i:i) /= '"') return
+    if (i > n) return
+    if (js(i:i) /= '"') return
     i = i + 1
     do while (i <= n)
       if (js(i:i) == '"') then
@@ -126,7 +127,11 @@ contains
     real(real64) :: cval
 
     s = trim(adjustl(line))
-    if (len(s) == 0 .or. s(1:1) /= '{') then
+    if (len(s) == 0) then
+      reply = '{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}'
+      return
+    end if
+    if (s(1:1) /= '{') then
       reply = '{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}'
       return
     end if
