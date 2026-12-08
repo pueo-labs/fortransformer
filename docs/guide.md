@@ -186,4 +186,4 @@ Every numerical step in the forward pass has a readable reference implementation
 
 - **Offline CI suite (`fpm test --profile strict`):** 30 standalone test programs run 100% offline with zero weights committed and zero network calls, including a pure-Fortran static language-rule auditor (`test/test_language_rule.f90`, 73 files scanned) that audits every source, test, example, manifest, and workflow file.
 - **Cross-compiler verification:** Tested on both GNU Fortran (`gfortran 16.2.0`) and LLVM `flang 23.1.7` (1 to 16 threads with `-fdo-concurrent-to-openmp=host`).
-- **Oracle parity ladder (`docs/parity.md`):** Verified locally against pinned `llama.cpp` `b13043` Decision R2 across 11 real open-weight GGUFs from `260K` parameters up to `6.92B` total parameters (`OLMoE-1B-7B` 64-expert Sparse MoE).
+- **Oracle parity ladder (`docs/parity.md`):** Verified locally against current `llama.cpp` (latest recorded pass: `b13043` Decision R2) across 11 real open-weight GGUFs from `260K` parameters up to `6.92B` total parameters (`OLMoE-1B-7B` 64-expert Sparse MoE).
