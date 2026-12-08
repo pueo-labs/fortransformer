@@ -1,0 +1,823 @@
+!> Pure standard Fortran 2018 Math & AI Evaluation Workbench:
+!>   - Teacher-forced perplexity, NLL, bits-per-byte, top-1/top-5 accuracy (ppl)
+!>   - Next-token probability distribution, Shannon entropy, and layer-by-layer
+!>     residual-stream logit lens (probs --logit-lens)
+!>   - L2-normalized hidden-state embeddings & pairwise cosine similarity (embed)
+!>   - Model-vs-model live logit divergence: max/RMS/cos/KL/JS/top-5 overlap (diff)
+!>   - Build, compiler provenance, clock, F16 LUT, and STREAM diagnostics (doctor)
+module ft_eval
+  use, intrinsic :: iso_fortran_env, only: output_unit, numeric_storage_size, &
+                                           character_storage_size
+  use ft_kinds, only: int32, int64, real32, real64
+  use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
+                       FT_ERR_INVALID_ARG, FT_ERR_LIMIT
+  use ft_f16, only: ft_f16_init_lut, ft_f16_lut_ready
+  use ft_sha256, only: ft_compiler_version_str, ft_compiler_options_str
+  use ft_kernels_ref, only: ft_rmsnorm_f32_ref
+  use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_reset
+  use ft_model, only: ft_model_t, ft_workspace_t
+  use ft_forward, only: ft_forward_token_ref, ft_prefill_ref, ft_project_hidden_to_logits
+  use ft_tokenizer, only: ft_tokenizer_t, ft_tokenizer_token_text
+  use ft_bench, only: ft_stream_result_t, ft_stream_probe
+  implicit none
+  private
+
+  public :: ft_ppl_result_t, ft_topk_entry_t, ft_prob_summary_t, &
+            ft_logit_lens_row_t, ft_diff_result_t
+  public :: ft_eval_perplexity, ft_eval_probs, ft_eval_logit_lens, &
+            ft_eval_embed, ft_cosine_sim_f32, ft_eval_diff_logits, &
+            ft_print_ppl_report, ft_print_probs_report, &
+            ft_print_logit_lens_report, ft_print_diff_report, &
+            ft_print_doctor_report
+
+  real(real64), parameter :: INV_LN2 = 1.44269504088896340736_real64
+
+  type :: ft_ppl_result_t
+    integer :: n_tokens_total = 0
+    integer :: n_tokens_eval = 0
+    integer :: n_windows = 0
+    integer(int64) :: utf8_bytes = 0_int64
+    real(real64) :: total_nll = 0.0_real64
+    real(real64) :: mean_nll = 0.0_real64
+    real(real64) :: perplexity = 0.0_real64
+    real(real64) :: bpb = 0.0_real64
+    real(real64) :: top1_acc = 0.0_real64
+    real(real64) :: top5_acc = 0.0_real64
+    real(real64) :: elapsed_secs = 0.0_real64
+    real(real64) :: tok_per_s = 0.0_real64
+  end type ft_ppl_result_t
+
+  type :: ft_topk_entry_t
+    integer(int32) :: token_id = -1_int32
+    real(real32) :: logit = 0.0_real32
+    real(real64) :: prob = 0.0_real64
+    real(real64) :: logprob = 0.0_real64
+    real(real64) :: cum_prob = 0.0_real64
+  end type ft_topk_entry_t
+
+  type :: ft_prob_summary_t
+    integer :: n_vocab = 0
+    integer :: k = 0
+    real(real64) :: entropy_bits = 0.0_real64
+    real(real64) :: branching_factor = 0.0_real64
+    real(real32) :: top1_margin = 0.0_real32
+    real(real64) :: top1_prob = 0.0_real64
+    real(real64) :: top5_mass = 0.0_real64
+    type(ft_topk_entry_t), allocatable :: entries(:)
+  end type ft_prob_summary_t
+
+  type :: ft_logit_lens_row_t
+    integer :: layer = 0
+    integer(int32) :: top1_id = -1_int32
+    real(real64) :: top1_prob = 0.0_real64
+    real(real64) :: entropy_bits = 0.0_real64
+    real(real64) :: kl_to_final = 0.0_real64
+  end type ft_logit_lens_row_t
+
+  type :: ft_diff_result_t
+    integer :: n_vocab = 0
+    real(real64) :: max_abs = 0.0_real64
+    real(real64) :: rms = 0.0_real64
+    real(real64) :: one_minus_cos = 0.0_real64
+    real(real64) :: kl_ab = 0.0_real64
+    real(real64) :: kl_ba = 0.0_real64
+    real(real64) :: js_div = 0.0_real64
+    integer(int32) :: top1_a = -1_int32
+    integer(int32) :: top1_b = -1_int32
+    real(real32) :: margin_a = 0.0_real32
+    real(real32) :: margin_b = 0.0_real32
+    logical :: top1_agree = .false.
+    integer :: top5_overlap = 0
+    real(real64) :: time_a = 0.0_real64
+    real(real64) :: time_b = 0.0_real64
+  end type ft_diff_result_t
+
+contains
+
+  !> Compute exact teacher-forced perplexity, NLL, bits-per-byte, and top-1/top-5
+  !> accuracy over token_ids(1:N) with sliding-window stride for long sequences.
+  subroutine ft_eval_perplexity(model, kv, ws, token_ids, utf8_bytes, res, status, &
+                                stride, use_opt, use_par, deterministic)
+    type(ft_model_t), intent(in) :: model
+    type(ft_kv_cache_t), intent(inout) :: kv
+    type(ft_workspace_t), intent(inout) :: ws
+    integer(int32), contiguous, intent(in) :: token_ids(:)
+    integer(int64), intent(in) :: utf8_bytes
+    type(ft_ppl_result_t), intent(out) :: res
+    type(ft_status_t), intent(out) :: status
+    integer, intent(in), optional :: stride
+    logical, intent(in), optional :: use_opt, use_par, deterministic
+    logical :: do_opt, do_par, do_det
+    integer :: n_tok, win_ctx, step_s, win_start, win_end, score_from, i, pos0
+    integer :: n_eval, n_top1, n_top5, v, rank_gt
+    integer(int32) :: tgt
+    integer(int64) :: c0, c1, crate
+    real(real64) :: max_l, sum_e, lse, z_t, nll_i, tot_nll, dt
+
+    n_tok = size(token_ids)
+    if (n_tok < 2) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "perplexity requires at least 2 tokens")
+      return
+    end if
+    win_ctx = kv%n_ctx
+    if (win_ctx < 2) then
+      status = ft_status_err(FT_ERR_LIMIT, "KV context must be at least 2 for perplexity")
+      return
+    end if
+
+    step_s = max(1, win_ctx / 2)
+    if (present(stride)) then
+      if (stride >= 1 .and. stride <= win_ctx - 1) step_s = stride
+    end if
+    do_opt = .false.
+    if (present(use_opt)) do_opt = use_opt
+    do_par = .false.
+    if (present(use_par)) do_par = use_par
+    do_det = .false.
+    if (present(deterministic)) do_det = deterministic
+
+    res = ft_ppl_result_t()
+    res%n_tokens_total = n_tok
+    res%utf8_bytes = max(utf8_bytes, 0_int64)
+
+    n_eval = 0
+    n_top1 = 0
+    n_top5 = 0
+    tot_nll = 0.0_real64
+
+    call system_clock(c0, crate)
+
+    win_start = 1
+    score_from = 2
+    do
+      win_end = min(n_tok, win_start + win_ctx - 1)
+      res%n_windows = res%n_windows + 1
+      call ft_kv_cache_reset(kv)
+
+      ! Prefill prefix tokens before (score_from - 1) without computing logits
+      if (score_from - 1 > win_start) then
+        call ft_prefill_ref(model, kv, ws, token_ids(win_start:score_from - 2), status, &
+                            use_opt=do_opt, use_par=do_par, deterministic=do_det)
+        if (.not. ft_is_ok(status)) return
+      end if
+
+      ! Evaluate positions i = max(win_start, score_from - 1) .. win_end - 1
+      do i = max(win_start, score_from - 1), win_end - 1
+        pos0 = i - win_start
+        call ft_forward_token_ref(model, kv, ws, token_ids(i), pos0, status, &
+                                  use_opt=do_opt, use_par=do_par, deterministic=do_det, &
+                                  compute_logits=.true.)
+        if (.not. ft_is_ok(status)) return
+
+        tgt = token_ids(i + 1)
+        if (tgt < 0_int32 .or. int(tgt) >= model%hp%n_vocab) then
+          status = ft_status_err(FT_ERR_INVALID_ARG, "target token out of vocabulary range")
+          return
+        end if
+
+        max_l = real(ws%logits(1), real64)
+        do v = 2, model%hp%n_vocab
+          if (real(ws%logits(v), real64) > max_l) max_l = real(ws%logits(v), real64)
+        end do
+        sum_e = 0.0_real64
+        z_t = real(ws%logits(int(tgt) + 1), real64)
+        rank_gt = 0
+        do v = 1, model%hp%n_vocab
+          sum_e = sum_e + exp(real(ws%logits(v), real64) - max_l)
+          if (real(ws%logits(v), real64) > z_t) rank_gt = rank_gt + 1
+        end do
+        lse = max_l + log(sum_e)
+        nll_i = lse - z_t
+        tot_nll = tot_nll + nll_i
+        n_eval = n_eval + 1
+        if (rank_gt == 0) n_top1 = n_top1 + 1
+        if (rank_gt < 5) n_top5 = n_top5 + 1
+      end do
+
+      if (win_end >= n_tok) exit
+      score_from = win_end + 1
+      win_start = max(1, score_from - (win_ctx - step_s))
+      if (win_start > score_from - 1) win_start = score_from - 1
+    end do
+
+    call system_clock(c1)
+    dt = 0.0_real64
+    if (crate > 0_int64 .and. c1 > c0) dt = real(c1 - c0, real64) / real(crate, real64)
+
+    res%n_tokens_eval = n_eval
+    res%total_nll = tot_nll
+    if (n_eval > 0) then
+      res%mean_nll = tot_nll / real(n_eval, real64)
+      res%perplexity = exp(min(res%mean_nll, 80.0_real64))
+      res%top1_acc = real(n_top1, real64) / real(n_eval, real64)
+      res%top5_acc = real(n_top5, real64) / real(n_eval, real64)
+    end if
+    if (res%utf8_bytes > 0_int64) then
+      res%bpb = (tot_nll * INV_LN2) / real(res%utf8_bytes, real64)
+    end if
+    res%elapsed_secs = dt
+    if (dt > 0.0_real64) res%tok_per_s = real(n_eval, real64) / dt
+
+    status = ft_status_ok()
+  end subroutine ft_eval_perplexity
+
+  !> Compute exact next-token probabilities, Shannon entropy (bits), effective
+  !> branching factor 2^H, top-1 margin, and top-K table from full-vocab logits.
+  subroutine ft_eval_probs(logits, n_vocab, top_k, summary, status)
+    real(real32), contiguous, intent(in) :: logits(:)
+    integer, intent(in) :: n_vocab, top_k
+    type(ft_prob_summary_t), intent(out) :: summary
+    type(ft_status_t), intent(out) :: status
+    integer :: k_eff, v, r, ins
+    real(real64) :: max_l, sum_e, lse, p, ent, cum, top5_m
+    real(real32), allocatable :: best_val(:)
+    integer(int32), allocatable :: best_id(:)
+
+    if (n_vocab <= 0 .or. size(logits) < n_vocab) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "invalid logits length")
+      return
+    end if
+
+    k_eff = max(1, min(top_k, n_vocab))
+    if (k_eff < min(5, n_vocab)) then
+      allocate (best_val(min(5, n_vocab)), best_id(min(5, n_vocab)))
+    else
+      allocate (best_val(k_eff), best_id(k_eff))
+    end if
+    best_val = -huge(1.0_real32)
+    best_id = -1_int32
+
+    max_l = real(logits(1), real64)
+    do v = 2, n_vocab
+      if (real(logits(v), real64) > max_l) max_l = real(logits(v), real64)
+    end do
+
+    sum_e = 0.0_real64
+    do v = 1, n_vocab
+      sum_e = sum_e + exp(real(logits(v), real64) - max_l)
+      if (logits(v) > best_val(size(best_val))) then
+        ins = size(best_val)
+        do while (ins > 1)
+          if (logits(v) <= best_val(ins - 1)) exit
+          best_val(ins) = best_val(ins - 1)
+          best_id(ins) = best_id(ins - 1)
+          ins = ins - 1
+        end do
+        best_val(ins) = logits(v)
+        best_id(ins) = int(v - 1, int32)
+      end if
+    end do
+    lse = max_l + log(sum_e)
+
+    ent = 0.0_real64
+    do v = 1, n_vocab
+      p = exp(real(logits(v), real64) - lse)
+      if (p > 1.0e-30_real64) ent = ent - p * (log(p) * INV_LN2)
+    end do
+
+    summary%n_vocab = n_vocab
+    summary%k = k_eff
+    summary%entropy_bits = ent
+    summary%branching_factor = 2.0_real64 ** min(ent, 60.0_real64)
+    if (size(best_val) >= 2) then
+      summary%top1_margin = best_val(1) - best_val(2)
+    else
+      summary%top1_margin = 0.0_real32
+    end if
+
+    top5_m = 0.0_real64
+    do r = 1, min(5, size(best_val))
+      top5_m = top5_m + exp(real(best_val(r), real64) - lse)
+    end do
+    summary%top5_mass = top5_m
+
+    allocate (summary%entries(k_eff))
+    cum = 0.0_real64
+    do r = 1, k_eff
+      p = exp(real(best_val(r), real64) - lse)
+      cum = cum + p
+      summary%entries(r)%token_id = best_id(r)
+      summary%entries(r)%logit = best_val(r)
+      summary%entries(r)%prob = p
+      summary%entries(r)%logprob = real(best_val(r), real64) - lse
+      summary%entries(r)%cum_prob = cum
+    end do
+    summary%top1_prob = summary%entries(1)%prob
+
+    deallocate (best_val, best_id)
+    status = ft_status_ok()
+  end subroutine ft_eval_probs
+
+  !> Run logit-lens layer-by-layer introspection on the final token of prompt_ids:
+  !> projects every layer's residual stream through output_norm + lm_head and
+  !> computes top-1 token, confidence, entropy, and KL(p_final || p_layer).
+  subroutine ft_eval_logit_lens(model, kv, ws, prompt_ids, rows, final_summary, status, &
+                                top_k, use_opt, use_par, deterministic)
+    type(ft_model_t), intent(in) :: model
+    type(ft_kv_cache_t), intent(inout) :: kv
+    type(ft_workspace_t), intent(inout) :: ws
+    integer(int32), contiguous, intent(in) :: prompt_ids(:)
+    type(ft_logit_lens_row_t), allocatable, intent(out) :: rows(:)
+    type(ft_prob_summary_t), intent(out) :: final_summary
+    type(ft_status_t), intent(out) :: status
+    integer, intent(in), optional :: top_k
+    logical, intent(in), optional :: use_opt, use_par, deterministic
+    logical :: do_opt, do_par, do_det
+    integer :: n_p, n_l, d, n_v, l, v, k_req
+    real(real32), allocatable :: layer_states(:, :), layer_logits(:), final_logits(:)
+    real(real64) :: max_f, sum_f, lse_f, max_l, sum_l, lse_l, p_f, p_l, ent, kl, best_v
+    integer(int32) :: best_id
+
+    n_p = size(prompt_ids)
+    if (n_p <= 0 .or. n_p > kv%n_ctx) then
+      status = ft_status_err(FT_ERR_LIMIT, "prompt length out of active context range")
+      return
+    end if
+    k_req = 10
+    if (present(top_k)) k_req = max(1, top_k)
+    do_opt = .false.
+    if (present(use_opt)) do_opt = use_opt
+    do_par = .false.
+    if (present(use_par)) do_par = use_par
+    do_det = .false.
+    if (present(deterministic)) do_det = deterministic
+
+    call ft_kv_cache_reset(kv)
+    if (n_p > 1) then
+      call ft_prefill_ref(model, kv, ws, prompt_ids(1:n_p - 1), status, &
+                          use_opt=do_opt, use_par=do_par, deterministic=do_det)
+      if (.not. ft_is_ok(status)) return
+    end if
+
+    d = model%hp%n_embd
+    n_l = model%hp%n_layers
+    n_v = model%hp%n_vocab
+    if (d <= 0 .or. n_l <= 0 .or. n_v <= 0) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "invalid model dimensions for logit lens")
+      return
+    end if
+    allocate (layer_states(d, n_l), layer_logits(n_v), final_logits(n_v), rows(n_l))
+    final_logits = 0.0_real32
+    layer_logits = 0.0_real32
+
+    call ft_forward_token_ref(model, kv, ws, prompt_ids(n_p), n_p - 1, status, &
+                              use_opt=do_opt, use_par=do_par, deterministic=do_det, &
+                              compute_logits=.true., layer_states=layer_states)
+    if (.not. ft_is_ok(status)) then
+      deallocate (layer_states, layer_logits, final_logits)
+      return
+    end if
+    final_logits = ws%logits(1:n_v)
+
+    call ft_eval_probs(final_logits, n_v, k_req, final_summary, status)
+    if (.not. ft_is_ok(status)) then
+      deallocate (layer_states, layer_logits, final_logits)
+      return
+    end if
+
+    max_f = real(final_logits(1), real64)
+    do v = 2, n_v
+      if (real(final_logits(v), real64) > max_f) max_f = real(final_logits(v), real64)
+    end do
+    sum_f = 0.0_real64
+    do v = 1, n_v
+      sum_f = sum_f + exp(real(final_logits(v), real64) - max_f)
+    end do
+    lse_f = max_f + log(sum_f)
+
+    do l = 1, n_l
+      if (l == n_l) then
+        layer_logits = final_logits
+      else
+        call ft_project_hidden_to_logits(model, ws, layer_states(:, l), layer_logits, status, &
+                                         use_opt=do_opt, use_par=do_par)
+        if (.not. ft_is_ok(status)) then
+          deallocate (layer_states, layer_logits, final_logits)
+          return
+        end if
+      end if
+
+      max_l = real(layer_logits(1), real64)
+      best_v = real(layer_logits(1), real64)
+      best_id = 0_int32
+      do v = 2, n_v
+        if (real(layer_logits(v), real64) > max_l) max_l = real(layer_logits(v), real64)
+        if (real(layer_logits(v), real64) > best_v) then
+          best_v = real(layer_logits(v), real64)
+          best_id = int(v - 1, int32)
+        end if
+      end do
+      sum_l = 0.0_real64
+      do v = 1, n_v
+        sum_l = sum_l + exp(real(layer_logits(v), real64) - max_l)
+      end do
+      lse_l = max_l + log(sum_l)
+
+      ent = 0.0_real64
+      kl = 0.0_real64
+      do v = 1, n_v
+        p_l = exp(real(layer_logits(v), real64) - lse_l)
+        p_f = exp(real(final_logits(v), real64) - lse_f)
+        if (p_l > 1.0e-30_real64) ent = ent - p_l * (log(p_l) * INV_LN2)
+        if (p_f > 1.0e-30_real64) then
+          kl = kl + p_f * ((real(final_logits(v), real64) - lse_f) - &
+                           (real(layer_logits(v), real64) - lse_l))
+        end if
+      end do
+
+      rows(l)%layer = l
+      rows(l)%top1_id = best_id
+      rows(l)%top1_prob = exp(best_v - lse_l)
+      rows(l)%entropy_bits = ent
+      rows(l)%kl_to_final = max(0.0_real64, kl)
+    end do
+
+    deallocate (layer_states, layer_logits, final_logits)
+    status = ft_status_ok()
+  end subroutine ft_eval_logit_lens
+
+  !> Extract L2-normalized post-output_norm hidden-state embedding for token_ids.
+  !> Uses last-token pooling by default, or mean pooling when pool_mean=.true.
+  subroutine ft_eval_embed(model, kv, ws, token_ids, emb_out, status, &
+                           pool_mean, use_opt, use_par, deterministic)
+    type(ft_model_t), intent(in) :: model
+    type(ft_kv_cache_t), intent(inout) :: kv
+    type(ft_workspace_t), intent(inout) :: ws
+    integer(int32), contiguous, intent(in) :: token_ids(:)
+    real(real32), allocatable, intent(out) :: emb_out(:)
+    type(ft_status_t), intent(out) :: status
+    logical, intent(in), optional :: pool_mean, use_opt, use_par, deterministic
+    logical :: do_mean, do_opt, do_par, do_det
+    integer :: n_p, d, i
+    real(real64), allocatable :: acc(:)
+    real(real64) :: norm2, inv_n
+
+    n_p = size(token_ids)
+    if (n_p <= 0 .or. n_p > kv%n_ctx) then
+      status = ft_status_err(FT_ERR_LIMIT, "prompt length out of active context range")
+      return
+    end if
+
+    do_mean = .false.
+    if (present(pool_mean)) do_mean = pool_mean
+    do_opt = .false.
+    if (present(use_opt)) do_opt = use_opt
+    do_par = .false.
+    if (present(use_par)) do_par = use_par
+    do_det = .false.
+    if (present(deterministic)) do_det = deterministic
+
+    d = model%hp%n_embd
+    allocate (acc(d), emb_out(d))
+    acc = 0.0_real64
+    call ft_kv_cache_reset(kv)
+
+    if (do_mean) then
+      do i = 1, n_p
+        call ft_forward_token_ref(model, kv, ws, token_ids(i), i - 1, status, &
+                                  use_opt=do_opt, use_par=do_par, deterministic=do_det, &
+                                  compute_logits=.false.)
+        if (.not. ft_is_ok(status)) then
+          deallocate (acc)
+          return
+        end if
+        call ft_rmsnorm_f32_ref(ws%xb, ws%x, model%output_norm, model%hp%rms_eps)
+        acc(1:d) = acc(1:d) + real(ws%xb(1:d), real64)
+      end do
+      acc = acc / real(n_p, real64)
+    else
+      if (n_p > 1) then
+        call ft_prefill_ref(model, kv, ws, token_ids(1:n_p - 1), status, &
+                            use_opt=do_opt, use_par=do_par, deterministic=do_det)
+        if (.not. ft_is_ok(status)) then
+          deallocate (acc)
+          return
+        end if
+      end if
+      call ft_forward_token_ref(model, kv, ws, token_ids(n_p), n_p - 1, status, &
+                                use_opt=do_opt, use_par=do_par, deterministic=do_det, &
+                                compute_logits=.false.)
+      if (.not. ft_is_ok(status)) then
+        deallocate (acc)
+        return
+      end if
+      call ft_rmsnorm_f32_ref(ws%xb, ws%x, model%output_norm, model%hp%rms_eps)
+      acc(1:d) = real(ws%xb(1:d), real64)
+    end if
+
+    norm2 = sqrt(sum(acc * acc))
+    if (norm2 > 0.0_real64) then
+      inv_n = 1.0_real64 / norm2
+      emb_out = real(acc * inv_n, real32)
+    else
+      emb_out = 0.0_real32
+    end if
+    deallocate (acc)
+    status = ft_status_ok()
+  end subroutine ft_eval_embed
+
+  !> Cosine similarity between two real32 vectors accumulated in real64.
+  pure function ft_cosine_sim_f32(a, b, n) result(cs)
+    real(real32), contiguous, intent(in) :: a(:), b(:)
+    integer, intent(in) :: n
+    real(real64) :: cs, dot_ab, na, nb
+    integer :: i
+
+    dot_ab = 0.0_real64
+    na = 0.0_real64
+    nb = 0.0_real64
+    do i = 1, n
+      dot_ab = dot_ab + real(a(i), real64) * real(b(i), real64)
+      na = na + real(a(i), real64) * real(a(i), real64)
+      nb = nb + real(b(i), real64) * real(b(i), real64)
+    end do
+    if (na > 0.0_real64 .and. nb > 0.0_real64) then
+      cs = dot_ab / sqrt(na * nb)
+    else
+      cs = 0.0_real64
+    end if
+  end function ft_cosine_sim_f32
+
+  !> Compare two full-vocabulary logit vectors with max/RMS/cos/KL/JS/top-5 overlap.
+  subroutine ft_eval_diff_logits(logits_a, logits_b, n_vocab, time_a, time_b, res, status)
+    real(real32), contiguous, intent(in) :: logits_a(:), logits_b(:)
+    integer, intent(in) :: n_vocab
+    real(real64), intent(in) :: time_a, time_b
+    type(ft_diff_result_t), intent(out) :: res
+    type(ft_status_t), intent(out) :: status
+    type(ft_prob_summary_t) :: sa, sb
+    integer :: v, ia, ib, ov
+    real(real64) :: da, db, diff, max_d, sum_sq, dot_ab, na, nb
+    real(real64) :: max_a, max_b, sum_a, sum_b, lse_a, lse_b
+    real(real64) :: pa, pb, pm, kl_ab, kl_ba, js
+
+    if (n_vocab <= 0 .or. size(logits_a) < n_vocab .or. size(logits_b) < n_vocab) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "invalid logit vector sizes for diff")
+      return
+    end if
+
+    call ft_eval_probs(logits_a, n_vocab, min(5, n_vocab), sa, status)
+    if (.not. ft_is_ok(status)) return
+    call ft_eval_probs(logits_b, n_vocab, min(5, n_vocab), sb, status)
+    if (.not. ft_is_ok(status)) return
+
+    max_d = 0.0_real64
+    sum_sq = 0.0_real64
+    dot_ab = 0.0_real64
+    na = 0.0_real64
+    nb = 0.0_real64
+    max_a = real(logits_a(1), real64)
+    max_b = real(logits_b(1), real64)
+
+    do v = 1, n_vocab
+      da = real(logits_a(v), real64)
+      db = real(logits_b(v), real64)
+      diff = abs(da - db)
+      if (diff > max_d) max_d = diff
+      sum_sq = sum_sq + diff * diff
+      dot_ab = dot_ab + da * db
+      na = na + da * da
+      nb = nb + db * db
+      if (da > max_a) max_a = da
+      if (db > max_b) max_b = db
+    end do
+
+    sum_a = 0.0_real64
+    sum_b = 0.0_real64
+    do v = 1, n_vocab
+      sum_a = sum_a + exp(real(logits_a(v), real64) - max_a)
+      sum_b = sum_b + exp(real(logits_b(v), real64) - max_b)
+    end do
+    lse_a = max_a + log(sum_a)
+    lse_b = max_b + log(sum_b)
+
+    kl_ab = 0.0_real64
+    kl_ba = 0.0_real64
+    js = 0.0_real64
+    do v = 1, n_vocab
+      pa = exp(real(logits_a(v), real64) - lse_a)
+      pb = exp(real(logits_b(v), real64) - lse_b)
+      pm = 0.5_real64 * (pa + pb)
+      if (pa > 1.0e-30_real64) then
+        kl_ab = kl_ab + pa * ((real(logits_a(v), real64) - lse_a) - &
+                              (real(logits_b(v), real64) - lse_b))
+        if (pm > 1.0e-30_real64) js = js + 0.5_real64 * pa * log(pa / pm)
+      end if
+      if (pb > 1.0e-30_real64) then
+        kl_ba = kl_ba + pb * ((real(logits_b(v), real64) - lse_b) - &
+                              (real(logits_a(v), real64) - lse_a))
+        if (pm > 1.0e-30_real64) js = js + 0.5_real64 * pb * log(pb / pm)
+      end if
+    end do
+
+    ov = 0
+    do ia = 1, sa%k
+      do ib = 1, sb%k
+        if (sa%entries(ia)%token_id == sb%entries(ib)%token_id) then
+          ov = ov + 1
+          exit
+        end if
+      end do
+    end do
+
+    res%n_vocab = n_vocab
+    res%max_abs = max_d
+    res%rms = sqrt(sum_sq / real(n_vocab, real64))
+    if (na > 0.0_real64 .and. nb > 0.0_real64) then
+      res%one_minus_cos = max(0.0_real64, 1.0_real64 - dot_ab / sqrt(na * nb))
+    else
+      res%one_minus_cos = 0.0_real64
+    end if
+    res%kl_ab = max(0.0_real64, kl_ab)
+    res%kl_ba = max(0.0_real64, kl_ba)
+    res%js_div = max(0.0_real64, js)
+    res%top1_a = sa%entries(1)%token_id
+    res%top1_b = sb%entries(1)%token_id
+    res%margin_a = sa%top1_margin
+    res%margin_b = sb%top1_margin
+    res%top1_agree = (res%top1_a == res%top1_b)
+    res%top5_overlap = ov
+    res%time_a = time_a
+    res%time_b = time_b
+
+    status = ft_status_ok()
+  end subroutine ft_eval_diff_logits
+
+  !> Escape control characters for clean 80-column tabular token display.
+  pure function escape_piece(raw) result(out)
+    character(len=*), intent(in) :: raw
+    character(len=:), allocatable :: out
+    integer :: i, c
+    character(len=2) :: esc
+
+    out = ""
+    do i = 1, len(raw)
+      c = iachar(raw(i:i))
+      if (c == 10) then
+        out = out // "\n"
+      else if (c == 13) then
+        out = out // "\r"
+      else if (c == 9) then
+        out = out // "\t"
+      else if (c < 32 .or. c == 127) then
+        write (esc, '(z2.2)') c
+        out = out // "\x" // esc
+      else
+        out = out // raw(i:i)
+      end if
+      if (len(out) >= 24) exit
+    end do
+  end function escape_piece
+
+  subroutine ft_print_ppl_report(model_name, mode_desc, res, unit)
+    character(len=*), intent(in) :: model_name, mode_desc
+    type(ft_ppl_result_t), intent(in) :: res
+    integer, intent(in), optional :: unit
+    integer :: u
+
+    u = output_unit
+    if (present(unit)) u = unit
+    write (u, '(a)') repeat("=", 78)
+    write (u, '(a)') "FORTRANSFORMER PERPLEXITY & CROSS-ENTROPY EVALUATION"
+    write (u, '(a)') repeat("=", 78)
+    write (u, '(a,a)') "  model          ", trim(model_name)
+    write (u, '(a,a)') "  mode           ", trim(mode_desc)
+    write (u, '(a,a)') "  compiler       ", trim(ft_compiler_version_str())
+    write (u, '(a,i0,a,i0,a,i0,a,i0)') "  tokens         total=", res%n_tokens_total, &
+      "  evaluated=", res%n_tokens_eval, "  windows=", res%n_windows, &
+      "  bytes=", res%utf8_bytes
+    write (u, '(a,f10.4,a,f10.5,a,f10.5)') "  perplexity     ", res%perplexity, &
+      "   mean_nll=", res%mean_nll, " nats   bpb=", res%bpb
+    write (u, '(a,f6.2,a,f6.2,a,f8.2,a)') "  accuracy       top1=", res%top1_acc * 100.0_real64, &
+      "%   top5=", res%top5_acc * 100.0_real64, "%   speed=", res%tok_per_s, " tok/s"
+    write (u, '(a)') repeat("=", 78)
+  end subroutine ft_print_ppl_report
+
+  subroutine ft_print_probs_report(model_name, tok, summary, unit)
+    character(len=*), intent(in) :: model_name
+    type(ft_tokenizer_t), intent(in) :: tok
+    type(ft_prob_summary_t), intent(in) :: summary
+    integer, intent(in), optional :: unit
+    integer :: u, r
+    character(len=:), allocatable :: raw_tok, ptxt
+    type(ft_status_t) :: st
+
+    u = output_unit
+    if (present(unit)) u = unit
+    write (u, '(a)') repeat("=", 78)
+    write (u, '(a)') "FORTRANSFORMER NEXT-TOKEN PROBABILITY INSPECTOR"
+    write (u, '(a)') repeat("=", 78)
+    write (u, '(a,a)') "  model          ", trim(model_name)
+    write (u, '(a,f8.4,a,f8.2,a,f8.4,a,f6.2,a)') "  distribution   H=", summary%entropy_bits, &
+      " bits   2^H=", summary%branching_factor, "   margin=", summary%top1_margin, &
+      "   top5=", summary%top5_mass * 100.0_real64, "%"
+    write (u, '(a)') repeat("-", 78)
+    write (u, '(a)') "  rank      id  piece                      logit     prob%    logprob    cum%"
+    write (u, '(a)') repeat("-", 78)
+    do r = 1, summary%k
+      call ft_tokenizer_token_text(tok, summary%entries(r)%token_id, raw_tok, st)
+      ptxt = escape_piece(raw_tok)
+      write (u, '(i6,2x,i6,2x,a24,2x,f8.3,2x,f7.2,2x,f9.4,2x,f6.2)') &
+        r, summary%entries(r)%token_id, ptxt, summary%entries(r)%logit, &
+        summary%entries(r)%prob * 100.0_real64, summary%entries(r)%logprob, &
+        summary%entries(r)%cum_prob * 100.0_real64
+    end do
+    write (u, '(a)') repeat("=", 78)
+  end subroutine ft_print_probs_report
+
+  subroutine ft_print_logit_lens_report(tok, rows, unit)
+    type(ft_tokenizer_t), intent(in) :: tok
+    type(ft_logit_lens_row_t), intent(in) :: rows(:)
+    integer, intent(in), optional :: unit
+    integer :: u, i
+    character(len=:), allocatable :: raw_tok, ptxt
+    type(ft_status_t) :: st
+
+    u = output_unit
+    if (present(unit)) u = unit
+    write (u, '(a)') "LOGIT LENS (PER-LAYER RESIDUAL STREAM -> OUTPUT_NORM + LM_HEAD)"
+    write (u, '(a)') repeat("-", 78)
+    write (u, '(a)') "  layer     id  top-1 piece                prob%    H(bits)   KL(final||L)"
+    write (u, '(a)') repeat("-", 78)
+    do i = 1, size(rows)
+      call ft_tokenizer_token_text(tok, rows(i)%top1_id, raw_tok, st)
+      ptxt = escape_piece(raw_tok)
+      write (u, '(i7,2x,i6,2x,a24,2x,f6.2,2x,f8.3,2x,es12.4)') &
+        rows(i)%layer, rows(i)%top1_id, ptxt, rows(i)%top1_prob * 100.0_real64, &
+        rows(i)%entropy_bits, rows(i)%kl_to_final
+    end do
+    write (u, '(a)') repeat("=", 78)
+  end subroutine ft_print_logit_lens_report
+
+  subroutine ft_print_diff_report(name_a, name_b, tok_a, res, unit)
+    character(len=*), intent(in) :: name_a, name_b
+    type(ft_tokenizer_t), intent(in) :: tok_a
+    type(ft_diff_result_t), intent(in) :: res
+    integer, intent(in), optional :: unit
+    integer :: u
+    character(len=:), allocatable :: raw_a, raw_b, pa, pb, agree_s
+    type(ft_status_t) :: st
+
+    u = output_unit
+    if (present(unit)) u = unit
+    call ft_tokenizer_token_text(tok_a, res%top1_a, raw_a, st)
+    call ft_tokenizer_token_text(tok_a, res%top1_b, raw_b, st)
+    pa = escape_piece(raw_a)
+    pb = escape_piece(raw_b)
+    if (res%top1_agree) then
+      agree_s = "MATCH"
+    else
+      agree_s = "DIFFER"
+    end if
+
+    write (u, '(a)') repeat("=", 78)
+    write (u, '(a)') "FORTRANSFORMER MODEL-VS-MODEL LOGIT DIFF"
+    write (u, '(a)') repeat("=", 78)
+    write (u, '(a,a)') "  model A        ", trim(name_a)
+    write (u, '(a,a)') "  model B        ", trim(name_b)
+    write (u, '(a,i0)') "  vocab_size     ", res%n_vocab
+    write (u, '(a,es11.4,a,es11.4,a,es11.4)') "  logit error    max|d|=", res%max_abs, &
+      "   RMS=", res%rms, "   1-cos=", res%one_minus_cos
+    write (u, '(a,es11.4,a,es11.4,a,es11.4)') "  divergence     KL(A||B)=", res%kl_ab, &
+      "   KL(B||A)=", res%kl_ba, "   JS=", res%js_div
+    write (u, '(a,a,a,i0,a)') "  agreement      top1=", agree_s, "   top5_overlap=", res%top5_overlap, "/5"
+    write (u, '(a,i0,a,a,a,f7.3,a,f8.3,a)') "  top1 A         id=", res%top1_a, &
+      " '", pa, "'   margin=", res%margin_a, "   prefill=", res%time_a * 1000.0_real64, " ms"
+    write (u, '(a,i0,a,a,a,f7.3,a,f8.3,a)') "  top1 B         id=", res%top1_b, &
+      " '", pb, "'   margin=", res%margin_b, "   prefill=", res%time_b * 1000.0_real64, " ms"
+    write (u, '(a)') repeat("=", 78)
+  end subroutine ft_print_diff_report
+
+  subroutine ft_print_doctor_report(unit)
+    integer, intent(in), optional :: unit
+    type(ft_stream_result_t) :: sr
+    type(ft_status_t) :: st
+    integer :: u
+    integer(int64) :: crate
+    character(len=:), allocatable :: cver, copts
+
+    u = output_unit
+    if (present(unit)) u = unit
+    call ft_f16_init_lut()
+    call system_clock(count_rate=crate)
+    call ft_stream_probe(262144_int64, 5, sr, st)
+    cver = ft_compiler_version_str()
+    copts = ft_compiler_options_str()
+
+    write (u, '(a)') repeat("=", 78)
+    write (u, '(a)') "FORTRANSFORMER ENVIRONMENT & BUILD DOCTOR (100% STANDARD FORTRAN 2018)"
+    write (u, '(a)') repeat("=", 78)
+    write (u, '(a,a)') "  compiler       ", trim(cver)
+    write (u, '(a,a)') "  flags          ", trim(copts)
+    write (u, '(a,i0,a,i0,a)') "  storage        numeric=", numeric_storage_size, &
+      " bits   char=", character_storage_size, " bits"
+    write (u, '(a,i0,a,f6.1,a)') "  clock          rate=", crate, " Hz   res=", sr%clock_res_ns, " ns"
+    write (u, '(a,f7.2,a,f7.2,a)') "  STREAM probe   copy=", sr%copy_gb_s, " GB/s   triad=", sr%triad_gb_s, " GB/s"
+    write (u, '(a,l1,a)') "  F16 LUT        ready=", ft_f16_lut_ready, " (65,536 binary16 entries)"
+    write (u, '(a)') "  architectures  llama, qwen2, qwen3 (QK-Norm), smollm3 (NoPE), olmo2 (post-norm+SWA)"
+    write (u, '(a)') "  quant_formats  F32, F16, BF16, Q8_0, Q4_0, Q5_0, Q4_K, Q5_K, Q6_K; KV: F32, F16"
+    write (u, '(a)') "  language_rule  Fortran 2018 only (0 C, 0 OpenMP pragmas, 0 dependencies, 0 network)"
+    write (u, '(a)') repeat("=", 78)
+  end subroutine ft_print_doctor_report
+
+end module ft_eval

@@ -171,6 +171,13 @@ Design decisions, each stated up front so a spike can disprove it:
 
 **Exit:** `docs/benchmarks.md` has that table, with parity status on every row, enough detail to reproduce every run, and honest side-by-side numbers across every compiler and backend tested. The README quotes only those numbers.
 
+## Wave 14 (planned): hybrid, MoE, and next-generation late-2026 architectures
+
+Dense decoder models (`llama`, `qwen2`, `qwen3`, `smollm3` NoPE, and `olmo2` / OLMo-3 post-norm + SWA) are supported and verified. Recent late-2026 releases introduce non-dense / hybrid blocks that belong in a dedicated follow-on wave so the dense core stays small and readable:
+
+- Sparse Mixture-of-Experts (MoE) top-k router and expert FFN dispatch (e.g., `qwen3moe`, `qwen4exp` Qwen4-35B-A3B).
+- Linear / recurrent attention blocks such as Gated DeltaNet (`qwen4exp`) and Per-Layer Embeddings (`gemma4` / Nemotron-3.5).
+
 ## Open items
 
 - **Compiler floor for parallel work.** The scaffold builds with gfortran 14, but `do concurrent` locality specifiers need gfortran 15 or newer. Decide the minimum version when Wave 9 starts.
@@ -183,9 +190,7 @@ Design decisions, each stated up front so a spike can disprove it:
 
 - Release binaries from a tagged GitHub Actions build, for Linux x86_64 and macOS arm64, on the hosted runners the public repository already uses. A fully static binary is a quality goal, not a requirement, if a compiler cannot link libgfortran statically in a clean way.
 - A Homebrew tap, if someone wants to maintain one. It is not required to finish any wave.
-- Once greedy parity exists, a short README recording of token streaming next to llama.cpp on the same model, with tokens per second shown and the parity status noted.
-- Per-layer introspection hooks (residual stream at each layer through the output head) as an extension of `--dump-ops`.
-- A short guided tour in `docs/` of how each kernel maps to its equation.
-- A short users' guide: what the program computes, how it was tested, and its limits.
 - Safetensors as a second input format.
 - A state-space model next to the transformer.
+
+*(Completed from this list: live token streaming with telemetry, per-layer logit-lens residual introspection in `probs --logit-lens`, and the users' guide plus equation-to-kernel tour in [docs/guide.md](docs/guide.md).)*

@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="760" viewBox="0 0 820 760">
+  <rect x="1" y="1" width="818" height="758" rx="10" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+  <path d="M11 1 H809 Q819 1 819 11 V38 H1 V11 Q1 1 11 1 Z" fill="#161b22"/>
+  <line x1="1" y1="38" x2="819" y2="38" stroke="#30363d" stroke-width="1"/>
+  <circle cx="22" cy="20" r="5.5" fill="#ff5f56"/>
+  <circle cx="40" cy="20" r="5.5" fill="#ffbd2e"/>
+  <circle cx="58" cy="20" r="5.5" fill="#27c93f"/>
+  <text x="410" y="24" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">fortransformer -- 100% Standard Fortran 2018 Math/AI Workbench &amp; Dec 2026 3B Parity</text>
+  <text x="20" y="66" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ fortransformer probs --par --top-k 4 --logit-lens Qwen3-0.6B-Q8_0.gguf &quot;The capital of France</text>
+  <text x="20" y="86" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  distribution   H=  3.3312 bits   2^H=   10.06   margin=  3.2906   top5= 73.89%</text>
+  <text x="20" y="106" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  rank      id  piece                      logit     prob%    logprob    cum%</text>
+  <text x="20" y="126" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">     1   12095                   Paris    17.398    66.16    -0.4131   66.16</text>
+  <text x="20" y="146" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">     2     279                     the    14.108     2.46    -3.7037   68.63</text>
+  <text x="20" y="166" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">     3    7407                 located    14.105     2.46    -3.7067   71.08</text>
+  <text x="20" y="186" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  LOGIT LENS (PER-LAYER RESIDUAL STREAM -&gt; OUTPUT_NORM + LM_HEAD)</text>
+  <text x="20" y="206" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">    layer 18 -&gt; '____'   75.47%   H=1.549   KL=1.3398E+01</text>
+  <text x="20" y="226" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">    layer 22 -&gt; '____'   44.00%   H=2.824   KL=3.2050E+00</text>
+  <text x="20" y="246" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">    layer 23 -&gt; 'Paris'  60.86%   H=2.351   KL=9.2481E-01   &lt;-- answer forms</text>
+  <text x="20" y="266" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">    layer 26 -&gt; 'Paris'  96.57%   H=0.431   KL=7.6766E-01</text>
+  <text x="20" y="286" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">    layer 28 -&gt; 'Paris'  66.16%   H=3.331   KL=0.0000E+00   PASS</text>
+  <text x="20" y="306" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13"></text>
+  <text x="20" y="326" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ fortransformer diff --par Qwen3-0.6B-Q8_0.gguf Qwen3-0.6B-Q4_K_M.gguf &quot;The capital of France i</text>
+  <text x="20" y="346" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  logit error    max|d|= 2.2709E+00   RMS= 4.5062E-01   1-cos= 6.8198E-03</text>
+  <text x="20" y="366" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  divergence     KL(A||B)= 3.1438E-02   KL(B||A)= 3.5541E-02   JS= 8.1752E-03</text>
+  <text x="20" y="386" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  agreement      top1=MATCH ('Paris')   top5_overlap=3/5   PASS</text>
+  <text x="20" y="406" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13"></text>
+  <text x="20" y="426" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ fortransformer ppl --par --file passage.txt Qwen3-0.6B-{Q8_0,Q8_0+F16KV,Q4_K_M}.gguf</text>
+  <text x="20" y="446" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  Qwen3-0.6B-Q8_0 (F32 KV)   PPL=28.7475   bpb=0.93351   top1=47.62%   top5=63.49%</text>
+  <text x="20" y="466" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  Qwen3-0.6B-Q8_0 (F16 KV)   PPL=28.8753   bpb=0.93474   top1=49.21%   2.0x KV savings</text>
+  <text x="20" y="486" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  Qwen3-0.6B-Q4_K_M          PPL=33.0174   bpb=0.97200   top1=47.62%   top5=66.67%</text>
+  <text x="20" y="506" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13"></text>
+  <text x="20" y="526" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ fortransformer embed --par --pooling mean Qwen3-0.6B-Q8_0.gguf &quot;Fortran...&quot; &quot;Matrix...&quot; &quot;Cake.</text>
+  <text x="20" y="546" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  cosine(Fortran linear algebra, Matrix scientific computing) = 0.8160</text>
+  <text x="20" y="566" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  cosine(Fortran linear algebra, Chocolate cake recipe)       = 0.5946</text>
+  <text x="20" y="586" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13"></text>
+  <text x="20" y="606" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ fortransformer run --par SwitchXL-Think-SmolLM3-3B.Q4_K_M.gguf &quot;Fortran is a programming langu</text>
+  <text x="20" y="626" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  model          SwitchXL Think SmolLM3 3B (Dec 2026, arch=smollm3 NoPE, 3.08B, 1.92 GB)</text>
+  <text x="20" y="646" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  sha256         e15fa5b1278d8409...04bbcef9364a   (64/64 exact vs sha256sum)</text>
+  <text x="20" y="666" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  bench 16T      pp32=3.7+-0.5 tok/s   tg32=5.0+-1.2 tok/s   (9.52 GB/s, flang 23)</text>
+  <text x="20" y="686" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  oracle parity  16/16 EXACT TOKEN MATCH vs llama.cpp b13043 R2   PASS</text>
+  <line x1="20" y1="726" x2="800" y2="726" stroke="#21262d" stroke-width="1"/>
+  <text x="20" y="746" fill="#6e7681" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11">Zero C | Zero OpenMP pragmas | Zero dependencies | Ryzen 9 5950X | flang 23.1.7</text>
+</svg>

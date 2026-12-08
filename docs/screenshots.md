@@ -41,3 +41,7 @@ Verified terminal output cards captured directly from CI runs on GCC 16.2.0 and 
 ![fortransformer Wave 13 real open-weight GGUF parity and tokenizer conformance](screenshots/wave13-real-models.svg)
 
 ![fortransformer Wave 13 K18 roofline, KL drift matrix and multi-core flang 23 scaling](screenshots/wave13-bench-compare.svg)
+
+## Pure-Fortran Math/AI Workbench & Dec 2026 3.08B Model Validation
+
+![fortransformer Math/AI workbench logit lens, diff, ppl, embed and Dec 2026 SmolLM3-3B parity](screenshots/phase-c-workbench.svg)

@@ -46,9 +46,9 @@ module fortransformer
                       ft_workspace_t, ft_model_load, ft_model_load_f32, &
                       ft_model_free, ft_workspace_init, ft_workspace_free
   use ft_forward, only: ft_token_trace_t, ft_gen_stats_t, ft_token_cb_iface, &
-                        ft_forward_token_ref, ft_prefill_ref, &
-                        ft_generate_greedy_ref, ft_generate_sampled_ref, &
-                        ft_print_token_trace
+                        ft_forward_token_ref, ft_project_hidden_to_logits, &
+                        ft_prefill_ref, ft_generate_greedy_ref, &
+                        ft_generate_sampled_ref, ft_print_token_trace
   use ft_rng, only: FT_RNG_MASK32, ft_rng_t, ft_rng_seed, ft_rng_set_state, &
                     ft_rng_next_u32, ft_rng_uniform_from_u32, ft_rng_uniform_f32, &
                     ft_rng_gumbel_u_from_u32, ft_rng_gumbel_u_f32, ft_rng_gumbel_f32
@@ -64,6 +64,13 @@ module fortransformer
                       ft_stream_probe, ft_bench_compute_stats, ft_bench_print_table, &
                       ft_bench_print_model_header, ft_compute_logit_drift, &
                       ft_bench_print_drift_table
+  use ft_eval, only: ft_ppl_result_t, ft_topk_entry_t, ft_prob_summary_t, &
+                     ft_logit_lens_row_t, ft_diff_result_t, &
+                     ft_eval_perplexity, ft_eval_probs, ft_eval_logit_lens, &
+                     ft_eval_embed, ft_cosine_sim_f32, ft_eval_diff_logits, &
+                     ft_print_ppl_report, ft_print_probs_report, &
+                     ft_print_logit_lens_report, ft_print_diff_report, &
+                     ft_print_doctor_report
   use ft_kernels_par, only: ft_repack_w_gpu_f32, ft_matvec_f32_gpu_dc
   implicit none
   private
@@ -109,7 +116,7 @@ module fortransformer
             ft_model_load, ft_model_load_f32, ft_model_free, ft_workspace_init, &
             ft_workspace_free
   public :: ft_token_trace_t, ft_gen_stats_t, ft_token_cb_iface, &
-            ft_forward_token_ref, ft_prefill_ref, &
+            ft_forward_token_ref, ft_project_hidden_to_logits, ft_prefill_ref, &
             ft_generate_greedy_ref, ft_generate_sampled_ref, ft_print_token_trace
   public :: FT_RNG_MASK32, ft_rng_t, ft_rng_seed, ft_rng_set_state, &
             ft_rng_next_u32, ft_rng_uniform_from_u32, ft_rng_uniform_f32, &
@@ -126,6 +133,13 @@ module fortransformer
             ft_stream_probe, ft_bench_compute_stats, ft_bench_print_table, &
             ft_bench_print_model_header, ft_compute_logit_drift, &
             ft_bench_print_drift_table
+  public :: ft_ppl_result_t, ft_topk_entry_t, ft_prob_summary_t, &
+            ft_logit_lens_row_t, ft_diff_result_t, &
+            ft_eval_perplexity, ft_eval_probs, ft_eval_logit_lens, &
+            ft_eval_embed, ft_cosine_sim_f32, ft_eval_diff_logits, &
+            ft_print_ppl_report, ft_print_probs_report, &
+            ft_print_logit_lens_report, ft_print_diff_report, &
+            ft_print_doctor_report
   public :: ft_repack_w_gpu_f32, ft_matvec_f32_gpu_dc
 
   character(len=*), parameter :: version = "1.0.0-rc1"

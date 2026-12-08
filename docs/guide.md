@@ -1,0 +1,118 @@
+# Users' Guide and Guided Code Tour
+
+A practical guide to using `fortransformer` from the CLI or as an `fpm` Fortran library, plus a guided tour mapping every transformer equation to the exact standard Fortran 2018 kernel that computes it.
+
+## 1. What `fortransformer` computes (and its limits)
+
+`fortransformer` is a 100% standard Fortran 2018 transformer inference engine and math/AI evaluation workbench with zero external dependencies, zero C interop, zero OpenMP pragmas in source, and zero network calls.
+
+- **Supported architectures:** `llama` (Llama-2/3, TinyLlama, SmolLM2), `qwen2` (Qwen2/2.5 with QKV biases and NeoX RoPE), `qwen3` (per-head QK-Norm), `smollm3` (NoPE periodic non-RoPE layers), and `olmo2` / OLMo-3 (full-dimension QK-Norm, post-norm blocks, sliding-window attention, NeoX RoPE).
+- **Supported quantization formats:** `F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q5_0`, `Q4_K`, `Q5_K`, and `Q6_K` weights, with `F32` or `F16` KV cache (`--kv-f16`).
+- **Supported tokenizers and chat templates:** SentencePiece unigram/BPE with byte fallback, Byte-level BPE (`gpt2`/`qwen2`/`llama3`/`smollm` regex pre-tokenizers), auto-detected ChatML and Llama-3 templates (`--chat auto`), multi-EOG stopping, and `--no-think` support for reasoning models.
+- **Explicit limits:**
+  - Models are loaded into host RAM via standard Fortran `access="stream"` I/O (no `mmap`). Ensure free RAM exceeds model file size plus active KV cache (`--ctx`).
+  - Context budget is strict: `prompt_len + max_tokens <= active_ctx` (no silent context shifting).
+  - Hybrid/MoE architectures (for example Qwen4 DeltaNet MoE or Gemma-4 PLE) and training/fine-tuning are outside the current dense-decoder scope.
+  - Small local models hallucinate; never rely on them for factual authority.
+
+## 2. Quickstart CLI cookbook
+
+Build an optimized release binary with `fpm` (or LLVM `flang` for multi-core `do concurrent`):
+
+```sh
+# Single-core GNU Fortran release build:
+fpm build --profile release
+
+# Multi-core LLVM flang build (unchanged Fortran 2018 source, zero pragmas):
+fpm build --compiler flang --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host"
+```
+
+### Inspect a GGUF file and verify its SHA-256 digest
+
+```sh
+fortransformer info --sha256 /path/to/model.gguf
+fortransformer info --split /path/to/model-00001-of-00004.gguf
+```
+
+### Stream generation, save/resume KV snapshots, and chat interactively
+
+```sh
+# Live token streaming with auto-detected chat template and TTFT/pp/tg telemetry:
+fortransformer run --par --chat auto --no-think --temp 0 /path/to/model.gguf "Explain Fortran column-major layout."
+
+# Save a SHA-256-verified binary KV prefix snapshot (FTKV0001), then resume with instant TTFT:
+fortransformer run --par --save-kv prefix.ftkv --max-tokens 16 /path/to/model.gguf "Long system prompt..."
+fortransformer run --par --load-kv prefix.ftkv --max-tokens 32 /path/to/model.gguf "Long system prompt... Follow-up question:"
+
+# Multi-turn interactive chat with live KV prefix reuse and slash commands
+# (/help, /reset, /stats, /kv, /temp, /system, /save, /quit):
+fortransformer chat --par --chat auto --no-think /path/to/model.gguf
+```
+
+### Pure-Fortran Math and AI Evaluation Workbench
+
+```sh
+# Teacher-forced perplexity, mean NLL, bits-per-byte, and top-1/top-5 accuracy:
+fortransformer ppl --par --ctx 512 --file passage.txt /path/to/model.gguf
+
+# Top-K next-token probabilities, Shannon entropy H(bits), and layer-by-layer logit lens:
+fortransformer probs --par --top-k 10 --logit-lens /path/to/model.gguf "The capital of France is"
+
+# L2-normalized hidden-state embeddings and pairwise cosine similarity matrix:
+fortransformer embed --par --pooling mean /path/to/model.gguf \
+  "Fortran numerical linear algebra" \
+  "Matrix multiplication in scientific computing" \
+  "Chocolate cake baking recipe"
+
+# Model-vs-model live logit divergence (max|d|, RMS, 1-cos, KL, symmetric JS, top-5 overlap):
+fortransformer diff --par /path/to/model-Q8_0.gguf /path/to/model-Q4_K_M.gguf "The capital of France is"
+
+# Roofline throughput benchmark + live KL divergence against reference path:
+fortransformer bench --compare --pp 32 --tg 32 --reps 5 /path/to/model.gguf
+
+# Compiler provenance, clock resolution, STREAM memory bandwidth, and F16 LUT check:
+fortransformer doctor
+```
+
+## 3. Using `fortransformer` as an `fpm` Fortran library
+
+Add `fortransformer` to your project's `fpm.toml`:
+
+```toml
+[dependencies]
+fortransformer = { git = "https://github.com/pueo-labs/fortransformer" }
+```
+
+Two complete runnable examples ship in `example/`:
+- [example/minimal_generate.f90](../example/minimal_generate.f90): load a GGUF, tokenize, run greedy decode, and detokenize.
+- [example/stream_and_probs.f90](../example/stream_and_probs.f90): inspect next-token probabilities (`ft_eval_probs`) and stream generated tokens via the `on_token` callback (`ft_generate_sampled_ref`).
+
+Run either example directly with:
+
+```sh
+fpm run --profile release --example minimal_generate -- /path/to/model.gguf "Once upon a time"
+fpm run --profile release --example stream_and_probs -- /path/to/model.gguf "The capital of France is"
+```
+
+## 4. Guided tour: from equations to Fortran 2018 kernels
+
+Every numerical step in the forward pass has a readable reference implementation (verified against `llama.cpp` `b13043` R2), an optimized CPU implementation (`ft_kernels_opt`), and a standard Fortran 2018 `do concurrent` parallel implementation (`ft_kernels_par`).
+
+| Step | Equation | Reference kernel | Optimized / parallel kernel |
+|---|---|---|---|
+| **K0** Wire bytes & GGUF | Stream LE/BE decode, alignment, bounds checks | [src/core/ft_bytes.f90](../src/core/ft_bytes.f90), [src/format/ft_gguf.f90](../src/format/ft_gguf.f90) | Single-pass stream loader in [src/engine/ft_model.f90](../src/engine/ft_model.f90) |
+| **K1** Binary16 / BF16 | IEEE 754 `f16` / `bf16` exact bit conversion | [src/core/ft_f16.f90](../src/core/ft_f16.f90) (`ft_f16_bits_to_f32`) | 65,536-entry L2-resident `ft_f16_lut` (`ft_f16_bits_to_f32_fast`) |
+| **K3** Token embedding | `x = W_embd(:, id)` (dequantized if quantized) | [src/kernels/ft_kernels_ref.f90](../src/kernels/ft_kernels_ref.f90) (`ft_embed_f32_ref`) | Dispatched in [src/engine/ft_forward.f90](../src/engine/ft_forward.f90) |
+| **K4/K6** Dense & quantized `y = W^T x` | `y_j = sum_i W(i,j) x(i)` in `F32/F16/BF16/Q8_0/Q4_0/Q5_0/Q4_K/Q5_K/Q6_K` | [src/kernels/ft_quant_ref.f90](../src/kernels/ft_quant_ref.f90), [src/kernels/ft_kquants_ref.f90](../src/kernels/ft_kquants_ref.f90) | Contiguous 8-lane SIMD loops in [src/kernels/ft_kernels_opt.f90](../src/kernels/ft_kernels_opt.f90); fused QKV, Gate+Up, and 8-token batched `do concurrent` in [src/kernels/ft_kernels_par.f90](../src/kernels/ft_kernels_par.f90) |
+| **K7** RMSNorm | `y_i = w_i * x_i / sqrt(mean(x^2) + eps)` | [src/kernels/ft_kernels_ref.f90](../src/kernels/ft_kernels_ref.f90) (`ft_rmsnorm_f32_ref`) | Used for pre-norm, QK-Norm (Qwen3/OLMo-2), post-norm, and final norm |
+| **K8** RoPE (Normal, NeoX, NoPE, linear scale) | `(x_a, x_b) -> (x_a cos - x_b sin, x_a sin + x_b cos)` | [src/kernels/ft_kernels_ref.f90](../src/kernels/ft_kernels_ref.f90) (`ft_rope_table_ref`, `ft_rope_apply_*`) | Skipped on NoPE layers (`smollm3`); scaled by `rope_freq_scale` |
+| **K9/K10** Causal GQA & SWA | `o_h = sum_{t=win}^{pos} softmax(q_h . k_{g(h),t} / sqrt(d_h)) v_{g(h),t}` | [src/kernels/ft_kernels_ref.f90](../src/kernels/ft_kernels_ref.f90) (`ft_attention_gqa_*_ref`) | Head-parallel `do concurrent` F32 & F16-KV in [src/kernels/ft_kernels_par.f90](../src/kernels/ft_kernels_par.f90); `<= 1 ulp` portable `exp` in [src/core/ft_math_portable.f90](../src/core/ft_math_portable.f90) |
+| **K11** SwiGLU FFN | `h = (g / (1 + exp(-g))) * u` | [src/kernels/ft_kernels_ref.f90](../src/kernels/ft_kernels_ref.f90) (`ft_swiglu_f32_ref`) | Portable deterministic variant in [src/core/ft_math_portable.f90](../src/core/ft_math_portable.f90) |
+| **K14/K15** Sampling & RNG | `xoshiro128**`, repeat/presence/frequency penalties, temp, top-k, top-p, min-p, Gumbel-max | [src/engine/ft_rng.f90](../src/engine/ft_rng.f90), [src/engine/ft_sampler.f90](../src/engine/ft_sampler.f90) | Bit-identical cross-compiler streams for any seed |
+| **K18** Roofline, Parity & Eval | FLOPs/byte roofline, STREAM probe, KL/JS divergence, perplexity, logit lens, SHA-256 | [src/verify/ft_parity.f90](../src/verify/ft_parity.f90), [src/verify/ft_bench.f90](../src/verify/ft_bench.f90), [src/verify/ft_eval.f90](../src/verify/ft_eval.f90), [src/core/ft_sha256.f90](../src/core/ft_sha256.f90) | 100% pure Fortran 2018; zero external scripts |
+
+## 5. How `fortransformer` is tested
+
+- **Offline CI suite (`fpm test --profile strict`):** 20 standalone test programs run 100% offline with zero weights committed and zero network calls, including a pure-Fortran static language-rule auditor (`test/test_language_rule.f90`) that scans every source, test, example, manifest, and workflow file.
+- **Cross-compiler verification:** Tested on both GNU Fortran (`gfortran 16.2.0`) and LLVM `flang 23.1.7` (1 to 16 threads with `-fdo-concurrent-to-openmp=host`).
+- **Oracle parity ladder (`docs/parity.md`):** Verified locally against pinned `llama.cpp` `b13043` Decision R2 across real open-weight GGUFs from `260K` parameters up to `3.08B` parameters.

@@ -2,7 +2,7 @@
 
 A transformer inference engine written in 100% standard Fortran: a deeply crafted passion project built to honor seven decades of numerical Fortran with a modern take. Verified against llama.cpp, run on every CPU and GPU its compilers can target, and kept small enough to read end to end.
 
-**Status: Release candidate (`1.0.0-rc1`): full CPU engine, reusable `fpm` library, multi-core `do concurrent`, and pinned `llama.cpp` oracle verification complete.** Built in 100% standard Fortran 2018 with zero external dependencies, zero C, and zero OpenMP pragmas in source: GGUF v3 LE/BE & multi-shard split loader/inspector with `quant_mix` and pure-Fortran SHA-256 (`info --sha256`), SentencePiece & Byte-level BPE tokenizers with QoL utilities (`tokenize --ids|--count|--decode|--vocab|--file`), auto-detected ChatML & Llama-3 templates (`--chat auto`, `--no-think`), **Llama, Qwen2, Qwen3 (QK-Norm), SmolLM3 (NoPE), and OLMo-2/3 (post-norm + SWA)** inference across `F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q5_0`, `Q4_K`, `Q5_K`, and `Q6_K` weights with `F32`/`F16` KV cache (`--kv-f16`) and SHA-256-verified binary KV snapshots (`--save-kv`/`--load-kv`), T2/T0-verified optimized (`--opt`) and multi-core `do concurrent` (`--par`) kernels, K18 roofline & KL-divergence benchmark suite (`bench --compare`), `xoshiro128**` RNG and K14 sampling (presence/frequency/repeat penalties, stop sequences, live token streaming, TTFT telemetry, multi-turn REPL `chat` with KV prefix reuse and `/help` `/stats` `/kv` `/reset` `/save`, `--plain`), and `<= 1 ulp` portable `exp` (`--deterministic`). Verified offline in CI and live against pinned `llama.cpp` `b13043` R2 across 7 real open-weight GGUFs (`stories260K` through `Qwen3-0.6B`) on both `gfortran 16.2.0` and LLVM `flang 23.1.7` (1 to 16 threads). GPU offload spikes (Wave 10: `#13`, `#14`, `#15`) and package publishing (`#35`) remain open; see [ROADMAP.md](ROADMAP.md), [docs/parity.md](docs/parity.md), and [docs/benchmarks.md](docs/benchmarks.md).
+**Status: Release candidate (`1.0.0-rc1`): full CPU engine, reusable `fpm` library with examples, pure-Fortran Math/AI evaluation workbench, multi-core `do concurrent`, and pinned `llama.cpp` oracle verification across 9 real GGUF models (260K to 3.08B).** Built in 100% standard Fortran 2018 with zero external dependencies, zero C, and zero OpenMP pragmas in source: GGUF v3 LE/BE & multi-shard split loader/inspector with `quant_mix` and pure-Fortran SHA-256 (`info --sha256`), SentencePiece & Byte-level BPE tokenizers with QoL utilities (`tokenize --ids|--count|--decode|--vocab|--file`), auto-detected ChatML & Llama-3 templates (`--chat auto`, `--no-think`), **Llama, Qwen2, Qwen3 (QK-Norm), SmolLM3 (NoPE), and OLMo-2/3 (post-norm + SWA)** inference across `F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q5_0`, `Q4_K`, `Q5_K`, and `Q6_K` weights with `F32`/`F16` KV cache (`--kv-f16`) and SHA-256-verified binary KV snapshots (`--save-kv`/`--load-kv`), T2/T0-verified optimized (`--opt`) and multi-core `do concurrent` (`--par`) kernels, K18 roofline & KL-divergence benchmark suite (`bench --compare`), pure-Fortran Math/AI workbench (`ppl`, `probs --logit-lens`, `embed`, `diff`, `doctor`), `xoshiro128**` RNG and K14 sampling (presence/frequency/repeat penalties, stop sequences, live token streaming, TTFT telemetry, multi-turn REPL `chat` with KV prefix reuse and `/help` `/stats` `/kv` `/reset` `/save`, `--plain`), and `<= 1 ulp` portable `exp` (`--deterministic`). Verified offline in CI (20 test suites, 52 audited files) and live against pinned `llama.cpp` `b13043` R2 across 9 real open-weight GGUFs (`stories260K` through Dec 2026 `Qwen3-1.7B` and 3.08B `SwitchXL-Think-SmolLM3-3B`) on both `gfortran 16.2.0` and LLVM `flang 23.1.7` (1 to 16 threads). GPU offload spikes (Wave 10: `#13`, `#14`, `#15`) and package publishing (`#35`) remain open; see [ROADMAP.md](ROADMAP.md), [docs/guide.md](docs/guide.md), [docs/parity.md](docs/parity.md), and [docs/benchmarks.md](docs/benchmarks.md).
 
 ```
 > be FORTRAN
@@ -112,18 +112,20 @@ All numbers below are quoted verbatim from [docs/benchmarks.md](docs/benchmarks.
 | `qwen2.5-0.5b-instruct-q4_k_m.gguf` | Q4_K_M Qwen2 (mixed Q5_0/K-quant) | **7.8** / 3.1 (`gfortran`) | **45.0 / 23.3** (`17.7 / 9.2 GB/s`) | 4.43 / 4.00 | 100% exact (`ref == opt == par == R2`) |
 | `Qwen3-0.6B-Q4_K_M.gguf` | Q4_K_M Qwen3 (QK-Norm, 16:8 GQA) | **9.7** / **4.0** (`gf` / `flang`) | **20.7 / 19.8** (`8.3 / 8.0 GB/s`) | 4.26 / 3.09 | 32/32 exact (`gfortran == flang 1T/16T == R2`) |
 | `Qwen3-0.6B-Q8_0.gguf` | Q8_0 Qwen3 (QK-Norm, 16:8 GQA) | **20.3** / 6.3 (`gfortran`) | **127.2 / 29.7** (`82.0 / 19.2 GB/s`) | 11.84 / 8.79 | **32/32 exact** (`-fa off -ctk f32 -ctv f32`) |
+| `Qwen3-1.7B-Q4_K_M.gguf` (Dec 2026) | Q4_K_M Qwen3 (2.03B, QK-Norm) | - | **8.1 / 9.8** (`9.0 / 10.9 GB/s`) | - | T3 verified (`pos=0` & `l0..5` exact; `PPL=26.18`) |
+| `SwitchXL-Think-SmolLM3-3B.Q4_K_M.gguf` (Dec 2026) | Q4_K_M SmolLM3 (3.08B, NoPE) | - | **3.7 / 5.0** (`7.1 / 9.5 GB/s`) | - | **16/16 exact** vs R2 (`SHA-256` 64/64) |
 
 ## Latest validation screenshots
 
 Curated highlights (max 4 cards; vector SVGs rendered in pure Fortran 2018; see [docs/screenshots.md](docs/screenshots.md) for the complete wave-by-wave gallery):
-
-![fortransformer Wave 1 GGUF v3 inspector output](docs/screenshots/wave1-gguf-info.svg)
 
 ![fortransformer Wave 6 and 7 F16/BF16 weights, F16 KV cache and K-quants](docs/screenshots/wave7-kquants.svg)
 
 ![fortransformer Wave 13 real open-weight GGUF parity and tokenizer conformance](docs/screenshots/wave13-real-models.svg)
 
 ![fortransformer Wave 13 K18 roofline, KL drift matrix and multi-core flang 23 scaling](docs/screenshots/wave13-bench-compare.svg)
+
+![fortransformer Math/AI workbench logit lens, diff, ppl, embed and Dec 2026 SmolLM3-3B parity](docs/screenshots/phase-c-workbench.svg)
 
 ## Build
 
@@ -145,6 +147,11 @@ fortransformer tokenize --vocab <model.gguf> <id|substring>
 fortransformer run [--max-tokens N] [--ctx C] [--temp T] [--seed S] [--chat auto|chatml|llama3] [--no-think] [--stop S] [--presence-penalty P] [--frequency-penalty F] [--save-kv F] [--load-kv F] [--kv-f16] [--opt|--par] [--deterministic] [--plain] <model.gguf> <prompt>
 fortransformer chat [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--ctx C] [--temp T] [--seed S] [--kv-f16] [--opt|--par] [--plain] <model.gguf>
 fortransformer bench [--pp N] [--tg M] [--reps R] [--kv-f16] [--opt|--par|--compare] <model.gguf>
+fortransformer ppl [--file PATH] [--stride N] [--ctx C] [--kv-f16] [--opt|--par] <model.gguf> [text]
+fortransformer probs [--top-k K] [--logit-lens] [--chat auto|chatml|llama3] [--no-think] [--opt|--par] <model.gguf> <prompt>
+fortransformer embed [--pooling last|mean] [--ctx C] [--opt|--par] <model.gguf> <text1> [text2 ...]
+fortransformer diff [--ctx C] [--kv-f16] [--opt|--par] <modelA.gguf> <modelB.gguf> <prompt>
+fortransformer doctor
 ```
 
 Use as a reusable `fpm` library in another Fortran project (see [#35](https://github.com/pueo-labs/fortransformer/issues/35) for registry publishing):
@@ -157,6 +164,7 @@ fortransformer = { git = "https://github.com/pueo-labs/fortransformer" }
 ## Documentation
 
 - [ROADMAP.md](ROADMAP.md): waves of work from GGUF inspection through multi-core CPU, GPU offload and useful models.
+- [docs/guide.md](docs/guide.md): complete users' guide, CLI & library cookbook, runnable examples, and equation-to-kernel guided tour.
 - [docs/architecture.md](docs/architecture.md): module graph, library API, memory and error-handling contracts, fpm profiles, language-rule enforcement and coding standards.
 - [docs/gguf.md](docs/gguf.md): GGUF v3 binary wire specification, big-endian detection rule, allocation bounds and Wave 1 inspector contract.
 - [docs/parity.md](docs/parity.md): pinned llama.cpp oracle, fixture registry, parity ladder, tolerance classes and tie rule.

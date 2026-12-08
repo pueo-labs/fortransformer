@@ -49,8 +49,8 @@ module ft_forward
   private
 
   public :: ft_token_trace_t, ft_gen_stats_t, ft_token_cb_iface
-  public :: ft_forward_token_ref, ft_prefill_ref, ft_generate_greedy_ref, &
-            ft_generate_sampled_ref, ft_print_token_trace
+  public :: ft_forward_token_ref, ft_project_hidden_to_logits, ft_prefill_ref, &
+            ft_generate_greedy_ref, ft_generate_sampled_ref, ft_print_token_trace
 
   !> Abstract callback invoked as each generated token decodes to UTF-8 text.
   !> Set cancel = .true. inside the callback to stop generation immediately.
@@ -102,7 +102,7 @@ contains
   !> Evaluate one token at 0-based position pos0 using the reference or Wave 8 optimized path.
   !> Performs zero heap allocations in the forward loop when dump_unit is omitted.
   subroutine ft_forward_token_ref(model, kv, ws, token_id, pos0, status, dump_unit, trace, &
-                                  use_opt, use_par, deterministic, compute_logits)
+                                  use_opt, use_par, deterministic, compute_logits, layer_states)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
@@ -112,7 +112,8 @@ contains
     integer, intent(in), optional :: dump_unit
     type(ft_token_trace_t), intent(out), optional :: trace
     logical, intent(in), optional :: use_opt, use_par, deterministic, compute_logits
-    logical :: do_dump, do_trace, do_opt, do_par, do_det, do_logits
+    real(real32), intent(out), optional :: layer_states(:, :)
+    logical :: do_dump, do_trace, do_opt, do_par, do_det, do_logits, do_cap
     integer :: l, n_pos, d, n_ff, q_dim, kv_dim, du, tq, tk, tv, tg, tu, win_s
 
     if (.not. model%loaded) then
@@ -154,6 +155,13 @@ contains
     if (present(deterministic)) do_det = deterministic
     do_logits = .true.
     if (present(compute_logits)) do_logits = compute_logits
+    do_cap = present(layer_states)
+    if (do_cap) then
+      if (size(layer_states, 1) < model%hp%n_embd .or. size(layer_states, 2) < model%hp%n_layers) then
+        status = ft_status_err(FT_ERR_INVALID_ARG, "layer_states buffer too small")
+        return
+      end if
+    end if
 
     d      = model%hp%n_embd
     n_ff   = model%hp%n_ff
@@ -381,6 +389,7 @@ contains
 
       ! K12: residual
       call ft_residual_add_f32_ref(ws%x, ws%xb2, d)
+      if (do_cap) layer_states(1:d, l) = ws%x(1:d)
       if (do_dump) call dump_op(du, "l_out", l - 1, pos0, ws%x, d)
       if (do_trace .and. l == 1) trace%l0_out_l2 = vec_l2_f64(ws%x, d)
     end do
@@ -409,6 +418,42 @@ contains
 
     status = ft_status_ok()
   end subroutine ft_forward_token_ref
+
+  !> Project an arbitrary residual-stream hidden state h_in(1:n_embd) through
+  !> output_norm and lm_head (powers logit-lens layer introspection).
+  subroutine ft_project_hidden_to_logits(model, ws, h_in, logits_out, status, use_opt, use_par)
+    type(ft_model_t), intent(in) :: model
+    type(ft_workspace_t), intent(inout) :: ws
+    real(real32), contiguous, intent(in) :: h_in(:)
+    real(real32), contiguous, intent(out) :: logits_out(:)
+    type(ft_status_t), intent(out) :: status
+    logical, intent(in), optional :: use_opt, use_par
+    logical :: do_opt, do_par
+
+    if (.not. model%loaded .or. .not. ws%initialized) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "model and workspace must be initialized")
+      return
+    end if
+    if (size(h_in) < model%hp%n_embd .or. size(logits_out) < model%hp%n_vocab) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "hidden or logits buffer too small")
+      return
+    end if
+
+    do_opt = .false.
+    if (present(use_opt)) do_opt = use_opt
+    do_par = .false.
+    if (present(use_par)) do_par = use_par
+
+    call ft_rmsnorm_f32_ref(ws%xb, h_in(1:model%hp%n_embd), model%output_norm, model%hp%rms_eps)
+    if (model%hp%tied_embeddings) then
+      call matvec_weight_dispatch(logits_out, model%token_embd, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
+                                  ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
+    else
+      call matvec_weight_dispatch(logits_out, model%output_weight, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
+                                  ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
+    end if
+    status = ft_status_ok()
+  end subroutine ft_project_hidden_to_logits
 
   !> Prefill prompt_ids(1:n) at positions 0..n-1 into the KV cache.
   !> Leaves ws%logits holding the logits after the final prompt token.

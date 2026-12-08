@@ -11,7 +11,7 @@ source-form = "free"
 [build]
 auto-executables = true
 auto-tests = true
-auto-examples = false
+auto-examples = true
 
 [features]
 strict.gfortran.flags = "-std=f2018 -Wall -Wextra -Wimplicit-interface -Wunused -Werror"
