@@ -24,44 +24,46 @@ Same GGUF file, same machine, same repetition count (`r = 5`), 100% standard For
 
 | Model | Arch / Quant | Params (BPW) | Test | `fortransformer` 1T (tok/s) | `llama.cpp` R2 1T (tok/s) | Share of R2 | Parity status |
 |---|---|---:|---|---:|---:|---:|---|
-| `stories260K.gguf` | Llama F32 (8:4 GQA) | 0.29M (32.09) | `pp16` / `tg32` | **16544.3** / **13781.8** (`gfortran --opt`) | 4135.4 / 3429.0 | **4.00x / 4.02x** | PASS (T3, `KL=2.24e-13`) |
+| `stories260K.gguf` | Llama F32 (8:4 GQA) | 0.29M (32.09) | `pp16` / `tg32` | **43803.8** / **26909.4** (`gfortran --opt`) | 4135.4 / 3429.0 | **10.59x / 7.85x** | PASS (T3, `KL=2.24e-13`) |
 | `stories15M-q4_0.gguf` | Llama Q4_0+Q8_0 | 24.41M (6.94) | `pp16` / `tg32` | **208.0** / **204.6** (`gfortran --par`) | 263.0 / 198.8 | **0.79x / 1.03x** | PASS (T0, `KL=0.00`) |
-| `stories15M-q8_0.gguf` | Llama Q8_0 | 24.41M (8.51) | `pp16` / `tg32` | 220.9 / 226.2 (`gfortran --par`) | 742.8 / 318.8 | 0.30x / 0.71x | PASS (T0, `KL=0.00`) |
+| `stories15M-q8_0.gguf` | Llama Q8_0 | 24.41M (8.51) | `pp16` / `tg32` | **1649.2** / **351.7** (`gfortran --opt`) | 742.8 / 318.8 | **2.22x / 1.10x** | PASS (T0, `KL=0.00`) |
 | `smollm2-135m-instruct-q8_0.gguf` | Llama Q8_0 (9:3 GQA) | 134.52M (8.51) | `pp8` / `tg8/16` | 27.4 / 27.2 (`gfortran --opt`) | 49.6 / 40.2 | 0.55x / 0.68x | PASS (T0, `KL=0.00`) |
-| `qwen2.5-0.5b-instruct-q4_k_m.gguf` | Qwen2 Q4_K_M (mixed Q5_0/Q4_K/Q6_K/Q8_0) | 630.17M (6.24) | `pp8` / `tg16` | 3.1 / 3.2 (`flang 1T`) | 4.43 / 4.00 | 0.70x / 0.80x | PASS (T0 greedy 100%) |
-| `Qwen3-0.6B-Q4_K_M.gguf` | Qwen3 Q4_K_M (16:8 GQA, QK-Norm) | 596.05M (5.25) | `pp8` / `tg16` | 1.7 / 1.9 (`flang 1T`) | 4.26 / 3.09 | 0.40x / 0.61x | PASS (T0 greedy 32/32) |
-| `Qwen3-0.6B-Q8_0.gguf` | Qwen3 Q8_0 (16:8 GQA, QK-Norm) | 596.05M (8.52) | `pp8` / `tg16` | 5.9 / 5.9 (`flang 1T`) | 11.84 / 8.79 | 0.50x / 0.67x | PASS (T3, see `docs/parity.md`) |
+| `qwen2.5-0.5b-instruct-q4_k_m.gguf` | Qwen2 Q4_K_M (mixed Q5_0/Q4_K/Q6_K/Q8_0) | 630.17M (6.24) | `pp32` / `tg32` | **7.8** / **3.1** (`gfortran --opt`) | 4.43 / 4.00 | **1.76x / 0.78x** | PASS (T0 greedy 100%) |
+| `Qwen3-0.6B-Q4_K_M.gguf` | Qwen3 Q4_K_M (16:8 GQA, QK-Norm) | 596.05M (5.25) | `pp32` / `tg32` | **9.7** (`gfortran`) / **4.0** (`flang 1T`) | 4.26 / 3.09 | **2.28x / 1.29x** | PASS (T0 greedy 32/32) |
+| `Qwen3-0.6B-Q8_0.gguf` | Qwen3 Q8_0 (16:8 GQA, QK-Norm) | 596.05M (8.52) | `pp32` / `tg32` | **20.3** / **6.3** (`gfortran --opt`) | 11.84 / 8.79 | **1.71x / 0.72x** | PASS (T0 greedy 32/32) |
 
-**Key takeaway:** On `F32` (`stories260K`), the hand-written 4-row blocked 8-lane balanced-tree Fortran kernel reaches `16,544 pp / 13,782 tg tok/s` (`17.9 GB/s`, `4.0x` faster than scalar `llama.cpp` R2 on one core). On `Q4_0` (`stories15M`), clean stride-1 Fortran loops beat scalar `llama.cpp` R2 decode (`204.6` vs `198.8 tok/s`) with `0.000E+00` T0 bit-exact parity. On larger quantized models, single-thread standard Fortran reaches `61% - 80%` of scalar C++ decode throughput while keeping exact reference float-step order.
+**Key takeaway:** With Phase 2 kernel optimizations (Issue #37: 65,536-entry binary16 LUT, contiguous length-8 SIMD K-quant loops with hoisted scales, single-quantization fused quantized QKV and Gate+Up `do concurrent`, and 8-token batched prefill), 100% standard Fortran 2018 now beats scalar `llama.cpp` R2 on single-thread prefill across `stories260K` (`10.6x`), `stories15M-q8_0` (`2.22x`), `Qwen2.5-0.5B-Q4_K_M` (`1.76x`), `Qwen3-0.6B-Q4_K_M` (`2.28x`), and `Qwen3-0.6B-Q8_0` (`1.71x`), and also beats scalar R2 on single-thread decode for `stories260K` (`7.85x`), `stories15M-q8_0` (`1.10x`), `stories15M-q4_0` (`1.03x`), and `Qwen3-0.6B-Q4_K_M` (`1.29x` with `flang 1T`), while maintaining exact T0/T3 parity.
 
-### 2.2 Wave 9 Multi-core `do concurrent` scaling (LLVM `flang 23.1.7`, ZERO OpenMP pragmas in source)
+### 2.2 Wave 9 + Phase 2 Multi-core `do concurrent` scaling (LLVM `flang 23.1.7`, ZERO OpenMP pragmas in source)
 
-Compiled from **100% unchanged standard Fortran 2018 source** using compile-only flag `-O3 -fopenmp -fdo-concurrent-to-openmp=host` (`OMP_NUM_THREADS=1,2,4,8,16`, `r = 5` reps, `tg16` mean +- sample stdev):
+Compiled from **100% unchanged standard Fortran 2018 source** using compile-only flag `-O3 -march=native -ffp-contract=off -fopenmp -fdo-concurrent-to-openmp=host` (`OMP_NUM_THREADS=1..16`, `pp32`/`tg32` mean +- sample stdev):
 
-| Model | Read/tok (MB) | `I` (FLOP/B) | 1T (tok/s) | 2T (tok/s) | 4T (tok/s) | 8T (tok/s) | 16T (tok/s) | Peak scale | Peak BW (GB/s) | Parity |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| `stories15M-q8_0.gguf` | 16.4 | 1.86 | 213.9 +- 7.2 | 412.9 +- 22.4 | 722.2 +- 49.7 | 779.8 +- 201.9 | **888.2 +- 36.2** | **4.15x** | 14.56 | PASS (T0) |
-| `smollm2-135m-instruct-q8_0.gguf` | 143.6 | 1.88 | 25.6 +- 0.5 | 38.9 +- 7.5 | 72.1 +- 5.2 | **104.8 +- 19.3** | 99.9 +- 2.6 | **4.09x** | 15.07 | PASS (T0) |
-| `qwen2.5-0.5b-instruct-q4_k_m.gguf` | 392.4 | 2.52 | 3.2 +- 0.3 | 5.6 +- 1.0 | 11.0 +- 0.6 | 15.7 +- 1.5 | **16.4 +- 3.9** (`18.6 pp`) | **5.81x** | 7.29 | PASS (T0) |
-| `Qwen3-0.6B-Q4_K_M.gguf` | 393.7 | 3.03 | 1.9 +- 0.0 | 3.7 +- 0.1 | 6.2 +- 0.7 | 9.3 +- 0.9 | **11.7 +- 0.3** | **6.16x** | 4.61 | PASS (T0) |
-| `Qwen3-0.6B-Q8_0.gguf` | 637.5 | 1.88 | 5.9 +- 0.2 | 11.2 +- 0.5 | 18.6 +- 2.2 | **27.8 +- 2.7** | **27.8 +- 2.1** | **4.71x** | **17.74** | PASS (T3) |
+| Model | Read/tok (MB) | `I` (FLOP/B) | 16T `pp32` (tok/s) | 16T `tg32` (tok/s) | Peak BW `pp` / `tg` (GB/s) | Phase 2 lift vs Wave 9 (`tg`) | Parity |
+|---|---:|---:|---:|---:|---:|---:|---|
+| `stories15M-q8_0.gguf` | 16.4 | 1.82 | **4621.7 +- 593.3** | **1462.6 +- 113.1** | 77.78 / **24.62** | **+64.7%** (`888.2 -> 1462.6`) | PASS (T0) |
+| `stories15M-q4_0.gguf` | 13.8 | 2.22 | **3835.7 +- 209.5** | **1396.7 +- 17.0** | 53.10 / **19.34** | **6.83x vs 1T** | PASS (T0) |
+| `smollm2-135m-instruct-q8_0.gguf` | 143.6 | 1.87 | **394.7 +- 9.1** | **111.9 +- 9.3** | 57.34 / **16.26** | **+12.0%** (`99.9 -> 111.9`) | PASS (T0) |
+| `qwen2.5-0.5b-instruct-q4_k_m.gguf` | 392.4 | 2.52 | **45.0 +- 9.3** | **23.3 +- 4.5** | 17.69 / **9.17** | **+42.1%** (`16.4 -> 23.3`) | PASS (T0) |
+| `Qwen3-0.6B-Q4_K_M.gguf` | 393.7 | 2.99 | **20.7 +- 0.7** | **19.8 +- 0.3** | 8.32 / **7.98** | **+69.2%** (`11.7 -> 19.8`, `4.0` at 1T) | PASS (T0) |
+| `Qwen3-0.6B-Q8_0.gguf` | 637.5 | 1.87 | **127.2 +- 4.6** | **29.7 +- 1.1** | 82.00 / **19.17** | **+6.8%** (`27.8 -> 29.7`, `4.6x pp`) | PASS (T0) |
 
-**Roofline observation:** Memory-bound `Q8_0` decode (`I = 1.88 FLOP/B`) on `SmolLM2-135M` and `Qwen3-0.6B-Q8_0` scales linearly through 4 to 8 cores and plateaus cleanly at `15.1 - 17.7 GB/s` (`43.6%` of STREAM triad on this dual-channel DDR4 desktop host inside WSL2), whereas compute-heavier `Q4_K_M` (`I = 2.52 - 3.03 FLOP/B`) continues scaling all the way to 16 threads (`5.81x - 6.16x`).
+**Scaling progression on `Qwen3-0.6B-Q4_K_M` (`flang 23.1.7`, `pp32` / `tg32`):** `1T = 3.8 / 4.0`, `4T = 10.4 / 11.7`, `8T = 16.6 / 17.0`, `16T = 20.7 / 19.8 tok/s` (`5.0x` multi-core scaling on top of the `2.1x` single-core SIMD lift).
+
+**Roofline observation:** Memory-bound `Q8_0` decode (`I = 1.87 FLOP/B`) on `Qwen3-0.6B-Q8_0` already saturates at `29.6 tok/s` (`19.11 GB/s`) on just 4 threads and holds `29.7 +- 1.1 tok/s` (`19.17 GB/s`) at 16 threads, while 8-token batched prefill lifts `pp32` to `127.2 +- 4.6 tok/s` (`82.0 GB/s` effective). Compute-heavier `Q4_K_M` (`I = 2.52 - 2.99 FLOP/B`) scales cleanly through 16 threads (`19.8 - 23.3 tok/s` decode, `20.7 - 45.0 tok/s` prefill).
 
 ### 2.3 Live `fortransformer bench --compare` numerical drift & KL divergence matrix
 
-Captured live via `fortransformer bench --compare` on `gfortran 16.2.0` (full-vocabulary logits vs `ref-f32kv` baseline):
+Captured live via `fortransformer bench --compare` on `gfortran 16.2.0` (`r = 5` reps, full-vocabulary logits vs `ref-f32kv` baseline):
 
 | Model | Path | `max\|dlogit\|` | `RMS(dlogit)` | `1 - cos(u,v)` | `KL(p_ref\|\|p)` (nats) | Top-1 | Margin | Speedup vs `ref` |
 |---|---|---:|---:|---:|---:|---|---:|---:|
-| `stories260K.gguf` (F32) | `opt-f32kv` | `3.815E-06` | `1.206E-06` | `1.33E-15` | `2.24E-13` | MATCH | `0.405` | **3.08x** |
-| `stories260K.gguf` (F32) | `opt-f16kv` | `3.836E-04` | `1.264E-04` | `5.97E-11` | `8.21E-09` | MATCH | `0.405` | 0.62x |
-| `stories260K.gguf` (F32) | `det-par` | `3.815E-06` | `1.344E-06` | `3.33E-16` | `1.77E-13` | MATCH | `0.405` | 1.58x |
-| `stories15M-q8_0.gguf` | `par-f32kv` | `0.000E+00` | `0.000E+00` | `0.00E+00` | `0.00E+00` | MATCH | `0.638` | **1.55x** |
-| `stories15M-q8_0.gguf` | `opt-f16kv` | `3.214E-01` | `7.350E-02` | `3.46E-04` | `3.59E-03` | MATCH | `0.785` | 1.34x |
-| `stories15M-q8_0.gguf` | `det-par` | `0.000E+00` | `0.000E+00` | `0.00E+00` | `0.00E+00` | MATCH | `0.638` | **1.55x** |
+| `stories260K.gguf` (F32) | `opt-f32kv` | `3.815E-06` | `1.206E-06` | `1.33E-15` | `2.24E-13` | MATCH | `0.405` | **3.63x** |
+| `stories260K.gguf` (F32) | `opt-f16kv` (LUT) | `3.836E-04` | `1.264E-04` | `5.97E-11` | `8.21E-09` | MATCH | `0.405` | **1.88x** (`3.0x` lift from F16 LUT) |
+| `stories260K.gguf` (F32) | `det-par` | `3.815E-06` | `1.344E-06` | `3.33E-16` | `1.77E-13` | MATCH | `0.405` | **2.06x** |
+| `stories15M-q8_0.gguf` | `opt-f32kv` | `0.000E+00` | `0.000E+00` | `0.00E+00` | `0.00E+00` | MATCH | `0.638` | **1.19x** (`2.44x pp`) |
+| `stories15M-q8_0.gguf` | `opt-f16kv` (LUT) | `3.214E-01` | `7.350E-02` | `3.46E-04` | `3.59E-03` | MATCH | `0.785` | **1.03x** (`1.91x pp`) |
+| `stories15M-q8_0.gguf` | `det-par` | `0.000E+00` | `0.000E+00` | `0.00E+00` | `0.00E+00` | MATCH | `0.638` | `0.97x` (`2.09x pp`) |
 | `stories15M-q4_0.gguf` | `par-f32kv` | `0.000E+00` | `0.000E+00` | `0.00E+00` | `0.00E+00` | MATCH | `0.260` | **1.06x** |
-| `stories15M-q4_0.gguf` | `opt-f16kv` | `2.791E-01` | `1.018E-01` | `3.58E-05` | `1.76E-03` | MATCH | `0.244` | 0.94x |
 | `smollm2-135m-instruct-q8_0.gguf` | `opt-f32kv` | `0.000E+00` | `0.000E+00` | `0.00E+00` | `0.00E+00` | MATCH | `0.731` | **1.05x** |
 | `smollm2-135m-instruct-q8_0.gguf` | `opt-f16kv` | `6.318E-01` | `1.816E-01` | `2.48E-05` | `2.47E-03` | MATCH | `0.681` | 0.89x |
 | `smollm2-135m-instruct-q8_0.gguf` | `det-par` | `4.339E-01` | `1.276E-01` | `1.80E-05` | `2.67E-03` | MATCH | `0.788` | 0.94x |

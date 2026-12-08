@@ -7,7 +7,7 @@ module ft_kv_cache
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, &
                        FT_ERR_INVALID_ARG, FT_ERR_LIMIT
   use ft_bytes, only: ft_safe_mul_i64
-  use ft_f16, only: ft_f32_to_f16_bits
+  use ft_f16, only: ft_f32_to_f16_bits, ft_f16_init_lut
   implicit none
   private
 
@@ -115,6 +115,7 @@ contains
     end if
 
     if (ktype == FT_KV_F16) then
+      call ft_f16_init_lut()
       allocate (cache%k_f16(d_h, n_kv_heads, n_ctx, n_layers))
       allocate (cache%v_f16(d_h, n_kv_heads, n_ctx, n_layers))
       cache%k_f16 = 0_int16

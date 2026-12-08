@@ -12,7 +12,7 @@
 !> All procedures are pure, operate on contiguous arrays, and allocate no heap memory.
 module ft_kernels_ref
   use ft_kinds, only: int16, int32, int64, real32, real64
-  use ft_f16, only: ft_f16_bits_to_f32
+  use ft_f16, only: ft_f16_bits_to_f32_fast
   implicit none
   private
 
@@ -439,7 +439,7 @@ contains
         acc = 0.0_real64
         do c = 1, d_h
           bits16 = iand(int(k_layer_f16(c, kv_h, t), int32), 65535_int32)
-          kv_val = ft_f16_bits_to_f32(bits16)
+          kv_val = ft_f16_bits_to_f32_fast(bits16)
           prod = q_vec(base + c) * kv_val
           acc = acc + real(prod, real64)
         end do
@@ -452,7 +452,7 @@ contains
         acc = 0.0_real64
         do t = 1, n_pos
           bits16 = iand(int(v_layer_f16(c, kv_h, t), int32), 65535_int32)
-          kv_val = ft_f16_bits_to_f32(bits16)
+          kv_val = ft_f16_bits_to_f32_fast(bits16)
           prod = kv_val * probs(t)
           acc = acc + real(prod, real64)
         end do

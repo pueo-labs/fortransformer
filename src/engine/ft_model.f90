@@ -15,6 +15,7 @@ module ft_model
                      ft_gguf_get_string, ft_gguf_get_int64, ft_gguf_get_real64, &
                      ft_gguf_find_tensor, ft_gguf_read_tensor_f32, &
                      ft_gguf_read_tensor_bytes
+  use ft_f16, only: ft_f16_init_lut
   use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES, &
                           FT_QK5_0, FT_Q5_0_BYTES
   use ft_kquants_ref, only: FT_QK_K, FT_Q4_K_BYTES, FT_Q5_K_BYTES, FT_Q6_K_BYTES
@@ -139,6 +140,7 @@ contains
     logical :: found
     integer :: l, q_dim, kv_dim
 
+    call ft_f16_init_lut()
     call ft_gguf_inspect(path, info, status)
     if (.not. ft_is_ok(status)) return
 

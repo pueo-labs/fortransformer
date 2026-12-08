@@ -89,8 +89,8 @@ Verified CPU rows were measured on an AMD Ryzen 9 5950X (Linux x86-64 WSL2) with
 
 | Backend | Compiler | Flags (compile and link only) | Status |
 |---|---|---|---|
-| x86-64 CPU (single-core) | `gfortran 16.2.0`, `flang 23.1.7` | `-std=f2018 -O3 -funroll-loops` (gfortran) / `-O3` (Flang) | **verified** (up to `4.0x` vs scalar `llama.cpp` R2 on F32; `1.03x` on Q4_0; `0.61x-0.80x` on Q8_0/K-quant) |
-| Multi-core CPU (`do concurrent`) | LLVM `flang 23.1.7` | `-O3 -fopenmp -fdo-concurrent-to-openmp=host` (zero pragmas in source) | **verified** (`4.1x-6.2x` scaling on 16 cores; `27.8 tok/s` `Qwen3-0.6B-Q8_0`, `104.8 tok/s` `SmolLM2-135M`, `888.2 tok/s` `stories15M-q8_0`) |
+| x86-64 CPU (single-core) | `gfortran 16.2.0`, `flang 23.1.7` | `-std=f2018 -O3 -funroll-loops` (gfortran) / `-O3` (Flang) | **verified** (up to `10.6x pp / 7.85x tg` vs scalar `llama.cpp` R2 on F32; `2.22x pp / 1.10x tg` on Q8_0; `1.29x tg` on Qwen3 Q4_K_M) |
+| Multi-core CPU (`do concurrent`) | LLVM `flang 23.1.7` | `-O3 -fopenmp -fdo-concurrent-to-openmp=host` (zero pragmas in source) | **verified** (`1462.6 tg / 4621.7 pp` `stories15M-q8_0`, `111.9 tg / 394.7 pp` `SmolLM2-135M`, `19.8 tg` `Qwen3-0.6B-Q4_K_M`, `29.7 tg / 127.2 pp` `Qwen3-0.6B-Q8_0`) |
 | Multi-core CPU (coarrays / other) | `gfortran 16.2.0`, `ifx`, `nvfortran` | `gfortran -fcoarray=lib -lcaf_shmem`; `ifx -parallel`; `nvfortran -stdpar=multicore` | spike harness tested (`-fcoarray=single`); `libcaf_shmem`/vendor CPUs pending host |
 | ARM64 CPU (Apple M-series, Grace, Ampere) | `gfortran`, `nvfortran`, `flang` | `-O3 -mcpu=native` | planned |
 | NVIDIA GPU (including DGX Spark GB10) | `nvfortran` | `-stdpar=gpu`, `-gpu=mem:managed` or `-gpu=mem:unified` | open spike ([#13](https://github.com/pueo-labs/fortransformer/issues/13)) |
@@ -103,15 +103,15 @@ Verified CPU rows were measured on an AMD Ryzen 9 5950X (Linux x86-64 WSL2) with
 
 All numbers below are quoted verbatim from [docs/benchmarks.md](docs/benchmarks.md) (`r = 5` reps, sample stdev `n - 1`, same `.gguf` file and machine, 100% standard Fortran 2018):
 
-| Model (real open-weight GGUF) | Quant / Arch | `fortransformer` 1T (tg tok/s) | `flang 23` 16T `do concurrent` (tg tok/s) | `llama.cpp` R2 1T (tg tok/s) | Parity vs `b13043` R2 |
+| Model (real open-weight GGUF) | Quant / Arch | `fortransformer` 1T (pp / tg tok/s) | `flang 23` 16T `do concurrent` (pp / tg tok/s) | `llama.cpp` R2 1T (pp / tg tok/s) | Parity vs `b13043` R2 |
 |---|---|---:|---:|---:|---|
-| `stories260K.gguf` | F32 Llama (8:4 GQA) | **13781.8** (`gfortran --opt`) | - | 3429.0 | 48/48 exact (`KL=2.24e-13`) |
-| `stories15M-q4_0.gguf` | Q4_0+Q8_0 Llama | **204.6** (`gfortran --par`) | - | 198.8 | 48/48 exact (T0) |
-| `stories15M-q8_0.gguf` | Q8_0 Llama | 226.2 (`gfortran --par`) | **888.2 +- 36.2** (`4.15x`) | 318.8 | 48/48 exact (T0) |
-| `smollm2-135m-instruct-q8_0.gguf` | Q8_0 Llama (9:3 GQA) | 27.2 (`gfortran --opt`) | **104.8 +- 19.3** (8T, `4.09x`) | 40.2 | 32/32 exact (T0) |
-| `qwen2.5-0.5b-instruct-q4_k_m.gguf` | Q4_K_M Qwen2 (mixed Q5_0/K-quant) | 3.2 (`flang 1T`) | **16.4 +- 3.9** (`18.6 pp`, `5.81x`) | 4.00 | 100% exact (`ref == opt == par == R2`) |
-| `Qwen3-0.6B-Q4_K_M.gguf` | Q4_K_M Qwen3 (QK-Norm, 16:8 GQA) | 1.9 (`flang 1T`) | **11.7 +- 0.3** (`6.16x`) | 3.09 | 32/32 exact (`gfortran == flang 1T/16T == R2`) |
-| `Qwen3-0.6B-Q8_0.gguf` | Q8_0 Qwen3 (QK-Norm, 16:8 GQA) | 5.9 (`flang 1T`) | **27.8 +- 2.1** (`17.74 GB/s`, `4.71x`) | 8.79 | `ref == opt == par`; see [docs/parity.md](docs/parity.md) |
+| `stories260K.gguf` | F32 Llama (8:4 GQA) | **43803.8 / 26909.4** (`gfortran`) | - | 4135.4 / 3429.0 | 48/48 exact (`KL=2.24e-13`) |
+| `stories15M-q4_0.gguf` | Q4_0+Q8_0 Llama | **208.0 / 204.6** (`gfortran`) | **3835.7 / 1396.7** | 263.0 / 198.8 | 48/48 exact (T0) |
+| `stories15M-q8_0.gguf` | Q8_0 Llama | **1649.2 / 351.7** (`gfortran`) | **4621.7 / 1462.6** (`24.6 GB/s`) | 742.8 / 318.8 | 48/48 exact (T0) |
+| `smollm2-135m-instruct-q8_0.gguf` | Q8_0 Llama (9:3 GQA) | 27.4 / 27.2 (`gfortran`) | **394.7 / 111.9** (`57.3 / 16.3 GB/s`) | 49.6 / 40.2 | 32/32 exact (T0) |
+| `qwen2.5-0.5b-instruct-q4_k_m.gguf` | Q4_K_M Qwen2 (mixed Q5_0/K-quant) | **7.8** / 3.1 (`gfortran`) | **45.0 / 23.3** (`17.7 / 9.2 GB/s`) | 4.43 / 4.00 | 100% exact (`ref == opt == par == R2`) |
+| `Qwen3-0.6B-Q4_K_M.gguf` | Q4_K_M Qwen3 (QK-Norm, 16:8 GQA) | **9.7** / **4.0** (`gf` / `flang`) | **20.7 / 19.8** (`8.3 / 8.0 GB/s`) | 4.26 / 3.09 | 32/32 exact (`gfortran == flang 1T/16T == R2`) |
+| `Qwen3-0.6B-Q8_0.gguf` | Q8_0 Qwen3 (QK-Norm, 16:8 GQA) | **20.3** / 6.3 (`gfortran`) | **127.2 / 29.7** (`82.0 / 19.2 GB/s`) | 11.84 / 8.79 | **32/32 exact** (`-fa off -ctk f32 -ctv f32`) |
 
 ## Latest validation screenshots
 

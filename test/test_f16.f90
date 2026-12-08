@@ -12,7 +12,9 @@ program test_f16
                                            ieee_quiet_nan
   use ft_kinds, only: int8, int32, int64, real32, real64
   use ft_f16, only: FT_F16_POS_INF, FT_F16_NEG_INF, FT_F16_QNAN, &
-                    ft_f16_bits_to_f32, ft_f32_bits_to_f16_bits, &
+                    ft_f16_init_lut, ft_f16_lut_ready, &
+                    ft_f16_bits_to_f32, ft_f16_bits_to_f32_fast, &
+                    ft_f32_bits_to_f16_bits, &
                     ft_f32_to_f16_bits, ft_f16_decode_bytes, ft_f16_encode_bytes
   implicit none
 
@@ -20,8 +22,9 @@ program test_f16
   call test_all_adjacent_rounding_boundaries()
   call test_frozen_oracle_and_clamp()
   call test_byte_endian_roundtrip()
+  call test_f16_lut_bit_identity()
 
-  print '(a)', "test_f16: all 65,536 decode patterns and 63,486 rounding boundaries passed"
+  print '(a)', "test_f16: all 65,536 decode patterns, LUT bit-identity, and 63,486 rounding boundaries passed"
 
 contains
 
@@ -220,5 +223,29 @@ contains
       error stop "FAIL: F16 byte encode/decode round-trip"
     end if
   end subroutine test_byte_endian_roundtrip
+
+  subroutine test_f16_lut_bit_identity()
+    integer(int32) :: h, b_ref, b_fast
+
+    ! Before init: fallback path must still be bit-identical
+    do h = 0_int32, 65535_int32
+      b_ref  = transfer(ft_f16_bits_to_f32(h), 0_int32)
+      b_fast = transfer(ft_f16_bits_to_f32_fast(h), 0_int32)
+      if (b_ref /= b_fast) error stop "FAIL: F16 fast decode pre-init mismatch"
+    end do
+
+    call ft_f16_init_lut()
+    if (.not. ft_f16_lut_ready) error stop "FAIL: F16 LUT not marked ready"
+
+    ! After init: every one of the 65,536 patterns must match bit-for-bit
+    do h = 0_int32, 65535_int32
+      b_ref  = transfer(ft_f16_bits_to_f32(h), 0_int32)
+      b_fast = transfer(ft_f16_bits_to_f32_fast(h), 0_int32)
+      if (b_ref /= b_fast) then
+        print '(a,i0,a,z8.8,a,z8.8)', "FAIL: F16 LUT mismatch h=", h, " ref=", b_ref, " fast=", b_fast
+        error stop 1
+      end if
+    end do
+  end subroutine test_f16_lut_bit_identity
 
 end program test_f16

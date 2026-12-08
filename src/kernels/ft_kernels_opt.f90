@@ -16,8 +16,7 @@ module ft_kernels_opt
   use ft_f16, only: ft_f16_decode_bytes, ft_bf16_decode_bytes
   use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES, &
                           FT_QK5_0, FT_Q5_0_BYTES
-  use ft_kquants_ref, only: FT_QK_K, FT_Q4_K_BYTES, FT_Q5_K_BYTES, FT_Q6_K_BYTES, &
-                            ft_get_scale_min_k4
+  use ft_kquants_ref, only: FT_QK_K, FT_Q4_K_BYTES, FT_Q5_K_BYTES, FT_Q6_K_BYTES
   implicit none
   private
 
@@ -358,8 +357,8 @@ contains
     end do
   end subroutine ft_matvec_q5_0_opt
 
-  !> Wave 8 optimized Q4_K x Q8_K matvec: exact 8-lane int32 accumulators matching
-  !> ft_matvec_q4_k_ref float-step order (T0 bit-identical to ref and llama.cpp R2).
+  !> Wave 8/Phase 2 optimized Q4_K x Q8_K matvec: contiguous length-8 SIMD inner
+  !> loops with hoisted scales and branchless scale unpack (T0 bit-identical to ref).
   pure subroutine ft_matvec_q4_k_opt(y, w_raw, n_in, n_out, is_le, act_sc, act_q, act_bs)
     real(real32), contiguous, intent(out) :: y(:)
     integer(int8), contiguous, intent(in) :: w_raw(:), act_q(:)
@@ -367,9 +366,10 @@ contains
     integer(int32), contiguous, intent(in) :: act_bs(:)
     integer, intent(in) :: n_in, n_out
     logical, intent(in) :: is_le
-    integer :: n_sb, j, b, g, l, lane, bs_base, act_base
+    integer :: n_sb, j, b, g, blk, l, lane, bs_base, act_base
     integer(int64) :: row_bytes, row_off, off, qs_off
-    integer(int32) :: sc(0:7), mn(0:7), aux32(0:7), sumi, ub, q0, q1
+    integer(int32) :: sc(0:7), mn(0:7), aux32(0:7), s0_8(0:7), s1_8(0:7)
+    integer(int32) :: sumi, ub, q0, q1, q2, sc0, sc1
     real(real32) :: sumf, sums(0:7), d_w, dmin_w, d_a, d, dmin
 
     n_sb = n_in / FT_QK_K
@@ -383,25 +383,38 @@ contains
         d_w    = ft_f16_decode_bytes(w_raw, off, is_le)
         dmin_w = ft_f16_decode_bytes(w_raw, off + 2_int64, is_le)
         d_a    = act_sc(b + 1)
-        do g = 0, 7
-          call ft_get_scale_min_k4(g, w_raw, off + 4_int64, sc(g), mn(g))
+        do g = 0, 3
+          q0 = iand(int(w_raw(off + 4_int64  + int(g, int64)), int32), 255_int32)
+          q1 = iand(int(w_raw(off + 8_int64  + int(g, int64)), int32), 255_int32)
+          q2 = iand(int(w_raw(off + 12_int64 + int(g, int64)), int32), 255_int32)
+          sc(g)     = iand(q0, 63_int32)
+          mn(g)     = iand(q1, 63_int32)
+          sc(g + 4) = ior(iand(q2, 15_int32), ishft(ishft(q0, -6), 4))
+          mn(g + 4) = ior(ishft(q2, -4),      ishft(ishft(q1, -6), 4))
         end do
         bs_base = b * 16
         sumi = 0_int32
-        do g = 0, 15
-          sumi = sumi + act_bs(bs_base + g + 1) * mn(ishft(g, -1))
+        do g = 0, 7
+          sumi = sumi + (act_bs(bs_base + 2 * g + 1) + act_bs(bs_base + 2 * g + 2)) * mn(g)
         end do
         aux32 = 0_int32
         do g = 0, 3
           qs_off = off + 16_int64 + int(32 * g, int64)
           act_base = b * FT_QK_K + 64 * g
-          do l = 0, 31
-            lane = iand(l, 7)
-            ub = iand(int(w_raw(qs_off + int(l, int64)), int32), 255_int32)
-            q0 = iand(ub, 15_int32)
-            q1 = ishft(ub, -4)
-            aux32(lane) = aux32(lane) + sc(2 * g) * (q0 * int(act_q(act_base + l + 1), int32)) + &
-                                        sc(2 * g + 1) * (q1 * int(act_q(act_base + l + 33), int32))
+          sc0 = sc(2 * g)
+          sc1 = sc(2 * g + 1)
+          s0_8 = 0_int32
+          s1_8 = 0_int32
+          do blk = 0, 24, 8
+            do lane = 0, 7
+              l = blk + lane
+              ub = iand(int(w_raw(qs_off + int(l, int64)), int32), 255_int32)
+              s0_8(lane) = s0_8(lane) + iand(ub, 15_int32) * int(act_q(act_base + l + 1), int32)
+              s1_8(lane) = s1_8(lane) + ishft(ub, -4)      * int(act_q(act_base + l + 33), int32)
+            end do
+          end do
+          do lane = 0, 7
+            aux32(lane) = aux32(lane) + sc0 * s0_8(lane) + sc1 * s1_8(lane)
           end do
         end do
         d = d_w * d_a
@@ -418,8 +431,8 @@ contains
     end do
   end subroutine ft_matvec_q4_k_opt
 
-  !> Wave 8 optimized Q5_K x Q8_K matvec: exact 8-lane int32 accumulators matching
-  !> ft_matvec_q5_k_ref float-step order (T0 bit-identical to ref and llama.cpp R2).
+  !> Wave 8/Phase 2 optimized Q5_K x Q8_K matvec: branchless contiguous length-8
+  !> SIMD inner loops with hoisted scales (T0 bit-identical to ref and llama.cpp R2).
   pure subroutine ft_matvec_q5_k_opt(y, w_raw, n_in, n_out, is_le, act_sc, act_q, act_bs)
     real(real32), contiguous, intent(out) :: y(:)
     integer(int8), contiguous, intent(in) :: w_raw(:), act_q(:)
@@ -427,9 +440,10 @@ contains
     integer(int32), contiguous, intent(in) :: act_bs(:)
     integer, intent(in) :: n_in, n_out
     logical, intent(in) :: is_le
-    integer :: n_sb, j, b, g, l, lane, bs_base, act_base
+    integer :: n_sb, j, b, g, blk, l, lane, bs_base, act_base, b1, b2
     integer(int64) :: row_bytes, row_off, off, qh_off, qs_off
-    integer(int32) :: sc(0:7), mn(0:7), aux32(0:7), sumi, ub, qhb, u1, u2, q0, q1
+    integer(int32) :: sc(0:7), mn(0:7), aux32(0:7), s0_8(0:7), s1_8(0:7)
+    integer(int32) :: sumi, ub, qhb, q0, q1, q2, sc0, sc1
     real(real32) :: sumf, sums(0:7), d_w, dmin_w, d_a, d, dmin
 
     n_sb = n_in / FT_QK_K
@@ -443,31 +457,44 @@ contains
         d_w    = ft_f16_decode_bytes(w_raw, off, is_le)
         dmin_w = ft_f16_decode_bytes(w_raw, off + 2_int64, is_le)
         d_a    = act_sc(b + 1)
-        do g = 0, 7
-          call ft_get_scale_min_k4(g, w_raw, off + 4_int64, sc(g), mn(g))
+        do g = 0, 3
+          q0 = iand(int(w_raw(off + 4_int64  + int(g, int64)), int32), 255_int32)
+          q1 = iand(int(w_raw(off + 8_int64  + int(g, int64)), int32), 255_int32)
+          q2 = iand(int(w_raw(off + 12_int64 + int(g, int64)), int32), 255_int32)
+          sc(g)     = iand(q0, 63_int32)
+          mn(g)     = iand(q1, 63_int32)
+          sc(g + 4) = ior(iand(q2, 15_int32), ishft(ishft(q0, -6), 4))
+          mn(g + 4) = ior(ishft(q2, -4),      ishft(ishft(q1, -6), 4))
         end do
         bs_base = b * 16
         sumi = 0_int32
-        do g = 0, 15
-          sumi = sumi + act_bs(bs_base + g + 1) * mn(ishft(g, -1))
+        do g = 0, 7
+          sumi = sumi + (act_bs(bs_base + 2 * g + 1) + act_bs(bs_base + 2 * g + 2)) * mn(g)
         end do
         aux32 = 0_int32
         qh_off = off + 16_int64
         do g = 0, 3
-          u1 = ishft(1_int32, 2 * g)
-          u2 = ishft(2_int32, 2 * g)
+          b1 = 2 * g
+          b2 = 2 * g + 1
           qs_off = off + 48_int64 + int(32 * g, int64)
           act_base = b * FT_QK_K + 64 * g
-          do l = 0, 31
-            lane = iand(l, 7)
-            ub  = iand(int(w_raw(qs_off + int(l, int64)), int32), 255_int32)
-            qhb = iand(int(w_raw(qh_off + int(l, int64)), int32), 255_int32)
-            q0 = iand(ub, 15_int32)
-            if (iand(qhb, u1) /= 0_int32) q0 = q0 + 16_int32
-            q1 = ishft(ub, -4)
-            if (iand(qhb, u2) /= 0_int32) q1 = q1 + 16_int32
-            aux32(lane) = aux32(lane) + sc(2 * g) * (q0 * int(act_q(act_base + l + 1), int32)) + &
-                                        sc(2 * g + 1) * (q1 * int(act_q(act_base + l + 33), int32))
+          sc0 = sc(b1)
+          sc1 = sc(b2)
+          s0_8 = 0_int32
+          s1_8 = 0_int32
+          do blk = 0, 24, 8
+            do lane = 0, 7
+              l = blk + lane
+              ub  = iand(int(w_raw(qs_off + int(l, int64)), int32), 255_int32)
+              qhb = iand(int(w_raw(qh_off + int(l, int64)), int32), 255_int32)
+              q0  = ior(iand(ub, 15_int32), ishft(iand(ishft(qhb, -b1), 1_int32), 4))
+              q1  = ior(ishft(ub, -4),      ishft(iand(ishft(qhb, -b2), 1_int32), 4))
+              s0_8(lane) = s0_8(lane) + q0 * int(act_q(act_base + l + 1), int32)
+              s1_8(lane) = s1_8(lane) + q1 * int(act_q(act_base + l + 33), int32)
+            end do
+          end do
+          do lane = 0, 7
+            aux32(lane) = aux32(lane) + sc0 * s0_8(lane) + sc1 * s1_8(lane)
           end do
         end do
         d = d_w * d_a
@@ -484,17 +511,18 @@ contains
     end do
   end subroutine ft_matvec_q5_k_opt
 
-  !> Wave 8 optimized Q6_K x Q8_K matvec: exact 8-lane int32 accumulators (each
-  !> lane <= 16,646,144 < 2^24, exact in binary32, T0 bit-identical to ref).
+  !> Wave 8/Phase 2 optimized Q6_K x Q8_K matvec: contiguous length-8 SIMD inner
+  !> loops with hoisted scales per 16-element group (T0 bit-identical to ref).
   pure subroutine ft_matvec_q6_k_opt(y, w_raw, n_in, n_out, is_le, act_sc, act_q)
     real(real32), contiguous, intent(out) :: y(:)
     integer(int8), contiguous, intent(in) :: w_raw(:), act_q(:)
     real(real32), contiguous, intent(in) :: act_sc(:)
     integer, intent(in) :: n_in, n_out
     logical, intent(in) :: is_le
-    integer :: n_sb, j, b, half, l, lane, is_grp, act_base
+    integer :: n_sb, j, b, half, ig, blk, l, lane, act_base
     integer(int64) :: row_bytes, row_off, off, ql_off, qh_off, sc_off
-    integer(int32) :: aux32(0:7), ql0, ql1, qhb, q1, q2, q3, q4, s0, s2, s4, s6
+    integer(int32) :: aux32(0:7), t1(0:7), t2(0:7), t3(0:7), t4(0:7)
+    integer(int32) :: ql0, ql1, qhb, q1, q2, q3, q4, s0, s2, s4, s6
     real(real32) :: sumf, sums(0:7), d_w, d_a, d
 
     n_sb = n_in / FT_QK_K
@@ -513,24 +541,32 @@ contains
           qh_off = off + 128_int64 + int(32 * half, int64)
           sc_off = off + 192_int64 + int(8 * half, int64)
           act_base = b * FT_QK_K + 128 * half
-          do l = 0, 31
-            lane = iand(l, 7)
-            is_grp = ishft(l, -4)
-            ql0 = iand(int(w_raw(ql_off + int(l, int64)), int32), 255_int32)
-            ql1 = iand(int(w_raw(ql_off + int(l + 32, int64)), int32), 255_int32)
-            qhb = iand(int(w_raw(qh_off + int(l, int64)), int32), 255_int32)
-            q1 = ior(iand(ql0, 15_int32), ishft(iand(qhb, 3_int32), 4)) - 32_int32
-            q2 = ior(iand(ql1, 15_int32), ishft(iand(ishft(qhb, -2), 3_int32), 4)) - 32_int32
-            q3 = ior(ishft(ql0, -4),      ishft(iand(ishft(qhb, -4), 3_int32), 4)) - 32_int32
-            q4 = ior(ishft(ql1, -4),      ishft(iand(ishft(qhb, -6), 3_int32), 4)) - 32_int32
-            s0 = int(w_raw(sc_off + int(is_grp + 0, int64)), int32)
-            s2 = int(w_raw(sc_off + int(is_grp + 2, int64)), int32)
-            s4 = int(w_raw(sc_off + int(is_grp + 4, int64)), int32)
-            s6 = int(w_raw(sc_off + int(is_grp + 6, int64)), int32)
-            aux32(lane) = aux32(lane) + s0 * (q1 * int(act_q(act_base + l + 1), int32)) + &
-                                        s2 * (q2 * int(act_q(act_base + l + 33), int32)) + &
-                                        s4 * (q3 * int(act_q(act_base + l + 65), int32)) + &
-                                        s6 * (q4 * int(act_q(act_base + l + 97), int32))
+          do ig = 0, 1
+            s0 = int(w_raw(sc_off + int(ig + 0, int64)), int32)
+            s2 = int(w_raw(sc_off + int(ig + 2, int64)), int32)
+            s4 = int(w_raw(sc_off + int(ig + 4, int64)), int32)
+            s6 = int(w_raw(sc_off + int(ig + 6, int64)), int32)
+            t1 = 0_int32; t2 = 0_int32; t3 = 0_int32; t4 = 0_int32
+            do blk = 16 * ig, 16 * ig + 8, 8
+              do lane = 0, 7
+                l = blk + lane
+                ql0 = iand(int(w_raw(ql_off + int(l, int64)), int32), 255_int32)
+                ql1 = iand(int(w_raw(ql_off + int(l + 32, int64)), int32), 255_int32)
+                qhb = iand(int(w_raw(qh_off + int(l, int64)), int32), 255_int32)
+                q1 = ior(iand(ql0, 15_int32), ishft(iand(qhb, 3_int32), 4)) - 32_int32
+                q2 = ior(iand(ql1, 15_int32), ishft(iand(ishft(qhb, -2), 3_int32), 4)) - 32_int32
+                q3 = ior(ishft(ql0, -4),      ishft(iand(ishft(qhb, -4), 3_int32), 4)) - 32_int32
+                q4 = ior(ishft(ql1, -4),      ishft(iand(ishft(qhb, -6), 3_int32), 4)) - 32_int32
+                t1(lane) = t1(lane) + q1 * int(act_q(act_base + l + 1), int32)
+                t2(lane) = t2(lane) + q2 * int(act_q(act_base + l + 33), int32)
+                t3(lane) = t3(lane) + q3 * int(act_q(act_base + l + 65), int32)
+                t4(lane) = t4(lane) + q4 * int(act_q(act_base + l + 97), int32)
+              end do
+            end do
+            do lane = 0, 7
+              aux32(lane) = aux32(lane) + s0 * t1(lane) + s2 * t2(lane) + &
+                                          s4 * t3(lane) + s6 * t4(lane)
+            end do
           end do
         end do
         d = d_w * d_a
