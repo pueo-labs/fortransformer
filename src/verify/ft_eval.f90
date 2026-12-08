@@ -6,6 +6,7 @@
 !>   - Model-vs-model live logit divergence: max/RMS/cos/KL/JS/top-5 overlap (diff)
 !>   - Build, compiler provenance, clock, F16 LUT, and STREAM diagnostics (doctor)
 module ft_eval
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use, intrinsic :: iso_fortran_env, only: output_unit, numeric_storage_size, &
                                            character_storage_size
   use ft_kinds, only: int32, int64, real32, real64
@@ -16,7 +17,8 @@ module ft_eval
   use ft_kernels_ref, only: ft_rmsnorm_f32_ref
   use ft_kv_cache, only: FT_KV_F16, ft_kv_cache_t, ft_kv_cache_reset
   use ft_model, only: ft_model_t, ft_workspace_t
-  use ft_forward, only: ft_forward_token_ref, ft_prefill_ref, ft_project_hidden_to_logits
+  use ft_forward, only: ft_gen_stats_t, ft_forward_token_ref, ft_prefill_ref, ft_project_hidden_to_logits
+  use ft_speculative, only: ft_spec_stats_t
   use ft_tokenizer, only: ft_tokenizer_t, ft_tokenizer_token_text
   use ft_bench, only: ft_stream_result_t, ft_stream_probe
   implicit none
@@ -26,7 +28,8 @@ module ft_eval
             ft_logit_lens_row_t, ft_diff_result_t
   public :: ft_eval_perplexity, ft_eval_probs, ft_eval_logit_lens, &
             ft_eval_embed, ft_cosine_sim_f32, ft_eval_diff_logits, &
-            ft_eval_attn_map, ft_json_escape, &
+            ft_eval_attn_map, ft_json_escape, ft_json_real64, &
+            ft_json_format_run_object, &
             ft_print_ppl_report, ft_print_probs_report, &
             ft_print_logit_lens_report, ft_print_diff_report, &
             ft_print_attn_map_report, ft_print_doctor_report
@@ -1017,5 +1020,131 @@ contains
       end if
     end do
   end function ft_json_escape
+
+  !> Format a real64 value as a strict RFC 8259 section 6 JSON number (or "null"
+  !> for nonfinite NaN / +-Inf values). Never overflows fixed field widths,
+  !> never emits leading '.' without '0', and trims redundant trailing zeros.
+  pure function ft_json_real64(val) result(out)
+    real(real64), intent(in) :: val
+    character(len=:), allocatable :: out
+    character(len=64) :: buf
+    character(len=:), allocatable :: s, mant, exp_s
+    real(real64) :: av
+    integer :: epos, k, n, sign_pos
+
+    if (.not. ieee_is_finite(val)) then
+      out = "null"
+      return
+    end if
+
+    av = abs(val)
+    if (av <= 0.0_real64) then
+      out = "0"
+      return
+    end if
+
+    if (av >= 1.0e-4_real64 .and. av < 1.0e12_real64) then
+      write (buf, '(f32.6)') val
+      s = trim(adjustl(buf))
+      if (len(s) > 0) then
+        if (s(1:1) == '.') then
+          s = "0" // s
+        else if (len(s) >= 2) then
+          if (s(1:2) == '-.') s = "-0." // s(3:)
+        end if
+      end if
+      if (index(s, '.') > 0) then
+        k = len(s)
+        do while (k > 1 .and. s(k:k) == '0')
+          k = k - 1
+        end do
+        if (s(k:k) == '.') k = k - 1
+        s = s(1:k)
+      end if
+      if (s == "-0" .or. len(s) == 0) s = "0"
+      out = s
+    else
+      write (buf, '(es24.15e3)') val
+      s = trim(adjustl(buf))
+      epos = index(s, 'E')
+      if (epos == 0) epos = index(s, 'e')
+      if (epos <= 1) then
+        out = "null"
+        return
+      end if
+      mant = s(1:epos - 1)
+      if (index(mant, '.') > 0) then
+        k = len(mant)
+        do while (k > 1 .and. mant(k:k) == '0')
+          k = k - 1
+        end do
+        if (mant(k:k) == '.') k = k - 1
+        mant = mant(1:k)
+      end if
+      exp_s = s(epos + 1:)
+      sign_pos = 1
+      if (len(exp_s) > 0) then
+        if (exp_s(1:1) == '+' .or. exp_s(1:1) == '-') sign_pos = 2
+      end if
+      n = len(exp_s)
+      k = sign_pos
+      do while (k < n .and. exp_s(k:k) == '0')
+        k = k + 1
+      end do
+      if (sign_pos == 2 .and. exp_s(1:1) == '-') then
+        out = mant // "e-" // exp_s(k:n)
+      else
+        out = mant // "e" // exp_s(k:n)
+      end if
+    end if
+  end function ft_json_real64
+
+  !> Build the generic CLI run --json object (ordinary or draft speculative)
+  !> using strict RFC 8259 escaping and overflow-free number serialization.
+  pure function ft_json_format_run_object(model_name, arch, prompt_text, continuation, &
+                                          n_prompt, gstats, has_draft, sstats) result(out)
+    character(len=*), intent(in) :: model_name, arch, prompt_text, continuation
+    integer, intent(in) :: n_prompt
+    type(ft_gen_stats_t), intent(in) :: gstats
+    logical, intent(in) :: has_draft
+    type(ft_spec_stats_t), intent(in), optional :: sstats
+    character(len=:), allocatable :: out
+    character(len=32) :: s_np, s_nc, s_ng, s_dr, s_ac
+    real(real64) :: ttft_ms, acc_r
+
+    write (s_np, '(i0)') n_prompt
+    write (s_nc, '(i0)') gstats%n_cached
+    write (s_ng, '(i0)') gstats%n_generated
+    ttft_ms = gstats%ttft_secs * 1000.0_real64
+
+    if (has_draft .and. present(sstats)) then
+      write (s_dr, '(i0)') sstats%n_drafted
+      write (s_ac, '(i0)') sstats%n_accepted
+      acc_r = sstats%accept_rate
+      out = '{"model":"' // ft_json_escape(model_name) // &
+            '","arch":"' // ft_json_escape(arch) // &
+            '","prompt":"' // ft_json_escape(prompt_text) // &
+            '","continuation":"' // ft_json_escape(continuation) // &
+            '","prompt_tokens":' // trim(s_np) // &
+            ',"generated_tokens":' // trim(s_ng) // &
+            ',"ttft_ms":' // ft_json_real64(ttft_ms) // &
+            ',"prefill_tok_s":' // ft_json_real64(gstats%prefill_tok_s) // &
+            ',"decode_tok_s":' // ft_json_real64(gstats%decode_tok_s) // &
+            ',"spec_drafted":' // trim(s_dr) // &
+            ',"spec_accepted":' // trim(s_ac) // &
+            ',"spec_accept_rate":' // ft_json_real64(acc_r) // '}'
+    else
+      out = '{"model":"' // ft_json_escape(model_name) // &
+            '","arch":"' // ft_json_escape(arch) // &
+            '","prompt":"' // ft_json_escape(prompt_text) // &
+            '","continuation":"' // ft_json_escape(continuation) // &
+            '","prompt_tokens":' // trim(s_np) // &
+            ',"cached_tokens":' // trim(s_nc) // &
+            ',"generated_tokens":' // trim(s_ng) // &
+            ',"ttft_ms":' // ft_json_real64(ttft_ms) // &
+            ',"prefill_tok_s":' // ft_json_real64(gstats%prefill_tok_s) // &
+            ',"decode_tok_s":' // ft_json_real64(gstats%decode_tok_s) // '}'
+    end if
+  end function ft_json_format_run_object
 
 end module ft_eval

@@ -59,7 +59,8 @@ program main
                             ft_logit_lens_row_t, ft_diff_result_t, &
                             ft_eval_perplexity, ft_eval_probs, ft_eval_logit_lens, &
                             ft_eval_embed, ft_cosine_sim_f32, ft_eval_diff_logits, &
-                            ft_eval_attn_map, ft_json_escape, &
+                            ft_eval_attn_map, ft_json_escape, ft_json_real64, &
+                            ft_json_format_run_object, &
                             ft_print_ppl_report, ft_print_probs_report, &
                             ft_print_logit_lens_report, ft_print_diff_report, &
                             ft_print_attn_map_report, ft_print_doctor_report, &
@@ -826,22 +827,13 @@ contains
     if (.not. ft_is_ok(st)) detok_gen = ""
     if (json_mode) then
       if (has_draft) then
-        write (output_unit, '(a,a,a,a,a,a,a,a,a,i0,a,i0,a,f8.2,a,f8.2,a,f8.2,a,i0,a,i0,a,f6.4,a)') &
-          '{"model":"', ft_json_escape(model%hp%name), '","arch":"', ft_json_escape(model%hp%arch), &
-          '","prompt":"', ft_json_escape(prompt_text), '","continuation":"', ft_json_escape(detok_gen), &
-          '","prompt_tokens":', size(prompt_ids), ',"generated_tokens":', gstats%n_generated, &
-          ',"ttft_ms":', gstats%ttft_secs * 1000.0_real64, &
-          ',"prefill_tok_s":', gstats%prefill_tok_s, ',"decode_tok_s":', gstats%decode_tok_s, &
-          ',"spec_drafted":', sstats%n_drafted, ',"spec_accepted":', sstats%n_accepted, &
-          ',"spec_accept_rate":', sstats%accept_rate, '}'
+        write (output_unit, '(a)') ft_json_format_run_object( &
+          model%hp%name, model%hp%arch, prompt_text, detok_gen, &
+          size(prompt_ids), gstats, .true., sstats)
       else
-        write (output_unit, '(a,a,a,a,a,a,a,a,a,i0,a,i0,a,i0,a,f8.2,a,f8.2,a,f8.2,a)') &
-          '{"model":"', ft_json_escape(model%hp%name), '","arch":"', ft_json_escape(model%hp%arch), &
-          '","prompt":"', ft_json_escape(prompt_text), '","continuation":"', ft_json_escape(detok_gen), &
-          '","prompt_tokens":', size(prompt_ids), ',"cached_tokens":', gstats%n_cached, &
-          ',"generated_tokens":', gstats%n_generated, &
-          ',"ttft_ms":', gstats%ttft_secs * 1000.0_real64, &
-          ',"prefill_tok_s":', gstats%prefill_tok_s, ',"decode_tok_s":', gstats%decode_tok_s, '}'
+        write (output_unit, '(a)') ft_json_format_run_object( &
+          model%hp%name, model%hp%arch, prompt_text, detok_gen, &
+          size(prompt_ids), gstats, .false.)
       end if
     else if (plain_mode) then
       if (stream_mode) then
@@ -2083,16 +2075,12 @@ contains
     if (.not. ft_is_ok(st)) call fail_status(st)
 
     if (json_mode) then
-      block
-        character(len=32) :: el_s
-        write (el_s, '(f12.2)') ares%elapsed_secs
-        write (output_unit, '(a,a,a,a,a,i0,a,i0,a,i0,a,i0,a,i0,a,a,a,a,a)') &
-          '{"model":"', ft_json_escape(model%hp%name), '","goal":"', ft_json_escape(goal_text), &
-          '","steps":', ares%n_steps, ',"tool_calls":', ares%n_tool_calls, &
-          ',"tool_ok":', ares%n_tool_ok, ',"generated_tokens":', ares%total_generated, &
-          ',"cached_tokens":', ares%total_cached, ',"elapsed_secs":', trim(adjustl(el_s)), &
-          ',"final_answer":"', ft_json_escape(ares%final_answer), '"}'
-      end block
+      write (output_unit, '(a,a,a,a,a,i0,a,i0,a,i0,a,i0,a,i0,a,a,a,a,a)') &
+        '{"model":"', ft_json_escape(model%hp%name), '","goal":"', ft_json_escape(goal_text), &
+        '","steps":', ares%n_steps, ',"tool_calls":', ares%n_tool_calls, &
+        ',"tool_ok":', ares%n_tool_ok, ',"generated_tokens":', ares%total_generated, &
+        ',"cached_tokens":', ares%total_cached, ',"elapsed_secs":', ft_json_real64(ares%elapsed_secs), &
+        ',"final_answer":"', ft_json_escape(ares%final_answer), '"}'
     else
       call ft_print_agent_report(model%hp%name, ares, output_unit)
     end if

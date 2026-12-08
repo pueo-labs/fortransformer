@@ -75,6 +75,7 @@ program test_language_rule
     call check_file("test/test_phase_d1.f90", "src", violations, files_checked)
     call check_file("test/test_agent.f90", "src", violations, files_checked)
     call check_file("test/test_moe.f90", "src", violations, files_checked)
+    call check_file("test/test_json_rfc8259.f90", "src", violations, files_checked)
     call check_file("test/test_language_rule.f90", "src", violations, files_checked)
     call check_file("example/minimal_generate.f90", "src", violations, files_checked)
     call check_file("example/stream_and_probs.f90", "src", violations, files_checked)

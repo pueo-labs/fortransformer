@@ -28,6 +28,7 @@ module fortransformer
                      ft_gguf_get_real64, ft_gguf_get_bool, &
                      ft_gguf_get_array_len, ft_gguf_find_tensor, &
                      ft_gguf_read_tensor_bytes, ft_gguf_read_tensor_f32
+  use ft_utf8, only: ft_utf8_decode_strict, ft_utf8_incomplete_tail
   use ft_bpe, only: ft_bpe_byte_to_cp, ft_bpe_cp_to_byte, ft_bpe_encode_bytes, &
                     ft_bpe_decode_utf8, ft_bpe_pretokenize
   use ft_tokenizer, only: ft_tokenizer_t, ft_detok_stream_t, &
@@ -80,7 +81,8 @@ module fortransformer
                      ft_logit_lens_row_t, ft_diff_result_t, &
                      ft_eval_perplexity, ft_eval_probs, ft_eval_logit_lens, &
                      ft_eval_embed, ft_cosine_sim_f32, ft_eval_diff_logits, &
-                     ft_eval_attn_map, ft_json_escape, &
+                     ft_eval_attn_map, ft_json_escape, ft_json_real64, &
+                     ft_json_format_run_object, &
                      ft_print_ppl_report, ft_print_probs_report, &
                      ft_print_logit_lens_report, ft_print_diff_report, &
                      ft_print_attn_map_report, ft_print_doctor_report
@@ -113,6 +115,7 @@ module fortransformer
             ft_gguf_get_int64, ft_gguf_get_real64, ft_gguf_get_bool, &
             ft_gguf_get_array_len, ft_gguf_find_tensor, &
             ft_gguf_read_tensor_bytes, ft_gguf_read_tensor_f32
+  public :: ft_utf8_decode_strict, ft_utf8_incomplete_tail
   public :: ft_bpe_byte_to_cp, ft_bpe_cp_to_byte, ft_bpe_encode_bytes, &
             ft_bpe_decode_utf8, ft_bpe_pretokenize
   public :: ft_tokenizer_t, ft_detok_stream_t, ft_tokenizer_load_gguf, &
@@ -162,7 +165,8 @@ module fortransformer
             ft_logit_lens_row_t, ft_diff_result_t, &
             ft_eval_perplexity, ft_eval_probs, ft_eval_logit_lens, &
             ft_eval_embed, ft_cosine_sim_f32, ft_eval_diff_logits, &
-            ft_eval_attn_map, ft_json_escape, &
+            ft_eval_attn_map, ft_json_escape, ft_json_real64, &
+            ft_json_format_run_object, &
             ft_print_ppl_report, ft_print_probs_report, &
             ft_print_logit_lens_report, ft_print_diff_report, &
             ft_print_attn_map_report, ft_print_doctor_report
