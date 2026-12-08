@@ -1,6 +1,6 @@
 # Parity protocol, reference oracle and fixture registry
 
-This document defines how `fortransformer` proves numerical and behavioral correctness from Wave 1 through Wave 17 (Issue [#7](https://github.com/pueo-labs/fortransformer/issues/7)). No speed number is published without its parity status measured under this protocol.
+This document defines how `fortransformer` proves numerical and behavioral correctness across every wave (Issue [#7](https://github.com/pueo-labs/fortransformer/issues/7)). No speed number is published without its parity status measured under this protocol.
 
 `llama.cpp` is a **development-time reference oracle only**. It is never a dependency, never linked, never invoked by the shipped program, and never required to build or run `fpm test`.
 

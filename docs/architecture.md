@@ -30,6 +30,7 @@ fortransformer/
       ft_slh_dsa.f90           # NIST FIPS 205 SLH-DSA-SHAKE-128f post-quantum signatures
       ft_sci_tools.f90         # Real64 scientific tool pack (integrate, solve, fft, units)
       ft_math_portable.f90     # <= 1 ulp portable exp / SiLU / SwiGLU / softmax
+      ft_ui.f90                # NO_COLOR ANSI SGR styling, ASCII meter, typo suggestions, env lookup
     format/
       ft_gguf.f90              # GGUF v3 header, metadata, tensor table, split & 3D MoE loader
       ft_safetensors.f90       # Safetensors v1 binary inspector & F32/F16/BF16/F64 stream reader
@@ -42,7 +43,7 @@ fortransformer/
       ft_quant_ref.f90         # K2, K5: Q8_0, Q4_0, Q5_0 block decoders & fused dots
       ft_kquants_ref.f90       # K6: Q4_K, Q5_K, Q6_K, Q8_K super-block kernels
       ft_kernels_opt.f90       # Optimized CPU kernels (L1-tiled int8 K-quants, blocked matvec)
-      ft_kernels_par.f90       # Multi-core do concurrent drivers, operator fusion, Q8_0 KV (zero pragmas)
+      ft_kernels_par.f90       # GPU-offload-pure do concurrent drivers, fused zero-tile K-quants, Q8_0 KV (zero pragmas)
       ft_deltanet.f90          # Gated DeltaNet O(1)-memory recurrent attention & causal conv1d
     engine/
       ft_kv_cache.f90          # K10: F32 / F16 / Q8_0 KV cache, FTKV0001 snapshots, SHA3-256 radix cache
@@ -65,18 +66,23 @@ fortransformer/
       ft_fixture_gen.f90       # 100% Fortran synthetic dense & MoE GGUF fixture builder
       ft_terminal_svg.f90      # Pure-Fortran vector SVG renderer for validation screenshots
   app/
-    main.f90                   # Thin CLI wrapper over the public library (22 subcommands)
+    main.f90                   # Thin CLI wrapper over the public library (23 subcommands + direct shorthand)
   example/
     minimal_generate.f90       # Minimal fpm library embedding example
     stream_and_probs.f90       # Streaming token callback and next-token probability example
+  packaging/
+    README.md                  # Turnkey fpm-registry, conda-forge, and Homebrew recipes (Issue #35)
   samples/
     maintenance_extract/       # Standalone external fpm consumer package (Issue #42)
+    corpus_preflight/          # Offline corpus manifest validator & weighted PPL receipt (Issue #52)
+    handoff_investigator/      # Offline maintenance handoff agent with BM25, graph & journal (Issue #53)
+    model_foundry/             # Opt-in standalone F32 micro-decoder trainer & GGUF exporter (Issue #54)
   scripts/
     verify_oracle.sh           # Development-time Linux llama.cpp R2 oracle verifier
   test/
     check.f90                  # Offline smoke and unit test driver (zero dependencies)
-    test_language_rule.f90     # 100% Fortran static checker enforcing the language rule (77 files)
-    test_*.f90                 # 29 additional offline test suites (31 total: parity, PQC, MoE, Wave 15-18, fuzz)
+    test_language_rule.f90     # 100% Fortran static checker enforcing the language rule (79 files)
+    test_*.f90                 # 30 additional offline test suites (32 total: parity, PQC, MoE, GPU-purity, UI, fuzz)
   docs/
     spikes/                    # Standalone Fortran 2018 spikes (coarray_tp_spike.f90, gpu_offload_spike.f90)
     *.md                       # Design, math, research, parity, guide, heritage, benchmarks, screenshots
@@ -98,7 +104,7 @@ flowchart TD
   ENGINE --> FORMAT
   VERIFY --> FORMAT
   VERIFY --> ENGINE
-  KERNELS --> CORE["Layer 0: ft_kinds, ft_status, ft_bytes, ft_f16, ft_sha256, ft_pqc_hash, ft_slh_dsa, ft_sci_tools, ft_math_portable"]
+  KERNELS --> CORE["Layer 0: ft_kinds, ft_status, ft_bytes, ft_f16, ft_sha256, ft_pqc_hash, ft_slh_dsa, ft_sci_tools, ft_math_portable, ft_ui"]
   FORMAT --> CORE
 ```
 
@@ -108,7 +114,7 @@ flowchart TD
 
 - `ft_kernels_ref` holds the slow, sequential reference kernels (K3, K4, K7 through K13, YaRN RoPE, and `Q8_0` KV attention) with zero calls to `matmul`, `dot_product`, or `sum`. `ft_quant_ref` and `ft_kquants_ref` hold the exact reference quantized block decoders and fused dots.
 - `ft_kernels_opt` holds single-core SIMD-friendly CPU kernels (including L1-resident `int8` nibble tiles for `Q4_K`/`Q5_K`/`Q6_K`).
-- `ft_kernels_par` holds all standard Fortran 2018 `do concurrent` parallel drivers (matvec, fused QKV/Gate+Up, batched prefill matmul, head-parallel GQA attention for F32/F16/Q8_0 KV, fused `RMSNorm+quant`, fused `RoPE+KV-store`, and coalesced `W_gpu(n_out, n_in)` kernels) with zero OpenMP/OpenACC pragmas.
+- `ft_kernels_par` holds all standard Fortran 2018 `do concurrent` parallel drivers (matvec, fused QKV/Gate+Up, batched prefill matmul, head-parallel GQA attention for F32/F16/Q8_0 KV, fused `RMSNorm+quant`, fused `RoPE+KV-store`, and scalar-register coalesced `W_gpu(n_out, n_in)` kernels) using self-contained same-module pure helpers and fused zero-tile K-quant unpacking with zero OpenMP/OpenACC pragmas, verified offline by `test_par_dc`'s GPU-offload purity gate.
 - `ft_forward` selects `ref`, `opt`, `par`, or `deterministic` explicitly via logical flags, never by silent compile-time substitution.
 
 ## 4. Public fpm library API contract
@@ -119,10 +125,10 @@ To satisfy Issue [#12](https://github.com/pueo-labs/fortransformer/issues/12) (a
   - `ft_model_load(path, model, status)` and `ft_model_free(model)`: bounded persistent-stream load of a single or multi-shard GGUF model (dense or Sparse MoE).
   - `ft_kv_cache_init`, `ft_kv_cache_reset`, `ft_kv_cache_free`, `ft_kv_cache_bytes`, `ft_kv_cache_save`, `ft_kv_cache_load` (`FT_KV_F32`, `FT_KV_F16`, `FT_KV_Q8_0`), and `ft_kv_radix_key` / `ft_kv_radix_save` / `ft_kv_radix_load_longest`.
   - `ft_workspace_init(ws, hp, status, max_ctx)` and `ft_workspace_free(ws)`: single-shot allocation of all decode scratch buffers.
-- **Format, cryptography, and scientific tools:**
-  - `ft_gguf_inspect`, `ft_gguf_inspect_split`, `ft_gguf_free`, `ft_gguf_print_info`, and typed KV/tensor readers.
+- **Format, cryptography, scientific tools, and terminal UI:**
+  - `ft_gguf_inspect`, `ft_gguf_inspect_split`, `ft_gguf_free`, `ft_gguf_print_info`, `ft_safetensors_inspect`, `ft_safetensors_read_tensor_*`, and typed KV/tensor readers.
   - `ft_sha256_*`, `ft_sha512_*`, `ft_sha3_256_*`, `ft_sha3_512_*`, `ft_shake256_*`, and NIST FIPS 205 `ft_slh_keygen_*` / `ft_slh_sign*` / `ft_slh_verify*`.
-  - `ft_sci_integrate*`, `ft_sci_solve*`, `ft_sci_fft*`, `ft_sci_convert_units` / `ft_sci_units_str`.
+  - `ft_sci_integrate*`, `ft_sci_solve*`, `ft_sci_fft*`, `ft_sci_convert_units` / `ft_sci_units_str`, `ft_deltanet_*` / `ft_conv1d_causal_step`, and `ft_ui_*` (`NO_COLOR` styling, ASCII meter, Levenshtein command suggestions, env model resolution).
 - **Tokenization and chat formatting:**
   - `ft_tokenizer_load_gguf`, `ft_tokenizer_free`, `ft_tokenizer_encode`, `ft_tokenizer_detokenize`, `ft_tokenizer_is_eog`, `ft_detok_stream_init`/`push`/`flush`.
   - `ft_chat_detect_template`, `ft_chat_format_tokens` (`FT_CHAT_AUTO`, `FT_CHAT_CHATML`, `FT_CHAT_LLAMA3`).
