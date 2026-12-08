@@ -210,10 +210,20 @@ contains
 
     do c = 1, nc
       call ft_tokenizer_encode(model%tok, trim(choices(c)), .false., .false., c_ids, status)
-      if (.not. ft_is_ok(status) .or. size(c_ids) == 0) then
+      if (.not. ft_is_ok(status)) then
         deallocate (base_logits, logps)
         if (allocated(c_ids)) deallocate (c_ids)
         status = ft_status_err(FT_ERR_FORMAT, "cannot tokenize choice: " // trim(choices(c)))
+        return
+      end if
+      if (.not. allocated(c_ids)) then
+        deallocate (base_logits, logps)
+        status = ft_status_err(FT_ERR_FORMAT, "empty choice tokenization: " // trim(choices(c)))
+        return
+      end if
+      if (size(c_ids) == 0) then
+        deallocate (base_logits, logps, c_ids)
+        status = ft_status_err(FT_ERR_FORMAT, "empty choice tokenization: " // trim(choices(c)))
         return
       end if
       n_c = size(c_ids)

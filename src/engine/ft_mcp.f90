@@ -123,11 +123,35 @@ contains
         j = j + 1
       end do
       if (j > i) then
-        id_raw = js(i:j - 1)
-        found = .true.
+        if (is_valid_json_id_token(js(i:j - 1))) then
+          id_raw = js(i:j - 1)
+          found = .true.
+        end if
       end if
     end if
   end subroutine extract_json_id
+
+  pure logical function is_valid_json_id_token(tok) result(ok)
+    character(len=*), intent(in) :: tok
+    integer :: k, n, start_k
+    character(len=1) :: ch
+
+    ok = .false.
+    n = len(tok)
+    if (n <= 0 .or. n > 20) return
+    if (tok == "null") then
+      ok = .true.
+      return
+    end if
+    start_k = 1
+    if (tok(1:1) == '-') start_k = 2
+    if (start_k > n) return
+    do k = start_k, n
+      ch = tok(k:k)
+      if (ch < '0' .or. ch > '9') return
+    end do
+    ok = .true.
+  end function is_valid_json_id_token
 
   pure function mcp_ok_envelope(id_raw, result_json) result(out)
     character(len=*), intent(in) :: id_raw, result_json

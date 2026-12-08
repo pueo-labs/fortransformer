@@ -49,3 +49,7 @@ Verified terminal output cards captured directly from CI runs on GCC 16.2.0 and 
 ## Pure-Fortran Agentic ReAct Harness, Speculative Decoding & OLMo-2 Validation
 
 ![fortransformer pure-Fortran ReAct agent harness, 4/4 eval scorecard, speculative decoding and OLMo-2 validation](screenshots/phase-d-agent-harness.svg)
+
+## Pure-Fortran Sparse MoE, MCP/A2A, CSR Ontology Graph, Post-Quantum Hashing & ASan/UBSan Audit
+
+![fortransformer pure-Fortran Sparse MoE, MCP/A2A, CSR ontology graph, CNSA 2.0 SHA-512, FIPS 202 SHA3-512 and 27-suite ASan/UBSan audit](screenshots/phase-e-f-ecosystem.svg)

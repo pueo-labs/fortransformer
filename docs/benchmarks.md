@@ -13,6 +13,7 @@ How `fortransformer` measures performance, verifies parity alongside every speed
 
 **Test machine and toolchains:**
 - **CPU:** AMD Ryzen 9 5950X (16 physical cores / 32 threads, 32 MiB L3, Linux x86-64 WSL2)
+- **Host-load caveat:** Interactive 16-thread throughput rows (`Qwen3-1.7B`, `OLMo-2-1B`, `SmolLM3-3B`, `OLMoE-1B-7B`) were measured on a shared development host running concurrent desktop/IDE workloads. Those timing rows should be re-run on an idle machine when comparing absolute memory-bandwidth saturation; all numerical parity, KL divergence, and SHA-256/SHA-512/SHA3-512 receipts are bit-exact and independent of host load.
 - **Compiler 1:** GNU Fortran (`gfortran`) `16.2.0` (`-std=f2018 -O3 -funroll-loops`, release profile)
 - **Compiler 2:** LLVM `flang` `23.1.7` (`-O3 -fopenmp -fdo-concurrent-to-openmp=host`, zero pragmas in source)
 - **Pinned oracle:** `llama.cpp` `b13043` (`6606b17dd38199a6320ea788536ab14007ebe60c`), R2 scalar build (`g++-12 -march=x86-64 -ffp-contract=off`, `-DGGML_NATIVE=OFF -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_BLAS=OFF -DGGML_OPENMP=OFF`), `-t 1 -fa 0`, `r = 5` reps.

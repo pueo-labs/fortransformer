@@ -24,31 +24,50 @@ fortransformer/
       ft_kinds.f90             # Named iso_fortran_env kinds and numeric constants
       ft_status.f90            # Structured error codes and status_t helpers
       ft_bytes.f90             # K0: unsigned-safe byte/word/endian/stream primitives
-      ft_f16.f90               # K1: binary16 and bfloat16 codecs
+      ft_f16.f90               # K1: binary16/bfloat16 codecs and 65,536-entry LUT
+      ft_sha256.f90            # FIPS 180-4 SHA-256 and compiler provenance helpers
+      ft_pqc_hash.f90          # CNSA 2.0 SHA-512 and NIST FIPS 202 SHA-3 / SHAKE256
+      ft_math_portable.f90     # <= 1 ulp portable exp / SiLU / SwiGLU / softmax
     format/
-      ft_gguf.f90              # GGUF v3 header, metadata, tensor table, split loader
+      ft_gguf.f90              # GGUF v3 header, metadata, tensor table, split & 3D MoE loader
       ft_utf8.f90              # Reference lead-byte UTF-8 table + strict decoder
-      ft_tokenizer.f90         # K16: SentencePiece heap/hash table; later BPE scanners
-      ft_chat.f90              # K17: hard-coded chat templates
+      ft_bpe.f90               # Byte-level BPE pre-tokenizers and merge scanner
+      ft_tokenizer.f90         # K16: SentencePiece & BPE tokenizers + UTF-8 streaming detok
+      ft_chat.f90              # K17: auto-detected ChatML and Llama-3 chat templates
     kernels/
       ft_kernels_ref.f90       # K3, K4, K7-K13: slow exact reference path (zero intrinsics)
-      ft_kernels_opt.f90       # Optimized CPU/GPU kernels (do concurrent, blocked, repack)
-      ft_quant.f90             # K2, K5, K6: block decoders, activation quant, fused dots
+      ft_quant_ref.f90         # K2, K5: Q8_0, Q4_0, Q5_0 block decoders & fused dots
+      ft_kquants_ref.f90       # K6: Q4_K, Q5_K, Q6_K, Q8_K super-block kernels
+      ft_kernels_opt.f90       # Optimized CPU kernels (SIMD-friendly K-quants, blocked prefill)
+      ft_kernels_par.f90       # Multi-core do concurrent drivers (zero OpenMP pragmas)
     engine/
-      ft_kv_cache.f90          # K10: F32 / F16 KV cache (position-last contiguous layout)
-      ft_model.f90             # Model weights, config, pre-allocated workspace ownership
-      ft_forward.f90           # Prefill/decode forward pass + opt-in dump/trace hooks
-      ft_sampler.f90           # K14, K15: xoshiro128** RNG and sampling pipeline
+      ft_kv_cache.f90          # K10: F32 / F16 KV cache + FTKV0001 binary snapshots
+      ft_model.f90             # Dense & Sparse MoE model weights, config, workspace ownership
+      ft_rng.f90               # K15: cross-compiler deterministic xoshiro128** RNG
+      ft_sampler.f90           # K14: top-k/top-p/min-p, penalties, Gumbel-max sampling
+      ft_forward.f90           # Dense & Sparse MoE prefill/decode forward pass + trace hooks
+      ft_speculative.f90       # Exact lossless draft+target speculative decoding
+      ft_constrained.f90       # Logit-level closed-set --choices & JSON-object FSM decoding
+      ft_agent.f90             # ReAct agent harness, real64 calculator, epoch compaction, eval
+      ft_team.f90              # Blackboard Planner -> Executor -> Verifier bot team
+      ft_graph.f90             # Compressed Sparse Row (CSR) Fortran ontology/knowledge graph
+      ft_pi.f90                # Minimal pi-style DAG session-tree REPL (/tree, /fork, /checkout)
+      ft_mcp.f90               # Zero-socket stdio JSON-RPC 2.0 MCP server
+      ft_a2a.f90               # Linux Foundation A2A agent-card & stdio JSON-RPC 2.0 task server
     verify/
       ft_parity.f90            # T0-T3 metrics, flip-lemma tie classifier, parity summary
-      ft_bench.f90             # K18: system_clock harness, STREAM bandwidth probe, pp/tg
-      ft_fixture_gen.f90       # 100% Fortran synthetic GGUF and workload fixture builder
+      ft_bench.f90             # K18: system_clock harness, STREAM probe, roofline, MoE active accounting
+      ft_eval.f90              # ppl, probs --logit-lens, embed, diff, attn, RFC 8259 JSON formatters
+      ft_fixture_gen.f90       # 100% Fortran synthetic dense & MoE GGUF fixture builder
+      ft_terminal_svg.f90      # Pure-Fortran vector SVG renderer for validation screenshots
   app/
-    main.f90                   # Thin CLI: info, tokenize, run, bench, verify
+    main.f90                   # Thin CLI wrapper over the public library
+  samples/
+    maintenance_extract/       # Standalone external fpm consumer package (Issue #42)
   test/
     check.f90                  # Offline smoke and unit test driver (zero dependencies)
     test_language_rule.f90     # 100% Fortran static checker enforcing the language rule
-    test_*.f90                 # Per-module unit tests added wave by wave
+    test_*.f90                 # 27 offline unit, parity, PQC, MoE, agent, and security/fuzz suites
   bench/                       # Standalone spikes (Wave 9 CPU parallel, Wave 10 GPU)
   docs/                        # Design, math, research, parity, heritage, benchmarks
 ```

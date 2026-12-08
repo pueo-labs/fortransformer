@@ -188,8 +188,28 @@ The rule: GPU support comes only from compile-only flags that make a compiler of
 4. **GPU parity is tolerance-based.** The reduction order on a GPU differs from the CPU reference. Tolerances come from measured CPU error against llama.cpp and are fixed before GPU rows are published (ROADMAP Wave 10).
 5. **llama.cpp comparison builds exist at the pinned commit.** `ggml/src` contains `ggml-cuda`, `ggml-hip`, `ggml-sycl`, `ggml-vulkan` and `ggml-metal` backends at `6606b17` (checked in a clone of the pinned commit). Their build flags are read when Wave 10 starts.
 
-## 9. Further reading
+## 9. Late-2026 Post-Quantum Cryptography and Agentic Standards
 
+### Post-Quantum Cryptographic Hashing (Zero-Dependency Fortran 2018)
+
+- **NSA CNSA 2.0 (Commercial National Security Algorithm Suite 2.0):** Mandates **SHA-384 or SHA-512** (NIST FIPS 180-4) for quantum-resistant integrity hashing, providing 192-bit to 256-bit preimage resistance under Grover's quantum search algorithm (compared to 128-bit quantum preimage security for SHA-256). Implemented in `src/core/ft_pqc_hash.f90` using overflow-free split-32-bit `int64` modular arithmetic (`add_u64`) so signed 64-bit overflow never occurs under `-fcheck=all` or `-fsanitize=undefined`.
+- **NIST FIPS 202 (SHA-3 Standard: Permutation-Based Hash and Extendable-Output Functions):** Standardizes `SHA3-256`, `SHA3-512`, `SHAKE128`, and `SHAKE256` built on the `Keccak-f[1600]` sponge permutation. Implemented in `src/core/ft_pqc_hash.f90` using pure Fortran `ieor`/`iand`/`not`/`ishftc` lane operations (zero integer addition, zero overflow risk).
+- **Bridge to NIST FIPS 203 (ML-KEM), FIPS 204 (ML-DSA), and FIPS 205 (SLH-DSA):** All three NIST post-quantum public-key standards finalized in 2024-2026 rely directly on the FIPS 202 `SHAKE256` XOF sponge implemented in `ft_pqc_hash`, giving `fortransformer` a zero-C foundation for future post-quantum signed model manifests and signed audit traces.
+
+### Late-2026 Agentic, Context-Engineering, and Ontology Protocols
+
+- **Model Context Protocol (MCP, Linux Foundation):** Standard JSON-RPC 2.0 `stdio` transport with `protocolVersion` negotiation, `tools`, `resources`, and `prompts` primitives (`src/engine/ft_mcp.f90`, zero sockets/daemons).
+- **Agent2Agent Protocol (A2A, Linux Foundation Agentic AI Foundation):** Machine-readable `agent-card.json` capability discovery and stateful `Task` lifecycles with decoupled `Message` parts vs `Artifact` deliverables (`src/engine/ft_a2a.f90`).
+- **Session-Tree Harnesses (`pi` pattern):** Minimal core paired with a Git-style branching DAG session tree (`/tree`, `/fork`, `/checkout`) and append-only JSONL history so exploration branches stay isolated from main context (`src/engine/ft_pi.f90`).
+- **Context Engineering & CSR Knowledge Graphs:** Discrete epoch-based compaction (preserving prompt KV prefix caching), deterministic head+tail tool output capping, and Compressed Sparse Row (CSR) property-graph k-hop BFS neighborhood retrieval for Fortran codebases (`src/engine/ft_graph.f90`, `src/engine/ft_agent.f90`, `src/engine/ft_team.f90`).
+- **Logit-Level Constrained Decoding:** Exact multi-token closed-set sequence scoring (`--choices`) and finite-state-machine JSON-object logit masking (`--json-object`) applied directly before sampling (`src/engine/ft_constrained.f90`).
+
+## 10. Further reading
+
+- NIST FIPS 180-4 (Secure Hash Standard, SHA-256 / SHA-512): https://csrc.nist.gov/pubs/fips/180-4/upd1/final
+- NIST FIPS 202 (SHA-3 Standard, Keccak-f[1600] / SHAKE256): https://csrc.nist.gov/pubs/fips/202/final
+- NIST Post-Quantum Cryptography Standards (FIPS 203 ML-KEM, FIPS 204 ML-DSA, FIPS 205 SLH-DSA): https://csrc.nist.gov/projects/post-quantum-cryptography
+- NSA CNSA 2.0 Algorithm Suite: https://media.defense.gov/2022/Sep/07/2003071834/-1/-1/0/CSA_CNSA_2.0_ALGORITHMS_.PDF
 - Thinking Machines, "Defeating Nondeterminism in LLM Inference" (10 September 2025), for batch invariance: https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/
 - LLM-42, "Enabling Determinism in LLM Inference with Verified Speculation": https://arxiv.org/abs/2601.17768
 - LFortran compiling fastGPT (2023): https://lfortran.org/blog/2023/09/lfortran-compiles-fastgpt/

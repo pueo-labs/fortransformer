@@ -281,8 +281,8 @@ contains
     integer, allocatable, intent(out) :: starts(:), lens(:)
     integer, intent(out) :: n_chunks
     integer :: n_bytes, n_cp, pos, idx, end_idx, clen, b_start, b_end, last_nl, k, max_dig
-    integer(int32) :: cp, step
-    logical :: valid, is_qwen_llama, is_smollm, ci_contraction
+    integer(int32) :: cp, next_cp, step
+    logical :: valid, is_qwen_llama, is_smollm, ci_contraction, has_next
     integer(int32), allocatable :: cps(:)
     integer, allocatable :: cp_off(:), cp_len(:)
 
@@ -320,6 +320,9 @@ contains
     allocate (starts(n_cp), lens(n_cp))
     idx = 1
     do while (idx <= n_cp)
+      has_next = (idx + 1 <= n_cp)
+      next_cp = 0_int32
+      if (has_next) next_cp = cps(idx + 1)
       if (is_qwen_llama) then
         ! Qwen2 / Llama-3 regex (llama-vocab.cpp):
         ! (?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+
@@ -329,7 +332,7 @@ contains
         else if ((.not. is_newline(cps(idx))) .and. &
                  (.not. is_unicode_letter(cps(idx))) .and. &
                  (.not. is_unicode_number(cps(idx))) .and. &
-                 idx + 1 <= n_cp .and. is_unicode_letter(cps(idx + 1))) then
+                 has_next .and. is_unicode_letter(next_cp)) then
           end_idx = idx + 1
           do while (end_idx + 1 <= n_cp)
             if (.not. is_unicode_letter(cps(end_idx + 1))) exit
@@ -349,8 +352,8 @@ contains
             if (.not. is_unicode_number(cps(end_idx + 1))) exit
             end_idx = end_idx + 1
           end do
-        else if ((cps(idx) == 32_int32 .and. idx + 1 <= n_cp .and. &
-                  is_other_nonspace(cps(idx + 1))) .or. &
+        else if ((cps(idx) == 32_int32 .and. has_next .and. &
+                  is_other_nonspace(next_cp)) .or. &
                  is_other_nonspace(cps(idx))) then
           if (cps(idx) == 32_int32) then
             end_idx = idx + 1
@@ -390,8 +393,8 @@ contains
           end_idx = idx
         else if (clen > 0) then
           end_idx = idx + clen - 1
-        else if (cps(idx) == 32_int32 .and. idx + 1 <= n_cp .and. &
-                 is_unicode_letter(cps(idx + 1))) then
+        else if (cps(idx) == 32_int32 .and. has_next .and. &
+                 is_unicode_letter(next_cp)) then
           end_idx = idx + 1
           do while (end_idx + 1 <= n_cp)
             if (.not. is_unicode_letter(cps(end_idx + 1))) exit
@@ -404,7 +407,7 @@ contains
             end_idx = end_idx + 1
           end do
         else if ((.not. is_smollm) .and. cps(idx) == 32_int32 .and. &
-                 idx + 1 <= n_cp .and. is_unicode_number(cps(idx + 1))) then
+                 has_next .and. is_unicode_number(next_cp)) then
           end_idx = idx + 1
           do while (end_idx + 1 <= n_cp)
             if (.not. is_unicode_number(cps(end_idx + 1))) exit
@@ -416,8 +419,8 @@ contains
             if (.not. is_unicode_number(cps(end_idx + 1))) exit
             end_idx = end_idx + 1
           end do
-        else if (cps(idx) == 32_int32 .and. idx + 1 <= n_cp .and. &
-                 is_other_nonspace(cps(idx + 1))) then
+        else if (cps(idx) == 32_int32 .and. has_next .and. &
+                 is_other_nonspace(next_cp)) then
           end_idx = idx + 1
           do while (end_idx + 1 <= n_cp)
             if (.not. is_other_nonspace(cps(end_idx + 1))) exit

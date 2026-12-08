@@ -27,11 +27,12 @@ fpm build --profile release
 fpm build --compiler flang --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host"
 ```
 
-### Inspect a GGUF file and verify its SHA-256 digest
+### Inspect a GGUF file and verify SHA-256, CNSA 2.0 SHA-512, and FIPS 202 SHA3-512 digests
 
 ```sh
-fortransformer info --sha256 /path/to/model.gguf
+fortransformer info --sha256 --sha512 --sha3-512 /path/to/model.gguf
 fortransformer info --split /path/to/model-00001-of-00004.gguf
+fortransformer models --sha3-512 /path/to/models/*.gguf
 ```
 
 ### Stream generation, save/resume KV snapshots, and chat interactively
@@ -80,14 +81,46 @@ fortransformer bench --compare --pp 32 --tg 32 --reps 5 /path/to/model.gguf
 fortransformer doctor
 ```
 
-### Pure-Fortran Agentic ReAct Harness and Eval Suite
+### Pure-Fortran Agentic, Context-Engineering, Ontology, and Protocol Ecosystem
 
 ```sh
 # Multi-step ReAct agent loop with sandboxed local tools (calculator, token_count,
-# memory_store, memory_recall, read_file, model_info), context budget meter,
-# oldest-turn compaction, and KV prefix reuse across tool turns:
+# memory_store, memory_recall, read_file, model_info), discrete epoch compaction,
+# head+tail tool output capping, and KV prefix reuse across tool turns:
 fortransformer agent --par --no-think --ctx 2048 /path/to/model.gguf \
   "Use the calculator tool to compute sqrt(1957^2 + 2026^2) and explain the years."
+
+# Logit-level constrained decoding (exact closed-set enum scoring & JSON-object FSM):
+fortransformer run --par --choices "Paris,London,Berlin,Tokyo" --json /path/to/model.gguf "The capital of France is "
+fortransformer run --par --json-object --max-tokens 64 /path/to/model.gguf "Return JSON: "
+
+# Isolated-context Planner -> Executor -> Verifier blackboard bot team (+ Markdown trace):
+fortransformer team --par --no-think --max-rounds 2 --trace-md trace.md /path/to/model.gguf \
+  "Compute and verify sqrt(1957^2 + 2026^2)."
+
+# Pure-Fortran CSR Ontology & Knowledge Graph engine (auto-indexes .f90 modules/types/procs):
+fortransformer graph --hops 2 --query ft_model src/engine/*.f90
+
+# Minimal pi-style DAG session-tree REPL (/tree, /fork, /checkout, /index, /kg, /save):
+fortransformer pi --par --no-think /path/to/model.gguf
+
+# Zero-socket, zero-daemon stdio JSON-RPC 2.0 MCP & A2A servers:
+fortransformer mcp [/path/to/model.gguf]
+fortransformer a2a --card [/path/to/model.gguf]
+fortransformer a2a --serve [/path/to/model.gguf]
+```
+
+### Complete CLI Flag Reference
+
+- `info [--split] [--sha256] [--sha512] [--sha3-512] [--json] <model.gguf>`
+- `models [--sha256|--sha512|--sha3-512] <model1.gguf> [model2.gguf ...]`
+- `tokenize [--bos|--no-bos] [--special] [--ids|--count] [--file] <model.gguf> <text|file>`
+- `tokenize --decode [--special] <model.gguf> <id1,id2,...>` / `tokenize --vocab <model.gguf> <id|substring>`
+- `run [--max-tokens N] [--ctx C] [--temp T] [--top-k K] [--top-p P] [--min-p M] [--repeat-penalty R] [--presence-penalty P] [--frequency-penalty F] [--seed S] [--gumbel] [--draft M] [--draft-k K] [--choices A,B,C] [--json-object] [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--stop S] [--save-kv F] [--load-kv F] [--kv-f16] [--opt|--par] [--deterministic] [--plain|--json] <model.gguf> <prompt>`
+- `chat [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--ctx C] [--temp T] [--seed S] [--kv-f16] [--opt|--par] [--plain] <model.gguf>`
+- `bench [--pp N] [--tg M] [--reps R] [--kv-f16] [--opt|--par|--compare] <model.gguf>`
+- `ppl`, `probs [--top-k K] [--logit-lens]`, `embed [--pooling last|mean]`, `diff`, `attn [--layer L] [--head H]`, `eval [--suite FILE]`, `doctor`
+- `agent`, `team [--max-rounds R] [--trace-md FILE]`, `pi`, `graph [--tsv F] [--hops K] [--query Q] [--json]`, `mcp`, `a2a [--card|--serve]`
 
 # Machine-readable RFC 8259 JSON trace:
 fortransformer agent --par --no-think --json /path/to/model.gguf "Compute sqrt(2) with calculator."

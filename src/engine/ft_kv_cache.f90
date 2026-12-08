@@ -281,12 +281,13 @@ contains
     character(len=8) :: magic
     character(len=64) :: file_sha
     integer(int32) :: endian_tag, kv_t, n_lay32, n_kvh32, d_h32, n_used32, n_prompt
+    integer(int64) :: fsize, min_bytes, kv_elem_bytes
     integer :: u, ios
     logical :: ex
 
-    inquire (file=path, exist=ex)
-    if (.not. ex) then
-      status = ft_status_err(FT_ERR_IO, "KV snapshot file not found: " // trim(path))
+    inquire (file=path, exist=ex, size=fsize)
+    if (.not. ex .or. fsize < 96_int64) then
+      status = ft_status_err(FT_ERR_IO, "KV snapshot file missing or truncated: " // trim(path))
       return
     end if
 
@@ -321,9 +322,23 @@ contains
       status = ft_status_err(FT_ERR_FORMAT, "KV snapshot geometry or KV type mismatch")
       return
     end if
-    if (n_used32 < 0_int32 .or. int(n_used32) > cache%n_ctx .or. n_prompt < 0_int32) then
+    if (n_used32 < 0_int32 .or. int(n_used32) > cache%n_ctx .or. &
+        n_prompt < 0_int32 .or. int(n_prompt) > cache%n_ctx) then
       close (u)
       status = ft_status_err(FT_ERR_LIMIT, "KV snapshot exceeds active context length")
+      return
+    end if
+    if (cache%kv_type == FT_KV_F16) then
+      kv_elem_bytes = 4_int64 ! 2B K + 2B V
+    else
+      kv_elem_bytes = 8_int64 ! 4B K + 4B V
+    end if
+    min_bytes = 96_int64 + 4_int64 * int(n_prompt, int64) + &
+                kv_elem_bytes * int(cache%d_h, int64) * int(cache%n_kv_heads, int64) * &
+                int(n_used32, int64) * int(cache%n_layers, int64)
+    if (fsize < min_bytes) then
+      close (u)
+      status = ft_status_err(FT_ERR_IO, "KV snapshot truncated relative to header counts")
       return
     end if
 

@@ -55,7 +55,8 @@ program main
                             ft_kv_cache_load, ft_workspace_init, ft_workspace_free, &
                             ft_forward_token_ref, ft_prefill_ref, &
                             ft_generate_sampled_ref, ft_print_token_trace, &
-                            ft_sha256_file, ft_compiler_version_str, &
+                            ft_sha256_file, ft_sha512_file, ft_sha3_512_file, &
+                            ft_compiler_version_str, &
                             ft_compiler_options_str, &
                             ft_rng_t, ft_rng_seed, ft_sampler_params_t, &
                             ft_sampler_default, &
@@ -88,7 +89,7 @@ program main
     print '(a)', "> still doing your matmuls"
     print '(a)', ""
     print '(a)', "Subcommands:"
-    print '(a)', "  fortransformer info <local-model.gguf>"
+    print '(a)', "  fortransformer info [--sha256|--sha512|--sha3-512] <local-model.gguf>"
     print '(a)', "  fortransformer tokenize [--ids|--count|--decode|--vocab|--file] <model.gguf> <arg>"
     print '(a)', "  fortransformer run [--max-tokens N] [--temp T] [--seed S] [--plain] <model.gguf> <prompt>"
     print '(a)', "  fortransformer chat [--chat chatml|llama3] [--temp T] [--plain] <model.gguf>"
@@ -105,7 +106,7 @@ program main
     print '(a)', "  fortransformer eval [--suite FILE] [--no-think] [--opt|--par] <model.gguf>"
     print '(a)', "  fortransformer mcp [--ctx C] [--opt|--par] [model.gguf]"
     print '(a)', "  fortransformer a2a [--card|--serve] [--ctx C] [--opt|--par] [model.gguf]"
-    print '(a)', "  fortransformer models [--sha256] <file1.gguf> [file2.gguf ...]"
+    print '(a)', "  fortransformer models [--sha256|--sha512|--sha3-512] <file1.gguf> [file2.gguf ...]"
     print '(a)', "  fortransformer doctor"
     print '(a)', "This program never uses the network."
     stop
@@ -157,7 +158,7 @@ program main
     print '(a)', banner()
     print '(a)', "Usage:"
     print '(a)', "  fortransformer info [--split] [--sha256] [--json] <model.gguf>"
-    print '(a)', "  fortransformer models [--sha256] <file1.gguf> [file2.gguf ...]"
+    print '(a)', "  fortransformer models [--sha256|--sha512|--sha3-512] <file1.gguf> [file2.gguf ...]"
     print '(a)', "  fortransformer tokenize [--bos|--no-bos] [--special] [--ids|--count|--file] <model.gguf> <arg>"
     print '(a)', "  fortransformer tokenize --decode [--special] <model.gguf> <id1,id2,...>"
     print '(a)', "  fortransformer tokenize --vocab <model.gguf> <id|substring>"
@@ -204,15 +205,18 @@ contains
     integer, intent(in) :: total_args
     integer :: idx
     integer(int64) :: k, n_ctx_v, n_embd_v, n_lay_v
-    logical :: do_split, do_sha, do_json, fnd
+    logical :: do_split, do_sha, do_sha512, do_sha3, do_json, fnd
     character(len=:), allocatable :: a, model_path, arch_s, name_s
     character(len=64) :: digest
+    character(len=128) :: digest512, digest3
     type(ft_gguf_info_t) :: info
     type(ft_gguf_split_t) :: split_info
     type(ft_status_t) :: st
 
     do_split = .false.
     do_sha = .false.
+    do_sha512 = .false.
+    do_sha3 = .false.
     do_json = .false.
     idx = 2
     do while (idx <= total_args)
@@ -221,6 +225,10 @@ contains
         do_split = .true.; idx = idx + 1
       else if (a == "--sha256") then
         do_sha = .true.; idx = idx + 1
+      else if (a == "--sha512") then
+        do_sha512 = .true.; idx = idx + 1
+      else if (a == "--sha3-512") then
+        do_sha3 = .true.; idx = idx + 1
       else if (a == "--json") then
         do_json = .true.; idx = idx + 1
       else
@@ -243,17 +251,26 @@ contains
         call ft_gguf_get_int64(info, arch_s // ".embedding_length", n_embd_v, fnd)
         call ft_gguf_get_int64(info, arch_s // ".block_count", n_lay_v, fnd)
       end if
-      digest = ""
+      digest = ""; digest512 = ""; digest3 = ""
       if (do_sha) then
         call ft_sha256_file(model_path, digest, st)
         if (.not. ft_is_ok(st)) call fail_status(st)
       end if
-      write (output_unit, '(a,a,a,a,a,a,a,i0,a,i0,a,i0,a,i0,a,i0,a,i0,a,a,a)') &
+      if (do_sha512) then
+        call ft_sha512_file(model_path, digest512, st)
+        if (.not. ft_is_ok(st)) call fail_status(st)
+      end if
+      if (do_sha3) then
+        call ft_sha3_512_file(model_path, digest3, st)
+        if (.not. ft_is_ok(st)) call fail_status(st)
+      end if
+      write (output_unit, '(a,a,a,a,a,a,a,i0,a,i0,a,i0,a,i0,a,i0,a,i0,a,a,a,a,a,a,a)') &
         '{"file":"', ft_json_escape(model_path), '","name":"', ft_json_escape(name_s), &
         '","arch":"', ft_json_escape(arch_s), '","size_bytes":', info%file_size, &
         ',"kv_count":', info%kv_count, ',"tensor_count":', info%tensor_count, &
         ',"context_length":', n_ctx_v, ',"embedding_length":', n_embd_v, &
-        ',"block_count":', n_lay_v, ',"sha256":"', trim(digest), '"}'
+        ',"block_count":', n_lay_v, ',"sha256":"', trim(digest), &
+        '","sha512":"', trim(digest512), '","sha3_512":"', trim(digest3), '"}'
       call ft_gguf_free(info)
       return
     end if
@@ -279,8 +296,20 @@ contains
       if (.not. ft_is_ok(st)) call fail_status(st)
       write (output_unit, '(a,a)') "  sha256         ", digest
     end if
+    if (do_sha512) then
+      call ft_sha512_file(model_path, digest512, st)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+      write (output_unit, '(a,a)') "  sha512         ", digest512
+    end if
+    if (do_sha3) then
+      call ft_sha3_512_file(model_path, digest3, st)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+      write (output_unit, '(a,a)') "  sha3-512       ", digest3
+    end if
     write (output_unit, '(a,a)') "  compiler       ", ft_compiler_version_str()
-    if (do_sha) write (output_unit, '(a,a)') "  flags          ", ft_compiler_options_str()
+    if (do_sha .or. do_sha512 .or. do_sha3) then
+      write (output_unit, '(a,a)') "  flags          ", ft_compiler_options_str()
+    end if
   end subroutine run_info_cmd
 
   subroutine run_tokenize_cmd(total_args)
@@ -2711,23 +2740,28 @@ contains
 
   subroutine run_models_cmd(total_args)
     integer, intent(in) :: total_args
-    integer :: idx, i
-    logical :: do_sha, f1, f2, f3, f4
+    integer :: idx, i, hash_mode
+    logical :: f1, f2, f3, f4
     character(len=:), allocatable :: a, arch, mname
     character(len=28) :: col_name
     character(len=10) :: col_arch
     character(len=12) :: col_exp
     character(len=64) :: sha_hex
+    character(len=128) :: sha512_hex
     integer(int64) :: n_exp, n_used
     type(ft_gguf_info_t) :: info
     type(ft_status_t) :: st
 
-    do_sha = .false.
+    hash_mode = 0 ! 0=none, 1=sha256, 2=sha512 (CNSA 2.0), 3=sha3-512 (FIPS 202)
     idx = 2
     do while (idx <= total_args)
       call get_arg_alloc(idx, a)
       if (a == "--sha256") then
-        do_sha = .true.; idx = idx + 1
+        hash_mode = 1; idx = idx + 1
+      else if (a == "--sha512") then
+        hash_mode = 2; idx = idx + 1
+      else if (a == "--sha3-512") then
+        hash_mode = 3; idx = idx + 1
       else
         exit
       end if
@@ -2759,12 +2793,24 @@ contains
       else
         col_exp = "dense"
       end if
-      if (do_sha) then
+      if (hash_mode == 1) then
         call ft_sha256_file(a, sha_hex, st)
         if (.not. ft_is_ok(st)) sha_hex = "err"
         write (output_unit, '(2x,a28,1x,a10,1x,a12,1x,f8.1,2x,i7,2x,a)') &
           col_name, col_arch, col_exp, real(info%file_size, real64) / 1.0e6_real64, &
           info%tensor_count, sha_hex(1:12)
+      else if (hash_mode == 2) then
+        call ft_sha512_file(a, sha512_hex, st)
+        if (.not. ft_is_ok(st)) sha512_hex = "err"
+        write (output_unit, '(2x,a28,1x,a10,1x,a12,1x,f8.1,2x,i7,2x,a)') &
+          col_name, col_arch, col_exp, real(info%file_size, real64) / 1.0e6_real64, &
+          info%tensor_count, sha512_hex(1:12)
+      else if (hash_mode == 3) then
+        call ft_sha3_512_file(a, sha512_hex, st)
+        if (.not. ft_is_ok(st)) sha512_hex = "err"
+        write (output_unit, '(2x,a28,1x,a10,1x,a12,1x,f8.1,2x,i7,2x,a)') &
+          col_name, col_arch, col_exp, real(info%file_size, real64) / 1.0e6_real64, &
+          info%tensor_count, sha512_hex(1:12)
       else
         write (output_unit, '(2x,a28,1x,a10,1x,a12,1x,f8.1,2x,i7,2x,a)') &
           col_name, col_arch, col_exp, real(info%file_size, real64) / 1.0e6_real64, &
