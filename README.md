@@ -52,7 +52,8 @@ Verified CPU rows were measured on an AMD Ryzen 9 5950X (Linux x86-64 WSL2) and 
 | x86-64 CPU (1T) | `gfortran 16.2.0`, `flang 23.1.7` | `-std=f2018 -O3 -funroll-loops` / `-O3` | **verified** (`gfortran == flang == llama.cpp` R2) |
 | Multi-core CPU (`do concurrent`) | LLVM `flang 23.1.7` | `-O3 -fopenmp -fdo-concurrent-to-openmp=host` | **verified** (up to 16T, `4.1x-6.2x` scaling) |
 | NVIDIA GPU (`do concurrent`) | `nvfortran 26.3-0` | `-O3 -Mnofma -stdpar=gpu -gpu=cc89,mem:managed` | **verified F32 spike on RTX 4090** (`nsys` `2.10x` coalesced speedup; quantized blockers in [#13](https://github.com/pueo-labs/fortransformer/issues/13)) |
-| Coarrays / ARM64 CPU | `gfortran 16`, `ifx`, `nvfortran` | `-fcoarray=lib -lcaf_shmem`; `-parallel`; `-stdpar=multicore` | spike tested (`-fcoarray=single`); host runs planned |
+| macOS arm64 CPU | `gfortran` (Homebrew GCC) | `-std=f2018 -O3 -funroll-loops` | **verified in Release CI** (`v1.0.0-rc3`, 31/31 offline suites + release binary) |
+| Coarrays | `gfortran 16`, `ifx`, `nvfortran` | `-fcoarray=lib -lcaf_shmem`; `-parallel`; `-stdpar=multicore` | spike tested (`-fcoarray=single`); multi-image runs planned |
 | AMD / Intel GPU | `amdflang`, `ifx` | `-fdo-concurrent-to-openmp=device`; `-fopenmp-target-do-concurrent` | open hardware spikes ([#14](https://github.com/pueo-labs/fortransformer/issues/14), [#15](https://github.com/pueo-labs/fortransformer/issues/15)) |
 
 ## Measured highlights
@@ -80,11 +81,11 @@ Curated highlights (max 4 cards; vector SVGs rendered in pure Fortran 2018; full
 
 ![fortransformer Math/AI workbench logit lens, diff, ppl, embed and Dec 2026 SmolLM3-3B parity](docs/screenshots/phase-c-workbench.svg)
 
-![fortransformer pure-Fortran agent harness, Sparse MoE, MCP/A2A, CSR ontology graph and PQC hashing](docs/screenshots/phase-e-f-ecosystem.svg)
+![fortransformer v1.0.0-rc3 Wave 16-18 doctor, Safetensors v1 inspector, FIPS 205 PQC, Q8_0 KV, DeltaNet and Linux/macOS Release CI](docs/screenshots/wave18-rc3-highlights.svg)
 
 ## Quickstart
 
-Requires a Fortran 2018 compiler (`gfortran 15+` or `flang 23+`) and [fpm](https://fpm.fortran-lang.org/) (`0.14.0+`):
+Pre-built Linux x86_64 and macOS arm64 binaries with `SHA256SUMS.txt` are published on [GitHub Releases](https://github.com/pueo-labs/fortransformer/releases). To build from source, use a Fortran 2018 compiler (`gfortran 15+` or `flang 23+`) and [fpm](https://fpm.fortran-lang.org/) (`0.14.0+`):
 
 ```sh
 fpm build
@@ -95,9 +96,11 @@ fpm run
 Common workflows (all 100% offline; full CLI reference and flag catalog in [docs/guide.md](docs/guide.md)):
 
 ```sh
-# Inspect weights with CNSA 2.0 SHA-512 & FIPS 202 SHA3-512, or list a local GGUF folder
+# Inspect GGUF or Safetensors weights with CNSA 2.0 SHA-512 & FIPS 202 SHA3-512, or sign/verify with FIPS 205 SLH-DSA
 fortransformer info --sha256 --sha512 --sha3-512 model.gguf
+fortransformer info --sha256 model.safetensors
 fortransformer models --sha3-512 /path/to/models/*.gguf
+fortransformer sign --passphrase-stdin model.gguf model.ftsig && fortransformer verify --trust-embedded-key model.gguf model.ftsig
 
 # Generate, chat, or decode with logit-level schema constraints (--choices / --json-object / --namelist)
 fortransformer run --par --chat auto --no-think model.gguf "Explain RMSNorm concisely."

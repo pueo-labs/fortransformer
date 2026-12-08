@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="600" viewBox="0 0 820 600">
+  <rect x="1" y="1" width="818" height="598" rx="10" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+  <path d="M11 1 H809 Q819 1 819 11 V38 H1 V11 Q1 1 11 1 Z" fill="#161b22"/>
+  <line x1="1" y1="38" x2="819" y2="38" stroke="#30363d" stroke-width="1"/>
+  <circle cx="22" cy="20" r="5.5" fill="#ff5f56"/>
+  <circle cx="40" cy="20" r="5.5" fill="#ffbd2e"/>
+  <circle cx="58" cy="20" r="5.5" fill="#27c93f"/>
+  <text x="410" y="24" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">fortransformer 1.0.0-rc3: Wave 16-18 PQC, KV-Q8, DeltaNet, Safetensors &amp; Multi-OS CI</text>
+  <text x="20" y="66" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ fortransformer doctor</text>
+  <text x="20" y="86" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  compiler       GCC version 16.2.0   |   STREAM triad=16.94 GB/s   |   F16 LUT=65,536</text>
+  <text x="20" y="106" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  architectures  llama, qwen2, qwen3, smollm3, olmo2, olmoe, qwen3moe, deltanet</text>
+  <text x="20" y="126" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  quant_formats  F32..Q6_K (9 quants); KV: F32, F16, Q8_0 (3.76x); Safetensors v1</text>
+  <text x="20" y="146" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  language_rule  Fortran 2018 only (0 C, 0 OpenMP pragmas, 0 dependencies, 0 network)</text>
+  <text x="20" y="178" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ fortransformer info --sha256 smoke_test.safetensors</text>
+  <text x="20" y="198" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  FORTRANSFORMER SAFETENSORS v1 INSPECTOR (100% STANDARD FORTRAN 2018)</text>
+  <text x="20" y="218" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  layout         size=131 B   header=99 B   data_offset=107   tensors=1   format=pt</text>
+  <text x="20" y="238" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  1  w                          [2,3]              F32                24          107</text>
+  <text x="20" y="258" xml:space="preserve" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  sha256         b6fd98fdb6b842021d4d84d541dd6843171ef57b1979c7d005f8ab144702bee3</text>
+  <text x="20" y="290" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ fpm test --profile strict   &amp;&amp;   flang -O3 -fdo-concurrent-to-openmp=host (4T)</text>
+  <text x="20" y="310" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  test_wave16_pqc_sci: all FIPS 205 SLH-DSA, sci-tools, SHA3 radix KV &amp; namelist passed</text>
+  <text x="20" y="330" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  test_wave17_llama_utils: Q8_0 KV, DRY, XTC, Top-N-Sigma, Mirostat v2, YaRN, imatrix OK</text>
+  <text x="20" y="350" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  test_wave18_hardening_roadmap: DeltaNet, Safetensors, bug-fix &amp; security checks passed</text>
+  <text x="20" y="370" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  language rule checks passed (77 files scanned, 31/31 offline suites PASS)</text>
+  <text x="20" y="402" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ fpm test --flag &quot;-std=f2018 -g -O1 -fcheck=all -fsanitize=address,undefined&quot;</text>
+  <text x="20" y="422" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  ASan + UBSan + -fcheck=all: Wave 17-18, security_fuzz, agent, MCP/A2A PASS (0 errors)</text>
+  <text x="20" y="454" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ gh run view 48062103031   # Release v1.0.0-rc3 (.github/workflows/release.yml)</text>
+  <text x="20" y="474" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  PASS  Build Linux x86_64 release binary (1m4s)   -&gt; fortransformer-linux-x86_64</text>
+  <text x="20" y="494" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  PASS  Build macOS arm64 release binary  (55s)    -&gt; fortransformer-macos-arm64</text>
+  <text x="20" y="514" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  PASS  Publish release checksums         (9s)     -&gt; SHA256SUMS.txt attached</text>
+  <text x="20" y="534" xml:space="preserve" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  samples/maintenance_extract --profile strict + --benchmark: PASS</text>
+  <line x1="20" y1="566" x2="800" y2="566" stroke="#21262d" stroke-width="1"/>
+  <text x="20" y="586" fill="#6e7681" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11">100% Fortran 2018 | gfortran 16.2 + flang 23.1 | Linux x86_64 &amp; macOS arm64 | 31/31 PASS</text>
+</svg>
