@@ -27,7 +27,7 @@ module ft_agent
             ft_agent_result_t, ft_eval_case_t, ft_eval_suite_result_t
   public :: ft_calc_eval, ft_context_init, ft_context_add_msg, &
             ft_context_set_memory, ft_context_get_memory, &
-            ft_context_render_tokens, ft_context_meter, &
+            ft_context_render_tokens, ft_context_meter, ft_cap_tool_output, &
             ft_agent_default_system_prompt, ft_parse_tool_call, &
             ft_agent_exec_tool, ft_agent_run, ft_eval_run_suite, &
             ft_print_agent_report, ft_print_eval_suite_report
@@ -43,15 +43,19 @@ module ft_agent
   end type ft_mem_entry_t
 
   !> Structured agentic context window manager with pinned scratchpad memory
-  !> and deterministic oldest-turn compaction.
+  !> and KV-cache-friendly discrete Epoch-Based compaction.
   type :: ft_context_t
     character(len=:), allocatable :: system_prompt
+    character(len=:), allocatable :: epoch_summary
     integer :: n_msgs = 0
     type(ft_chat_msg_t), allocatable :: msgs(:)
     integer :: n_mem = 0
     type(ft_mem_entry_t) :: mem(FT_AGENT_MAX_MEM)
     integer :: n_compactions = 0
     integer :: n_dropped_turns = 0
+    integer :: epoch_num = 0
+    real(real64) :: compact_watermark = 0.85_real64
+    integer :: max_tool_output_chars = 1024
   end type ft_context_t
 
   type :: ft_tool_call_t
@@ -479,10 +483,14 @@ contains
     else
       ctx%system_prompt = ft_agent_default_system_prompt()
     end if
+    ctx%epoch_summary = ""
     ctx%n_msgs = 0
     ctx%n_mem = 0
     ctx%n_compactions = 0
     ctx%n_dropped_turns = 0
+    ctx%epoch_num = 0
+    ctx%compact_watermark = 0.85_real64
+    ctx%max_tool_output_chars = 1024
   end subroutine ft_context_init
 
   subroutine ft_context_add_msg(ctx, role, content)
@@ -555,8 +563,31 @@ contains
     write (bar, '(a,a,a,i5,a,i5,a,f5.1,a)') "[", cells, "] ", used, "/", lim_eff, " (", pct, "%)"
   end function ft_context_meter
 
+  !> Deterministically cap verbose tool outputs using head+tail budgeting so
+  !> tool results never explode context or bust downstream KV cache blocks.
+  pure function ft_cap_tool_output(raw, max_chars) result(out)
+    character(len=*), intent(in) :: raw
+    integer, intent(in) :: max_chars
+    character(len=:), allocatable :: out
+    integer :: n, lim, head_n, tail_n, omitted
+    character(len=48) :: mid
+
+    n = len(raw)
+    lim = max(64, max_chars)
+    if (n <= lim) then
+      out = raw
+      return
+    end if
+    head_n = max(16, (lim - 32) / 2)
+    tail_n = max(16, lim - 32 - head_n)
+    omitted = max(0, n - head_n - tail_n)
+    write (mid, '(a,i0,a)') " [... ", omitted, " chars omitted ...] "
+    out = raw(1:head_n) // trim(mid) // raw(n - tail_n + 1:n)
+  end function ft_cap_tool_output
+
   !> Render context turns + pinned memory into chat-formatted token IDs,
-  !> compacting oldest non-system turns cleanly when approaching ctx_limit.
+  !> applying KV-cache-friendly discrete Epoch-Based compaction when crossing
+  !> the watermark or exceeding the hard context budget.
   subroutine ft_context_render_tokens(ctx, tok, chat_fmt, no_think, ctx_limit, reserve_gen, &
                                       ids, compacted, status)
     type(ft_context_t), intent(inout) :: ctx
@@ -567,14 +598,15 @@ contains
     logical, intent(out) :: compacted
     type(ft_status_t), intent(out) :: status
     type(ft_chat_msg_t), allocatable :: full_msgs(:), shrunk(:)
-    character(len=:), allocatable :: sys_text
-    character(len=32) :: num_s
-    integer :: i, fmt_eff, budget
+    character(len=:), allocatable :: sys_text, snippet
+    character(len=32) :: num_s, ep_s
+    integer :: i, fmt_eff, budget, wm_budget, drop_n, k
 
     compacted = .false.
     fmt_eff = chat_fmt
     if (fmt_eff == FT_CHAT_AUTO) fmt_eff = ft_chat_detect_template(tok)
     budget = max(32, ctx_limit - max(16, reserve_gen))
+    wm_budget = max(32, int(real(budget, real64) * min(1.0_real64, max(0.5_real64, ctx%compact_watermark))))
 
     do
       sys_text = ctx%system_prompt
@@ -585,9 +617,13 @@ contains
         end do
       end if
       if (ctx%n_dropped_turns > 0) then
+        write (ep_s, '(i0)') ctx%epoch_num
         write (num_s, '(i0)') ctx%n_dropped_turns
-        sys_text = sys_text // new_line('a') // "[Context compacted: " // trim(num_s) // &
-                   " earliest turns omitted]"
+        sys_text = sys_text // new_line('a') // "[Epoch " // trim(ep_s) // &
+                   " summary (" // trim(num_s) // " turns archived)]"
+        if (allocated(ctx%epoch_summary)) then
+          if (len(ctx%epoch_summary) > 0) sys_text = sys_text // " " // ctx%epoch_summary
+        end if
       end if
 
       allocate (full_msgs(1 + ctx%n_msgs))
@@ -602,14 +638,26 @@ contains
       deallocate (full_msgs)
       if (.not. ft_is_ok(status)) return
 
-      if (size(ids) <= budget .or. ctx%n_msgs <= 1) exit
+      if ((size(ids) <= budget .and. (compacted .or. size(ids) <= wm_budget)) .or. ctx%n_msgs <= 1) exit
 
-      ! Drop oldest conversation turn and re-render
-      allocate (shrunk(ctx%n_msgs - 1))
-      shrunk(1:ctx%n_msgs - 1) = ctx%msgs(2:ctx%n_msgs)
+      ! Discrete Epoch Cut: archive oldest batch in one clean cut instead of rolling mutation
+      drop_n = max(1, ctx%n_msgs / 2)
+      if (drop_n >= ctx%n_msgs) drop_n = ctx%n_msgs - 1
+      if (.not. compacted) ctx%epoch_num = ctx%epoch_num + 1
+      do k = 1, drop_n
+        snippet = ctx%msgs(k)%role // ":" // ctx%msgs(k)%content(1:min(48, len(ctx%msgs(k)%content)))
+        if (.not. allocated(ctx%epoch_summary)) ctx%epoch_summary = ""
+        if (len(ctx%epoch_summary) < 240) then
+          if (len(ctx%epoch_summary) > 0) ctx%epoch_summary = ctx%epoch_summary // " | "
+          ctx%epoch_summary = ctx%epoch_summary // snippet
+        end if
+      end do
+
+      allocate (shrunk(ctx%n_msgs - drop_n))
+      shrunk(1:ctx%n_msgs - drop_n) = ctx%msgs(drop_n + 1:ctx%n_msgs)
       call move_alloc(shrunk, ctx%msgs)
-      ctx%n_msgs = ctx%n_msgs - 1
-      ctx%n_dropped_turns = ctx%n_dropped_turns + 1
+      ctx%n_msgs = ctx%n_msgs - drop_n
+      ctx%n_dropped_turns = ctx%n_dropped_turns + drop_n
       compacted = .true.
     end do
     if (compacted) ctx%n_compactions = ctx%n_compactions + 1
@@ -745,11 +793,17 @@ contains
 
   pure logical function path_is_safe_relative(p)
     character(len=*), intent(in) :: p
+    integer :: i, c
     path_is_safe_relative = .false.
     if (len_trim(p) == 0) return
     if (index(p, "..") > 0) return
-    if (p(1:1) == "/" .or. p(1:1) == "\") return
+    if (index(p, "\") > 0) return
+    if (p(1:1) == "/" .or. p(1:1) == "~") return
     if (index(p, ":") > 0) return
+    do i = 1, len_trim(p)
+      c = iachar(p(i:i))
+      if (c < 32 .or. c == 127) return
+    end do
     path_is_safe_relative = .true.
   end function path_is_safe_relative
 
@@ -842,7 +896,7 @@ contains
           return
         end if
       end if
-      result_text = fbuf
+      result_text = ft_cap_tool_output(fbuf, ctx%max_tool_output_chars)
       ok = .true.
 
     case ("model_info")

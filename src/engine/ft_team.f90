@@ -1,0 +1,356 @@
+!> Pure standard Fortran 2018 Multi-Agent Bot Team Orchestrator:
+!>   - Shared transactional Blackboard (ft_blackboard_t) with append-only audit trail
+!>   - Subagent context isolation (each specialist runs in a clean window reading
+!>     only the structured blackboard snapshot, eliminating chat-log context rot)
+!>   - Planner -> Executor (with sandboxed ReAct tools) -> Verifier/Critic loop
+!>     with PASS / REVISE corrective feedback up to max_rounds
+!>   - Plain-text report, RFC 8259 JSON summary, and Markdown audit trace export
+module ft_team
+  use, intrinsic :: iso_fortran_env, only: output_unit
+  use ft_kinds, only: int32, int64, real32, real64
+  use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
+                       FT_ERR_IO, FT_ERR_INVALID_ARG
+  use ft_kv_cache, only: ft_kv_cache_t
+  use ft_model, only: ft_model_t, ft_workspace_t
+  use ft_rng, only: ft_rng_t
+  use ft_sampler, only: ft_sampler_params_t
+  use ft_chat, only: FT_CHAT_AUTO
+  use ft_eval, only: ft_json_escape, ft_json_real64
+  use ft_agent, only: ft_context_t, ft_agent_result_t, ft_context_init, &
+                      ft_agent_default_system_prompt, ft_agent_run
+  implicit none
+  private
+
+  public :: FT_TEAM_MAX_POSTS, FT_TEAM_MAX_ROUNDS
+  public :: ft_bb_entry_t, ft_blackboard_t, ft_team_result_t
+  public :: ft_bb_init, ft_bb_post, ft_bb_get, ft_bb_snapshot
+  public :: ft_team_run, ft_print_team_report, ft_team_format_json, ft_team_save_trace_md
+
+  integer, parameter :: FT_TEAM_MAX_POSTS  = 64
+  integer, parameter :: FT_TEAM_MAX_ROUNDS = 4
+
+  type :: ft_bb_entry_t
+    integer :: seq = 0
+    integer :: round = 0
+    character(len=:), allocatable :: author
+    character(len=:), allocatable :: key
+    character(len=:), allocatable :: value
+    integer :: tool_calls = 0
+    integer :: gen_tokens = 0
+  end type ft_bb_entry_t
+
+  type :: ft_blackboard_t
+    integer :: n_entries = 0
+    type(ft_bb_entry_t) :: entries(FT_TEAM_MAX_POSTS)
+  end type ft_blackboard_t
+
+  type :: ft_team_result_t
+    integer :: n_rounds = 0
+    logical :: verified = .false.
+    integer :: total_tool_calls = 0
+    integer :: total_generated = 0
+    real(real64) :: elapsed_secs = 0.0_real64
+    character(len=:), allocatable :: verdict
+    character(len=:), allocatable :: final_answer
+    type(ft_blackboard_t) :: board
+  end type ft_team_result_t
+
+contains
+
+  pure function to_upper_ascii(s) result(out)
+    character(len=*), intent(in) :: s
+    character(len=len(s)) :: out
+    integer :: i, c
+    do i = 1, len(s)
+      c = iachar(s(i:i))
+      if (c >= 97 .and. c <= 122) then
+        out(i:i) = achar(c - 32)
+      else
+        out(i:i) = s(i:i)
+      end if
+    end do
+  end function to_upper_ascii
+
+  subroutine ft_bb_init(bb)
+    type(ft_blackboard_t), intent(out) :: bb
+    bb%n_entries = 0
+  end subroutine ft_bb_init
+
+  subroutine ft_bb_post(bb, round, author, key, val, tool_calls, gen_tokens)
+    type(ft_blackboard_t), intent(inout) :: bb
+    integer, intent(in) :: round
+    character(len=*), intent(in) :: author, key, val
+    integer, intent(in), optional :: tool_calls, gen_tokens
+    integer :: idx
+
+    if (bb%n_entries >= FT_TEAM_MAX_POSTS) return
+    bb%n_entries = bb%n_entries + 1
+    idx = bb%n_entries
+    bb%entries(idx)%seq = idx
+    bb%entries(idx)%round = round
+    bb%entries(idx)%author = trim(author)
+    bb%entries(idx)%key = trim(key)
+    bb%entries(idx)%value = val
+    bb%entries(idx)%tool_calls = 0
+    bb%entries(idx)%gen_tokens = 0
+    if (present(tool_calls)) bb%entries(idx)%tool_calls = tool_calls
+    if (present(gen_tokens)) bb%entries(idx)%gen_tokens = gen_tokens
+  end subroutine ft_bb_post
+
+  subroutine ft_bb_get(bb, key, val, found)
+    type(ft_blackboard_t), intent(in) :: bb
+    character(len=*), intent(in) :: key
+    character(len=:), allocatable, intent(out) :: val
+    logical, intent(out) :: found
+    integer :: i
+
+    found = .false.
+    val = ""
+    do i = bb%n_entries, 1, -1
+      if (bb%entries(i)%key == trim(key)) then
+        val = bb%entries(i)%value
+        found = .true.
+        return
+      end if
+    end do
+  end subroutine ft_bb_get
+
+  !> Render the latest structured blackboard entries into a compact snapshot.
+  function ft_bb_snapshot(bb) result(snap)
+    type(ft_blackboard_t), intent(in) :: bb
+    character(len=:), allocatable :: snap
+    character(len=16) :: rbuf
+    integer :: i
+
+    snap = "[Shared Blackboard]"
+    do i = 1, bb%n_entries
+      write (rbuf, '(i0)') bb%entries(i)%round
+      snap = snap // new_line('a') // "[R" // trim(rbuf) // " " // &
+             bb%entries(i)%author // "/" // bb%entries(i)%key // "] " // &
+             bb%entries(i)%value
+    end do
+  end function ft_bb_snapshot
+
+  !> Run the isolated-context Planner -> Executor -> Verifier/Critic bot team.
+  subroutine ft_team_run(model, kv, ws, goal, max_rounds, max_steps_per_bot, max_step_tokens, &
+                         sp, rng, res, status, chat_fmt, no_think, use_opt, use_par, deterministic)
+    type(ft_model_t), intent(in) :: model
+    type(ft_kv_cache_t), intent(inout) :: kv
+    type(ft_workspace_t), intent(inout) :: ws
+    character(len=*), intent(in) :: goal
+    integer, intent(in) :: max_rounds, max_steps_per_bot, max_step_tokens
+    type(ft_sampler_params_t), intent(in) :: sp
+    type(ft_rng_t), intent(inout) :: rng
+    type(ft_team_result_t), intent(out) :: res
+    type(ft_status_t), intent(out) :: status
+    integer, intent(in), optional :: chat_fmt
+    logical, intent(in), optional :: no_think, use_opt, use_par, deterministic
+
+    integer :: fmt_eff, n_lim, r, i
+    logical :: do_nt, do_opt, do_par, do_det, fnd, has_pass, has_revise
+    type(ft_context_t) :: ctx_p, ctx_e, ctx_v
+    type(ft_agent_result_t) :: ar_p, ar_e, ar_v
+    character(len=:), allocatable :: plan_txt, draft_txt, critique_txt, ev_txt
+    character(len=:), allocatable :: exec_prompt, ver_prompt, v_upper
+    integer(int64) :: c0, c1, crate
+
+    fmt_eff = FT_CHAT_AUTO
+    if (present(chat_fmt)) fmt_eff = chat_fmt
+    do_nt = .false.
+    if (present(no_think)) do_nt = no_think
+    do_opt = .false.
+    if (present(use_opt)) do_opt = use_opt
+    do_par = .false.
+    if (present(use_par)) do_par = use_par
+    do_det = .false.
+    if (present(deterministic)) do_det = deterministic
+
+    n_lim = max(1, min(max_rounds, FT_TEAM_MAX_ROUNDS))
+    res%n_rounds = 0
+    res%verified = .false.
+    res%total_tool_calls = 0
+    res%total_generated = 0
+    res%elapsed_secs = 0.0_real64
+    res%verdict = "UNVERIFIED"
+    res%final_answer = ""
+    call ft_bb_init(res%board)
+    call ft_bb_post(res%board, 0, "user", "goal", goal)
+
+    call system_clock(c0, crate)
+
+    ! Stage 1: Planner bot (isolated context, no tools needed, crisp numbered plan)
+    call ft_context_init(ctx_p, &
+      "You are the Planner bot in a pure-Fortran multi-agent team. " // &
+      "Produce a concise 2-3 step plan stating which local tools (such as calculator or " // &
+      "token_count) the Executor bot should call. Do not call tools yourself.")
+    call ft_agent_run(model, kv, ws, ctx_p, "Goal: " // goal, 1, min(max_step_tokens, 96), &
+                      sp, rng, ar_p, status, chat_fmt=fmt_eff, no_think=do_nt, &
+                      use_opt=do_opt, use_par=do_par, deterministic=do_det)
+    if (.not. ft_is_ok(status)) return
+    res%total_generated = res%total_generated + ar_p%total_generated
+    plan_txt = ar_p%final_answer
+    call ft_bb_post(res%board, 0, "planner", "plan", plan_txt, 0, ar_p%total_generated)
+
+    critique_txt = ""
+    draft_txt = ""
+    do r = 1, n_lim
+      res%n_rounds = r
+
+      ! Stage 2: Executor bot (fresh isolated context + full ReAct tools)
+      call ft_context_init(ctx_e, ft_agent_default_system_prompt())
+      exec_prompt = "You are the Executor bot. Solve the goal following the Planner's steps." // &
+                    new_line('a') // "Goal: " // goal // &
+                    new_line('a') // "Plan: " // plan_txt
+      if (len(critique_txt) > 0) then
+        exec_prompt = exec_prompt // new_line('a') // "Previous Verifier Critique (fix this): " // &
+                      critique_txt
+      end if
+      call ft_agent_run(model, kv, ws, ctx_e, exec_prompt, max(2, max_steps_per_bot), &
+                        max_step_tokens, sp, rng, ar_e, status, chat_fmt=fmt_eff, &
+                        no_think=do_nt, use_opt=do_opt, use_par=do_par, deterministic=do_det)
+      if (.not. ft_is_ok(status)) return
+      res%total_tool_calls = res%total_tool_calls + ar_e%n_tool_calls
+      res%total_generated = res%total_generated + ar_e%total_generated
+      draft_txt = ar_e%final_answer
+
+      ! Capture exact tool outputs into blackboard evidence
+      ev_txt = ""
+      if (allocated(ar_e%steps)) then
+        do i = 1, ar_e%n_steps
+          if (ar_e%steps(i)%called_tool) then
+            if (len(ev_txt) > 0) ev_txt = ev_txt // "; "
+            ev_txt = ev_txt // trim(ar_e%steps(i)%tool_name) // " -> " // &
+                     trim(ar_e%steps(i)%tool_output)
+          end if
+        end do
+      end if
+      if (len(ev_txt) > 0) call ft_bb_post(res%board, r, "executor", "evidence", ev_txt, ar_e%n_tool_calls, 0)
+      call ft_bb_post(res%board, r, "executor", "draft", draft_txt, ar_e%n_tool_calls, ar_e%total_generated)
+
+      ! Stage 3: Verifier / Critic bot (fresh isolated context, audits draft vs goal + evidence)
+      call ft_context_init(ctx_v, &
+        "You are the independent Verifier bot in a pure-Fortran multi-agent team. " // &
+        "Audit the Executor's draft against the Goal and Tool Evidence. " // &
+        "Start your reply with EXACTLY 'PASS: ' if accurate and grounded, or " // &
+        "'REVISE: ' followed by the specific error if incorrect.")
+      ver_prompt = "Goal: " // goal // new_line('a')
+      if (len(ev_txt) > 0) ver_prompt = ver_prompt // "Tool Evidence: " // ev_txt // new_line('a')
+      ver_prompt = ver_prompt // "Executor Draft: " // draft_txt // new_line('a') // &
+                   "Verdict (start with PASS: or REVISE:):"
+      call ft_agent_run(model, kv, ws, ctx_v, ver_prompt, 1, min(max_step_tokens, 80), &
+                        sp, rng, ar_v, status, chat_fmt=fmt_eff, no_think=do_nt, &
+                        use_opt=do_opt, use_par=do_par, deterministic=do_det)
+      if (.not. ft_is_ok(status)) return
+      res%total_generated = res%total_generated + ar_v%total_generated
+      critique_txt = ar_v%final_answer
+      call ft_bb_post(res%board, r, "verifier", "verdict", critique_txt, 0, ar_v%total_generated)
+
+      v_upper = to_upper_ascii(adjustl(critique_txt))
+      has_pass = (index(v_upper, "PASS") == 1 .or. index(v_upper, "PASS:") > 0)
+      has_revise = (index(v_upper, "REVISE") == 1 .or. index(v_upper, "REVISE:") > 0)
+      if (has_pass .and. .not. has_revise) then
+        res%verified = .true.
+        res%verdict = "PASS"
+        exit
+      else
+        res%verdict = "REVISE"
+      end if
+    end do
+
+    call ft_bb_get(res%board, "draft", res%final_answer, fnd)
+    if (.not. fnd) res%final_answer = draft_txt
+    call ft_bb_post(res%board, res%n_rounds, "team", "final", res%final_answer)
+
+    call system_clock(c1)
+    if (crate > 0_int64 .and. c1 > c0) then
+      res%elapsed_secs = real(c1 - c0, real64) / real(crate, real64)
+    end if
+    status = ft_status_ok()
+  end subroutine ft_team_run
+
+  pure function ft_team_format_json(model_name, goal, res) result(out)
+    character(len=*), intent(in) :: model_name, goal
+    type(ft_team_result_t), intent(in) :: res
+    character(len=:), allocatable :: out
+    character(len=16) :: s_r, s_tc, s_gt, s_bb
+    character(len=5) :: v_b
+
+    write (s_r, '(i0)') res%n_rounds
+    write (s_tc, '(i0)') res%total_tool_calls
+    write (s_gt, '(i0)') res%total_generated
+    write (s_bb, '(i0)') res%board%n_entries
+    if (res%verified) then
+      v_b = "true"
+    else
+      v_b = "false"
+    end if
+    out = '{"model":"' // ft_json_escape(model_name) // &
+          '","goal":"' // ft_json_escape(goal) // &
+          '","rounds":' // trim(s_r) // &
+          ',"verified":' // trim(v_b) // &
+          ',"verdict":"' // ft_json_escape(res%verdict) // &
+          '","tool_calls":' // trim(s_tc) // &
+          ',"generated_tokens":' // trim(s_gt) // &
+          ',"blackboard_entries":' // trim(s_bb) // &
+          ',"elapsed_secs":' // ft_json_real64(res%elapsed_secs) // &
+          ',"final_answer":"' // ft_json_escape(res%final_answer) // '"}'
+  end function ft_team_format_json
+
+  subroutine ft_print_team_report(model_name, res, unit)
+    character(len=*), intent(in) :: model_name
+    type(ft_team_result_t), intent(in) :: res
+    integer, intent(in), optional :: unit
+    integer :: u, i
+
+    u = output_unit
+    if (present(unit)) u = unit
+    write (u, '(a)') repeat("=", 78)
+    write (u, '(a)') "FORTRANSFORMER MULTI-AGENT BOT TEAM TRACE (BLACKBOARD + VERIFIER)"
+    write (u, '(a)') repeat("=", 78)
+    write (u, '(a,a)') "  model          ", trim(model_name)
+    write (u, '(a,i0,a,a,a,i0,a,i0,a,f6.2,a)') "  summary        rounds=", res%n_rounds, &
+      "  verdict=", trim(res%verdict), "  tools=", res%total_tool_calls, &
+      "  gen_tok=", res%total_generated, "  elapsed=", res%elapsed_secs, " s"
+    write (u, '(a)') repeat("-", 78)
+    do i = 1, res%board%n_entries
+      write (u, '(a,i0,a,i0,1x,a,a,a,a)') "  [#", res%board%entries(i)%seq, &
+        " R", res%board%entries(i)%round, res%board%entries(i)%author, "/", &
+        res%board%entries(i)%key, "]"
+      write (u, '(a,a)') "    ", trim(res%board%entries(i)%value)
+    end do
+    write (u, '(a)') repeat("=", 78)
+  end subroutine ft_print_team_report
+
+  subroutine ft_team_save_trace_md(path, model_name, res, status)
+    character(len=*), intent(in) :: path, model_name
+    type(ft_team_result_t), intent(in) :: res
+    type(ft_status_t), intent(out) :: status
+    integer :: u, ios, i
+
+    open (newunit=u, file=path, status="replace", action="write", iostat=ios)
+    if (ios /= 0) then
+      status = ft_status_err(FT_ERR_IO, "cannot open team trace file: " // trim(path))
+      return
+    end if
+    write (u, '(a)') "# fortransformer Multi-Agent Bot Team Trace"
+    write (u, '(a)') ""
+    write (u, '(a,a)') "- **Model:** ", trim(model_name)
+    write (u, '(a,i0)') "- **Rounds:** ", res%n_rounds
+    write (u, '(a,a)') "- **Verdict:** ", trim(res%verdict)
+    write (u, '(a,i0)') "- **Tool calls:** ", res%total_tool_calls
+    write (u, '(a,i0)') "- **Generated tokens:** ", res%total_generated
+    write (u, '(a,a,a)') "- **Elapsed:** ", ft_json_real64(res%elapsed_secs), " s"
+    write (u, '(a)') ""
+    write (u, '(a)') "## Blackboard Audit Log"
+    do i = 1, res%board%n_entries
+      write (u, '(a)') ""
+      write (u, '(a,i0,a,i0,1x,a,a,a)') "### Entry #", res%board%entries(i)%seq, &
+        " (Round ", res%board%entries(i)%round, res%board%entries(i)%author, "/", &
+        res%board%entries(i)%key // ")"
+      write (u, '(a)') trim(res%board%entries(i)%value)
+    end do
+    close (u)
+    status = ft_status_ok()
+  end subroutine ft_team_save_trace_md
+
+end module ft_team

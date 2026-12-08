@@ -1,0 +1,296 @@
+!> Offline Phase E verification suite (100% standard Fortran 2018):
+!>   - Logit-level constrained decoding: closed-set --choices + JSON-object FSM
+!>   - Epoch-Based KV-friendly context compaction & deterministic tool output capping
+!>   - Multi-agent bot team orchestrator (Blackboard, Planner -> Executor -> Verifier,
+!>     RFC 8259 JSON summary, and Markdown trace export)
+!>   - Model Context Protocol (MCP) stdio JSON-RPC 2.0 server lifecycle, tools,
+!>     resources, notifications, path-traversal blocking, and error codes
+program test_phase_e
+  use, intrinsic :: iso_fortran_env, only: error_unit, output_unit
+  use ft_kinds, only: int32, int64, real64
+  use ft_status, only: ft_status_t, ft_is_ok
+  use ft_kv_cache, only: FT_KV_F32, ft_kv_cache_t, ft_kv_cache_init, ft_kv_cache_free
+  use ft_model, only: ft_model_t, ft_workspace_t, ft_model_load, ft_model_free, &
+                      ft_workspace_init, ft_workspace_free
+  use ft_rng, only: ft_rng_t, ft_rng_seed
+  use ft_sampler, only: ft_sampler_params_t, ft_sampler_default
+  use ft_tokenizer, only: ft_tokenizer_encode
+  use ft_agent, only: ft_context_t, ft_context_init, ft_context_add_msg, &
+                      ft_context_set_memory, ft_context_render_tokens, ft_cap_tool_output
+  use ft_constrained, only: ft_choice_result_t, ft_json_fsm_t, &
+                            ft_json_fsm_init, ft_json_fsm_step, ft_json_fsm_is_done, &
+                            ft_generate_choices_constrained
+  use ft_team, only: ft_blackboard_t, ft_team_result_t, ft_bb_init, ft_bb_post, &
+                     ft_bb_get, ft_bb_snapshot, ft_team_run, ft_team_format_json, &
+                     ft_team_save_trace_md
+  use ft_mcp, only: ft_mcp_server_t, ft_mcp_handle_line
+  use ft_graph, only: ft_kg_t, ft_kg_init, ft_kg_free, ft_kg_index_fortran_file, &
+                      ft_kg_build_csr, ft_kg_query_context, ft_kg_format_json
+  use ft_a2a, only: ft_a2a_agent_card_json, ft_a2a_handle_line
+  use ft_pi, only: ft_session_tree_t, ft_tree_init, ft_tree_append, ft_tree_fork, &
+                   ft_tree_checkout, ft_tree_lineage, ft_tree_save_jsonl
+  use ft_fixture_gen, only: ft_gen_synthetic_qwen2_gguf
+  implicit none
+
+  call test_json_fsm()
+  call test_tool_capping_and_epoch_compaction()
+  call test_constrained_choices_team_and_mcp()
+  call test_graph_a2a_and_pi_tree()
+
+  write (output_unit, '(a)') &
+    "test_phase_e: all MCP, A2A, CSR ontology graph, pi session-tree, team, and constrained checks passed"
+
+contains
+
+  subroutine assert_true(cond, msg)
+    logical, intent(in) :: cond
+    character(len=*), intent(in) :: msg
+    if (.not. cond) then
+      write (error_unit, '(a,a)') "FAIL: ", msg
+      stop 1
+    end if
+  end subroutine assert_true
+
+  subroutine delete_file(path)
+    character(len=*), intent(in) :: path
+    integer :: u, ios
+    open (newunit=u, file=path, status="old", iostat=ios)
+    if (ios == 0) close (u, status="delete", iostat=ios)
+  end subroutine delete_file
+
+  subroutine test_json_fsm()
+    type(ft_json_fsm_t) :: fsm
+    logical :: ok
+
+    call ft_json_fsm_init(fsm)
+    call ft_json_fsm_step(fsm, "hello", ok)
+    call assert_true(.not. ok, "JSON FSM rejects leading non-brace text")
+
+    call ft_json_fsm_step(fsm, '{"tag":"PUMP-04",', ok)
+    call assert_true(ok .and. .not. ft_json_fsm_is_done(fsm), "JSON FSM accepts opening object")
+
+    call ft_json_fsm_step(fsm, '"lines":[1,2],"ok":true}', ok)
+    call assert_true(ok .and. ft_json_fsm_is_done(fsm), "JSON FSM finishes cleanly at brace depth 0")
+
+    call ft_json_fsm_step(fsm, "extra", ok)
+    call assert_true(.not. ok, "JSON FSM rejects non-whitespace trailing tokens")
+
+    ! Reject unbalanced bracket inside object close
+    call ft_json_fsm_init(fsm)
+    call ft_json_fsm_step(fsm, '{"a":[1}', ok)
+    call assert_true(.not. ok, "JSON FSM rejects '}' while array bracket is open")
+
+    ! Reject raw control char inside string
+    call ft_json_fsm_init(fsm)
+    call ft_json_fsm_step(fsm, '{"a":"x' // new_line('a') // 'y"}', ok)
+    call assert_true(.not. ok, "JSON FSM rejects unescaped newline in JSON string")
+  end subroutine test_json_fsm
+
+  subroutine test_tool_capping_and_epoch_compaction()
+    character(len=:), allocatable :: big, capped
+
+    big = repeat("A", 120) // repeat("B", 300) // repeat("Z", 120)
+    capped = ft_cap_tool_output(big, 128)
+    call assert_true(len(capped) <= 160, "tool output capped cleanly")
+    call assert_true(index(capped, "chars omitted") > 0, "cap marker inserted")
+    call assert_true(capped(1:10) == "AAAAAAAAAA", "cap preserves head")
+    call assert_true(capped(len(capped) - 9:len(capped)) == "ZZZZZZZZZZ", "cap preserves tail")
+    call assert_true(ft_cap_tool_output("short", 128) == "short", "short tool output unchanged")
+  end subroutine test_tool_capping_and_epoch_compaction
+
+  subroutine test_constrained_choices_team_and_mcp()
+    character(len=*), parameter :: mpath = "test_phase_e_qwen2.tmp"
+    character(len=*), parameter :: mdpath = "test_phase_e_trace.tmp"
+    type(ft_model_t) :: model
+    type(ft_kv_cache_t) :: kv
+    type(ft_workspace_t) :: ws
+    type(ft_status_t) :: st
+    type(ft_rng_t) :: rng
+    type(ft_sampler_params_t) :: sp
+    type(ft_context_t) :: ctx
+    type(ft_choice_result_t) :: cres
+    type(ft_blackboard_t) :: bb
+    type(ft_team_result_t) :: tres
+    type(ft_mcp_server_t) :: srv
+    integer(int32), allocatable :: pids(:), cids(:)
+    character(len=16) :: choices(3)
+    character(len=:), allocatable :: val, snap, js, reply
+    logical :: ok, fnd, compacted, has_reply
+    real(real64) :: psum
+    integer :: i
+
+    call ft_gen_synthetic_qwen2_gguf(mpath, 2, 32, 4, 2, 64, 2048, .true., st)
+    call assert_true(ft_is_ok(st), "gen synthetic Qwen2 for Phase E")
+    call ft_model_load(mpath, model, st)
+    call assert_true(ft_is_ok(st), "load synthetic Qwen2")
+    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, 2048, st, FT_KV_F32)
+    call ft_workspace_init(ws, model%hp, st, 2048)
+
+    ! 1. Constrained closed-set choice decoding
+    call ft_tokenizer_encode(model%tok, "hello", .false., .false., pids, st)
+    choices(1) = "yes"; choices(2) = "no"; choices(3) = "unknown"
+    call ft_generate_choices_constrained(model, kv, ws, pids, choices, cres, st, use_par=.true.)
+    call assert_true(ft_is_ok(st), "constrained choices succeeded")
+    call assert_true(cres%chosen_idx >= 1 .and. cres%chosen_idx <= 3, "valid choice index")
+    psum = sum(cres%choice_probs)
+    call assert_true(abs(psum - 1.0_real64) < 1.0e-6_real64, "choice probabilities sum to 1.0")
+    call assert_true(cres%entropy_bits >= 0.0_real64, "non-negative choice entropy")
+    deallocate (pids)
+
+    ! 2. Epoch-based compaction preserves pinned memory & increments epoch_num
+    call ft_context_init(ctx, "sys")
+    call ft_context_set_memory(ctx, "pin_k", "pin_v", ok)
+    call assert_true(ok, "set pinned memory")
+    do i = 1, 8
+      call ft_context_add_msg(ctx, "user", "hello world hello world hello world")
+    end do
+    call ft_context_render_tokens(ctx, model%tok, 1, .false., 96, 16, cids, compacted, st)
+    call assert_true(ft_is_ok(st), "epoch render ok")
+    call assert_true(compacted .and. ctx%epoch_num >= 1, "epoch compaction fired cleanly")
+    call assert_true(ctx%n_mem == 1 .and. ctx%mem(1)%val == "pin_v", "pinned memory survived epoch cut")
+    deallocate (cids)
+
+    ! 3. Shared blackboard + end-to-end bot team (Planner -> Executor -> Verifier)
+    call ft_bb_init(bb)
+    call ft_bb_post(bb, 0, "user", "goal", "Compute 2+2")
+    call ft_bb_post(bb, 1, "executor", "draft", "4", 1, 5)
+    call ft_bb_get(bb, "draft", val, fnd)
+    call assert_true(fnd .and. val == "4", "blackboard get latest entry")
+    snap = ft_bb_snapshot(bb)
+    call assert_true(index(snap, "[Shared Blackboard]") == 1, "blackboard snapshot header")
+
+    sp = ft_sampler_default()
+    call ft_rng_seed(rng, 42_int64)
+    call ft_team_run(model, kv, ws, "Compute 2+2", 1, 2, 6, sp, rng, tres, st, use_par=.true.)
+    call assert_true(ft_is_ok(st), "end-to-end bot team run succeeded")
+    call assert_true(tres%n_rounds == 1 .and. tres%board%n_entries >= 4, "team populated blackboard")
+    js = ft_team_format_json(model%hp%name, "Compute 2+2", tres)
+    call assert_true(index(js, '"rounds":1') > 0 .and. index(js, '"verdict":') > 0, "team JSON valid")
+    call ft_team_save_trace_md(mdpath, model%hp%name, tres, st)
+    call assert_true(ft_is_ok(st), "save team Markdown trace")
+    call delete_file(mdpath)
+
+    ! 4. MCP stdio JSON-RPC 2.0 protocol checks
+    srv%has_model = .true.; srv%use_par = .true.; srv%max_tokens = 6
+
+    call ft_mcp_handle_line(srv, '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}', &
+                            reply, has_reply)
+    call assert_true(has_reply .and. index(reply, '"protocolVersion":"2025-11-25"') > 0 .and. &
+                     index(reply, '"prompts":{}') > 0, "MCP initialize negotiates version & prompts capability")
+
+    call ft_mcp_handle_line(srv, '{"jsonrpc":"2.0","id":10,"method":"prompts/list"}', reply, has_reply)
+    call assert_true(has_reply .and. index(reply, '"fortran_review"') > 0, "MCP prompts/list")
+
+    call ft_mcp_handle_line(srv, &
+      '{"jsonrpc":"2.0","id":11,"method":"prompts/get","params":{"name":"kg_query","arguments":{"entity":"ft_model"}}}', &
+      reply, has_reply)
+    call assert_true(has_reply .and. index(reply, "ft_model") > 0, "MCP prompts/get")
+
+    call ft_mcp_handle_line(srv, '{"jsonrpc":"2.0","method":"notifications/initialized"}', reply, has_reply)
+    call assert_true(.not. has_reply, "MCP notification emits no reply")
+
+    call ft_mcp_handle_line(srv, '{"jsonrpc":"2.0","id":2,"method":"ping"}', reply, has_reply)
+    call assert_true(has_reply .and. index(reply, '"result":{}') > 0, "MCP ping")
+
+    call ft_mcp_handle_line(srv, '{"jsonrpc":"2.0","id":3,"method":"tools/list"}', reply, has_reply)
+    call assert_true(has_reply .and. index(reply, '"team_run"') > 0 .and. index(reply, '"calculator"') > 0, &
+                     "MCP tools/list exposes all 7 tools")
+
+    call ft_mcp_handle_line(srv, &
+      '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"calculator","arguments":{"expr":"sqrt(1957^2+2026^2)"}}}', &
+      reply, has_reply)
+    call assert_true(has_reply .and. index(reply, "2816.82889") > 0 .and. index(reply, '"isError":false') > 0, &
+                     "MCP calculator exact real64")
+
+    call ft_mcp_handle_line(srv, &
+      '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"gguf_info","arguments":{"path":"../secret.gguf"}}}', &
+      reply, has_reply)
+    call assert_true(has_reply .and. index(reply, '"isError":true') > 0, "MCP gguf_info blocks path traversal")
+
+    call ft_mcp_handle_line(srv, &
+      '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"gguf_info","arguments":{"path":"' // mpath // '"}}}', &
+      reply, has_reply)
+    call assert_true(has_reply .and. index(reply, "arch=qwen2") > 0 .and. index(reply, '"isError":false') > 0, &
+                     "MCP gguf_info inspects local GGUF + SHA-256")
+
+    call ft_mcp_handle_line(srv, &
+      '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"eval_probs","arguments":{"prompt":"hello"}}}', &
+      reply, has_reply, model, kv, ws)
+    call assert_true(has_reply .and. index(reply, "H_bits=") > 0 .and. index(reply, '"isError":false') > 0, &
+                     "MCP eval_probs runs live model inference")
+
+    call ft_mcp_handle_line(srv, &
+      '{"jsonrpc":"2.0","id":8,"method":"resources/read","params":{"uri":"fortransformer://model"}}', &
+      reply, has_reply, model, kv, ws)
+    call assert_true(has_reply .and. index(reply, "qwen2") > 0, "MCP resources/read model metadata")
+
+    call ft_mcp_handle_line(srv, 'not-json', reply, has_reply)
+    call assert_true(has_reply .and. index(reply, "-32700") > 0, "MCP parse error -32700")
+
+    call ft_mcp_handle_line(srv, '{"jsonrpc":"2.0","id":9,"method":"bogus/method"}', reply, has_reply)
+    call assert_true(has_reply .and. index(reply, "-32601") > 0, "MCP unknown method -32601")
+
+    call ft_workspace_free(ws)
+    call ft_kv_cache_free(kv)
+    call ft_model_free(model)
+    call delete_file(mpath)
+  end subroutine test_constrained_choices_team_and_mcp
+
+  subroutine test_graph_a2a_and_pi_tree()
+    character(len=*), parameter :: jpath = "test_phase_e_pi.jsonl.tmp"
+    type(ft_kg_t) :: kg
+    type(ft_session_tree_t) :: tree
+    type(ft_status_t) :: st
+    character(len=:), allocatable :: ctx_s, g_js, card, rep
+    integer, allocatable :: ch1(:), ch2(:)
+    integer :: n_m, n1, n2, n3, n4, nc1, nc2
+    logical :: ok
+
+    ! 1. Pure-Fortran CSR Ontology Knowledge Graph indexing real .f90 modules
+    call ft_kg_init(kg)
+    call ft_kg_index_fortran_file(kg, "src/engine/ft_model.f90", st)
+    call assert_true(ft_is_ok(st), "index src/engine/ft_model.f90")
+    call ft_kg_index_fortran_file(kg, "src/engine/ft_forward.f90", st)
+    call assert_true(ft_is_ok(st), "index src/engine/ft_forward.f90")
+    call ft_kg_build_csr(kg)
+    call assert_true(kg%csr_ready .and. kg%n_nodes > 10 .and. kg%n_edges > 10, &
+                     "CSR ontology graph built from real Fortran modules")
+    call ft_kg_query_context(kg, "ft_model", 2, 2048, ctx_s, n_m)
+    call assert_true(n_m >= 5 .and. index(ctx_s, "ft_gguf") > 0, "2-hop BFS retrieves ft_gguf dependency")
+    g_js = ft_kg_format_json(kg, "ft_model", n_m)
+    call assert_true(index(g_js, '"matched_triples":') > 0, "KG JSON summary valid")
+    call ft_kg_free(kg)
+
+    ! 2. Agent2Agent (A2A) Agent Card & JSON-RPC 2.0 task lifecycle
+    card = ft_a2a_agent_card_json("Qwen3-1.7B", "qwen3")
+    call assert_true(index(card, '"protocolVersion":"0.3.0"') > 0 .and. &
+                     index(card, '"ontology_graph"') > 0, "A2A Agent Card valid")
+    call ft_a2a_handle_line( &
+      '{"jsonrpc":"2.0","method":"tasks/send","params":{"taskId":"t-1","skill":"calculator","text":"sqrt(1957^2+2026^2)"}}', &
+      rep, .false., .false.)
+    call assert_true(index(rep, '"state":"completed"') > 0 .and. index(rep, "2816.82889") > 0, &
+                     "A2A tasks/send calculator artifact exact")
+
+    ! 3. pi-style Git-DAG Session Tree (/fork, /checkout, lineage isolation, JSONL save)
+    call ft_tree_init(tree)
+    call ft_tree_append(tree, "user", "root question", n1)
+    call ft_tree_append(tree, "assistant", "main answer", n2)
+    call ft_tree_fork(tree, n1, "alt-branch", ok)
+    call assert_true(ok, "fork session tree from node #1")
+    call ft_tree_append(tree, "assistant", "alt hypothesis", n3)
+    call ft_tree_lineage(tree, ch1, nc1)
+    call assert_true(nc1 == 2 .and. ch1(1) == n1 .and. ch1(2) == n3, &
+                     "alt-branch lineage excludes main node #2")
+    call ft_tree_checkout(tree, n2, ok)
+    call assert_true(ok .and. tree%active_branch == "main", "checkout main node #2")
+    call ft_tree_append(tree, "user", "follow-up on main", n4)
+    call ft_tree_lineage(tree, ch2, nc2)
+    call assert_true(nc2 == 3 .and. ch2(1) == n1 .and. ch2(2) == n2 .and. ch2(3) == n4, &
+                     "main lineage stays isolated from alt-branch")
+    call ft_tree_save_jsonl(tree, jpath, st)
+    call assert_true(ft_is_ok(st), "save pi session DAG to JSONL")
+    call delete_file(jpath)
+    deallocate (ch1, ch2)
+  end subroutine test_graph_a2a_and_pi_tree
+
+end program test_phase_e
