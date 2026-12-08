@@ -158,3 +158,8 @@ jobs:
         shell: bash
         run: |
           (cd samples/handoff_investigator && fpm test --profile strict && fpm run -- --compare)
+
+      - name: Opt-in Fortran model foundry companion (Issue #54)
+        shell: bash
+        run: |
+          (cd samples/model_foundry && fpm test --profile strict && fpm run -- --smoke)
