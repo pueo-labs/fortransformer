@@ -111,6 +111,10 @@ All metrics below were measured natively using `fortransformer`'s 100% standard 
 - `Qwen3-0.6B-Q4_K_M` drafting for `Qwen3-0.6B-Q8_0`: **32/32 exact token-for-token match** vs target-only greedy, **`89.3%` acceptance rate** (`25/28`).
 - Causal attention heatmap (`fortransformer attn --par --layer 23 Qwen3-0.6B-Q8_0 "The capital of France is"`): captures exact causal weights and attention sinks (`78.6% - 89.6%` mass on position 1 `'The'`).
 
+**Pure-Fortran Agentic ReAct Harness & Eval Suite (`fortransformer agent` / `eval` on `Qwen3-1.7B-Q4_K_M`, 16T `flang 23`):**
+- ReAct tool loop (`agent --par --no-think --ctx 2048`): 2 steps, `1/1` tool call (`calculator` computed `sqrt(1957^2 + 2026^2) = 2816.82889079191` in IEEE 754 `real64`), `220/303` KV-cache prefix tokens reused across step 2 (`14.8%` context budget), grounded final answer (`2816.83`), strict RFC 8259 `--json` validated by `json.tool`.
+- Built-in 4-case eval suite (`eval --par --no-think --ctx 2048`): **`4/4 (100.0%)`** (`fact_capital` PASS `13.04s`, `fact_fortran` PASS `19.10s`, `agent_pythag` PASS `1` tool `62.06s`, `agent_tokcnt` PASS `1` tool `58.30s`; total `152.50s`).
+
 ## 3. Live CI offline baseline (GCC 16.2.0 & LLVM flang 23.1.7)
 
 | Check | Measured value (`gfortran 16.2.0` & `flang 23.1.7`) | Gate |

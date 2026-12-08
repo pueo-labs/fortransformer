@@ -67,11 +67,33 @@ fortransformer embed --par --pooling mean /path/to/model.gguf \
 # Model-vs-model live logit divergence (max|d|, RMS, 1-cos, KL, symmetric JS, top-5 overlap):
 fortransformer diff --par /path/to/model-Q8_0.gguf /path/to/model-Q4_K_M.gguf "The capital of France is"
 
+# Exact causal attention weight heatmap and attention-sink inspector:
+fortransformer attn --par --layer 23 /path/to/model.gguf "The capital of France is"
+
+# Exact speculative decoding (draft + target batch verification, identical greedy output):
+fortransformer run --par --draft /path/to/draft.gguf --draft-k 4 --temp 0 --json /path/to/target.gguf "The capital of France is"
+
 # Roofline throughput benchmark + live KL divergence against reference path:
 fortransformer bench --compare --pp 32 --tg 32 --reps 5 /path/to/model.gguf
 
 # Compiler provenance, clock resolution, STREAM memory bandwidth, and F16 LUT check:
 fortransformer doctor
+```
+
+### Pure-Fortran Agentic ReAct Harness and Eval Suite
+
+```sh
+# Multi-step ReAct agent loop with sandboxed local tools (calculator, token_count,
+# memory_store, memory_recall, read_file, model_info), context budget meter,
+# oldest-turn compaction, and KV prefix reuse across tool turns:
+fortransformer agent --par --no-think --ctx 2048 /path/to/model.gguf \
+  "Use the calculator tool to compute sqrt(1957^2 + 2026^2) and explain the years."
+
+# Machine-readable RFC 8259 JSON trace:
+fortransformer agent --par --no-think --json /path/to/model.gguf "Compute sqrt(2) with calculator."
+
+# Structured factual + agentic tool-use eval scorecard (built-in 4-case suite or TSV via --suite):
+fortransformer eval --par --no-think --ctx 2048 /path/to/model.gguf
 ```
 
 ## 3. Using `fortransformer` as an `fpm` Fortran library
@@ -113,6 +135,6 @@ Every numerical step in the forward pass has a readable reference implementation
 
 ## 5. How `fortransformer` is tested
 
-- **Offline CI suite (`fpm test --profile strict`):** 20 standalone test programs run 100% offline with zero weights committed and zero network calls, including a pure-Fortran static language-rule auditor (`test/test_language_rule.f90`) that scans every source, test, example, manifest, and workflow file.
+- **Offline CI suite (`fpm test --profile strict`):** 22 standalone test programs run 100% offline with zero weights committed and zero network calls, including a pure-Fortran static language-rule auditor (`test/test_language_rule.f90`) that scans every source, test, example, manifest, and workflow file.
 - **Cross-compiler verification:** Tested on both GNU Fortran (`gfortran 16.2.0`) and LLVM `flang 23.1.7` (1 to 16 threads with `-fdo-concurrent-to-openmp=host`).
 - **Oracle parity ladder (`docs/parity.md`):** Verified locally against pinned `llama.cpp` `b13043` Decision R2 across real open-weight GGUFs from `260K` parameters up to `3.08B` parameters.

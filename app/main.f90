@@ -17,6 +17,8 @@
 !>   fortransformer embed [--pooling last|mean] [--ctx C] [--opt|--par] <model.gguf> <text1> [text2 ...]
 !>   fortransformer diff [--ctx C] [--kv-f16] [--opt|--par] <modelA.gguf> <modelB.gguf> <prompt>
 !>   fortransformer attn [--layer L] [--head H] [--ctx C] [--kv-f16] [--opt|--par] <model.gguf> <prompt>
+!>   fortransformer agent [--max-steps N] [--max-tokens M] [--ctx C] [--no-think] [--temp T] [--opt|--par] [--json] <model.gguf> <goal>
+!>   fortransformer eval [--suite FILE] [--ctx C] [--no-think] [--opt|--par] <model.gguf>
 !>   fortransformer doctor
 program main
   use, intrinsic :: iso_fortran_env, only: input_unit, output_unit, error_unit
@@ -34,6 +36,10 @@ program main
                             FT_KV_F32, FT_KV_F16, &
                             ft_workspace_t, ft_token_trace_t, ft_gen_stats_t, &
                             ft_spec_stats_t, ft_generate_speculative, &
+                            ft_context_t, ft_agent_result_t, ft_eval_case_t, &
+                            ft_eval_suite_result_t, ft_context_init, &
+                            ft_agent_run, ft_eval_run_suite, &
+                            ft_print_agent_report, ft_print_eval_suite_report, &
                             ft_model_load, ft_model_free, ft_kv_cache_init, &
                             ft_kv_cache_reset, ft_kv_cache_free, ft_kv_cache_save, &
                             ft_kv_cache_load, ft_workspace_init, ft_workspace_free, &
@@ -81,6 +87,8 @@ program main
     print '(a)', "  fortransformer embed [--pooling last|mean] [--opt|--par] <model.gguf> <text1> [text2 ...]"
     print '(a)', "  fortransformer diff [--ctx C] [--opt|--par] <modelA.gguf> <modelB.gguf> <prompt>"
     print '(a)', "  fortransformer attn [--layer L] [--head H] [--opt|--par] <model.gguf> <prompt>"
+    print '(a)', "  fortransformer agent [--max-steps N] [--no-think] [--opt|--par] [--json] <model.gguf> <goal>"
+    print '(a)', "  fortransformer eval [--suite FILE] [--no-think] [--opt|--par] <model.gguf>"
     print '(a)', "  fortransformer doctor"
     print '(a)', "This program never uses the network."
     stop
@@ -108,6 +116,10 @@ program main
     call run_diff_cmd(n_args)
   case ("attn")
     call run_attn_cmd(n_args)
+  case ("agent")
+    call run_agent_cmd(n_args)
+  case ("eval")
+    call run_eval_cmd(n_args)
   case ("doctor")
     call ft_print_doctor_report(output_unit)
   case ("-v", "--version", "version")
@@ -128,6 +140,8 @@ program main
     print '(a)', "  fortransformer embed [--pooling last|mean] [--ctx C] [--opt|--par] <model.gguf> <text1> [text2 ...]"
     print '(a)', "  fortransformer diff [--ctx C] [--kv-f16] [--opt|--par] <modelA.gguf> <modelB.gguf> <prompt>"
     print '(a)', "  fortransformer attn [--layer L] [--head H] [--ctx C] [--opt|--par] <model.gguf> <prompt>"
+    print '(a)', "  fortransformer agent [--max-steps N] [--max-tokens M] [--ctx C] [--no-think] [--json] <model.gguf> <goal>"
+    print '(a)', "  fortransformer eval [--suite FILE] [--ctx C] [--no-think] [--opt|--par] <model.gguf>"
     print '(a)', "  fortransformer doctor"
     print '(a)', "  fortransformer --version"
   case default
@@ -1966,6 +1980,263 @@ contains
     call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(model)
   end subroutine run_attn_cmd
 
+  subroutine run_agent_cmd(total_args)
+    integer, intent(in) :: total_args
+    integer :: idx, max_steps, max_step_tok, ctx_cap, chat_fmt, kv_type, ios
+    integer(int64) :: seed
+    logical :: use_opt, use_par, use_det, no_think, json_mode
+    character(len=:), allocatable :: a, v, model_path, goal_text
+    type(ft_model_t) :: model
+    type(ft_kv_cache_t) :: kv
+    type(ft_workspace_t) :: ws
+    type(ft_context_t) :: ctx
+    type(ft_sampler_params_t) :: sp
+    type(ft_rng_t) :: rng
+    type(ft_agent_result_t) :: ares
+    type(ft_status_t) :: st
+
+    max_steps = 5
+    max_step_tok = 192
+    ctx_cap = 2048
+    chat_fmt = FT_CHAT_AUTO
+    kv_type = FT_KV_F32
+    seed = 42_int64
+    use_opt = .false.; use_par = .false.; use_det = .false.
+    no_think = .false.; json_mode = .false.
+    sp = ft_sampler_default()
+    sp%temperature = 0.0_real32
+
+    idx = 2
+    do while (idx <= total_args)
+      call get_arg_alloc(idx, a)
+      if (a == "--max-steps" .and. idx + 1 <= total_args) then
+        call get_arg_alloc(idx + 1, v)
+        read (v, *, iostat=ios) max_steps
+        if (ios /= 0 .or. max_steps < 1) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--max-tokens" .and. idx + 1 <= total_args) then
+        call get_arg_alloc(idx + 1, v)
+        read (v, *, iostat=ios) max_step_tok
+        if (ios /= 0 .or. max_step_tok < 1) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--ctx" .and. idx + 1 <= total_args) then
+        call get_arg_alloc(idx + 1, v)
+        read (v, *, iostat=ios) ctx_cap
+        if (ios /= 0 .or. ctx_cap < 64) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--temp" .and. idx + 1 <= total_args) then
+        call get_arg_alloc(idx + 1, v)
+        read (v, *, iostat=ios) sp%temperature
+        if (ios /= 0 .or. sp%temperature < 0.0_real32) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--seed" .and. idx + 1 <= total_args) then
+        call get_arg_alloc(idx + 1, v)
+        read (v, *, iostat=ios) seed
+        if (ios /= 0) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--chat" .and. idx + 1 <= total_args) then
+        call get_arg_alloc(idx + 1, v)
+        if (v == "auto") then
+          chat_fmt = FT_CHAT_AUTO
+        else if (v == "chatml") then
+          chat_fmt = FT_CHAT_CHATML
+        else if (v == "llama3") then
+          chat_fmt = FT_CHAT_LLAMA3
+        else
+          call print_usage_and_fail()
+        end if
+        idx = idx + 2
+      else if (a == "--no-think") then
+        no_think = .true.; idx = idx + 1
+      else if (a == "--kv-f16") then
+        kv_type = FT_KV_F16; idx = idx + 1
+      else if (a == "--opt") then
+        use_opt = .true.; use_par = .false.; idx = idx + 1
+      else if (a == "--par") then
+        use_par = .true.; use_opt = .false.; idx = idx + 1
+      else if (a == "--deterministic") then
+        use_det = .true.; idx = idx + 1
+      else if (a == "--json") then
+        json_mode = .true.; idx = idx + 1
+      else
+        exit
+      end if
+    end do
+
+    if (idx + 1 /= total_args) call print_usage_and_fail()
+    call get_arg_alloc(idx, model_path)
+    call get_arg_alloc(idx + 1, goal_text)
+
+    call ft_model_load(model_path, model, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    ctx_cap = min(ctx_cap, model%hp%n_ctx)
+    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, ctx_cap, st, kv_type)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    call ft_workspace_init(ws, model%hp, st, ctx_cap)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+
+    call ft_context_init(ctx)
+    call ft_rng_seed(rng, seed)
+    call ft_agent_run(model, kv, ws, ctx, goal_text, max_steps, max_step_tok, sp, rng, &
+                      ares, st, chat_fmt=chat_fmt, no_think=no_think, &
+                      use_opt=use_opt, use_par=use_par, deterministic=use_det)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+
+    if (json_mode) then
+      block
+        character(len=32) :: el_s
+        write (el_s, '(f12.2)') ares%elapsed_secs
+        write (output_unit, '(a,a,a,a,a,i0,a,i0,a,i0,a,i0,a,i0,a,a,a,a,a)') &
+          '{"model":"', ft_json_escape(model%hp%name), '","goal":"', ft_json_escape(goal_text), &
+          '","steps":', ares%n_steps, ',"tool_calls":', ares%n_tool_calls, &
+          ',"tool_ok":', ares%n_tool_ok, ',"generated_tokens":', ares%total_generated, &
+          ',"cached_tokens":', ares%total_cached, ',"elapsed_secs":', trim(adjustl(el_s)), &
+          ',"final_answer":"', ft_json_escape(ares%final_answer), '"}'
+      end block
+    else
+      call ft_print_agent_report(model%hp%name, ares, output_unit)
+    end if
+
+    call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(model)
+  end subroutine run_agent_cmd
+
+  subroutine run_eval_cmd(total_args)
+    integer, intent(in) :: total_args
+    integer :: idx, ctx_cap, max_tok, kv_type, ios, u, p1, p2, p3, n_c
+    logical :: use_opt, use_par, no_think, has_suite
+    character(len=:), allocatable :: a, v, model_path, suite_path, line_s
+    character(len=1024) :: raw_line
+    type(ft_eval_case_t), allocatable :: cases(:), tmp_c(:)
+
+    ctx_cap = 2048
+    max_tok = 128
+    kv_type = FT_KV_F32
+    use_opt = .false.; use_par = .false.; no_think = .false.; has_suite = .false.
+    allocate (character(len=0) :: suite_path)
+
+    idx = 2
+    do while (idx <= total_args)
+      call get_arg_alloc(idx, a)
+      if (a == "--suite" .and. idx + 1 <= total_args) then
+        call get_arg_alloc(idx + 1, suite_path)
+        has_suite = .true.; idx = idx + 2
+      else if (a == "--ctx" .and. idx + 1 <= total_args) then
+        call get_arg_alloc(idx + 1, v)
+        read (v, *, iostat=ios) ctx_cap
+        if (ios /= 0 .or. ctx_cap < 64) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--max-tokens" .and. idx + 1 <= total_args) then
+        call get_arg_alloc(idx + 1, v)
+        read (v, *, iostat=ios) max_tok
+        if (ios /= 0 .or. max_tok < 1) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--no-think") then
+        no_think = .true.; idx = idx + 1
+      else if (a == "--kv-f16") then
+        kv_type = FT_KV_F16; idx = idx + 1
+      else if (a == "--opt") then
+        use_opt = .true.; use_par = .false.; idx = idx + 1
+      else if (a == "--par") then
+        use_par = .true.; use_opt = .false.; idx = idx + 1
+      else
+        exit
+      end if
+    end do
+
+    if (idx /= total_args) call print_usage_and_fail()
+    call get_arg_alloc(idx, model_path)
+
+    if (has_suite) then
+      open (newunit=u, file=suite_path, status="old", action="read", iostat=ios)
+      if (ios /= 0) then
+        write (error_unit, '(a,a)') "error: cannot open suite file: ", suite_path
+        stop 1
+      end if
+      n_c = 0
+      allocate (cases(0))
+      do
+        read (u, '(a)', iostat=ios) raw_line
+        if (ios /= 0) exit
+        line_s = trim(raw_line)
+        if (len(line_s) == 0) cycle
+        if (line_s(1:1) == "#") cycle
+        p1 = index(line_s, char(9))
+        if (p1 <= 1) cycle
+        p2 = index(line_s(p1 + 1:), char(9))
+        if (p2 <= 1) cycle
+        p2 = p1 + p2
+        p3 = index(line_s(p2 + 1:), char(9))
+        allocate (tmp_c(n_c + 1))
+        if (n_c > 0) tmp_c(1:n_c) = cases(1:n_c)
+        tmp_c(n_c + 1)%id = line_s(1:p1 - 1)
+        tmp_c(n_c + 1)%prompt = line_s(p1 + 1:p2 - 1)
+        if (p3 > 0) then
+          p3 = p2 + p3
+          tmp_c(n_c + 1)%expected = line_s(p2 + 1:p3 - 1)
+          tmp_c(n_c + 1)%use_agent = (trim(line_s(p3 + 1:)) == "agent")
+        else
+          tmp_c(n_c + 1)%expected = line_s(p2 + 1:)
+          tmp_c(n_c + 1)%use_agent = .false.
+        end if
+        call move_alloc(tmp_c, cases)
+        n_c = n_c + 1
+      end do
+      close (u)
+      if (n_c == 0) then
+        write (error_unit, '(a)') "error: no valid TSV cases found in suite file"
+        stop 1
+      end if
+    else
+      allocate (cases(4))
+      cases(1)%id = "fact_capital";   cases(1)%prompt = "What is the capital of France? Answer in one word."
+      cases(1)%expected = "paris";    cases(1)%use_agent = .false.
+      cases(2)%id = "fact_fortran";   cases(2)%prompt = "Which company originally created Fortran in the 1950s?"
+      cases(2)%expected = "ibm";      cases(2)%use_agent = .false.
+      cases(3)%id = "agent_pythag"
+      cases(3)%prompt = "Use the calculator tool to compute sqrt(1957^2 + 2026^2) and state the number."
+      cases(3)%expected = "2816.8";   cases(3)%use_agent = .true.
+      cases(4)%id = "agent_tokcnt"
+      cases(4)%prompt = "Use the token_count tool on 'Hello Fortran 2018' and report the token count."
+      cases(4)%expected = "token";    cases(4)%use_agent = .true.
+    end if
+
+    call run_eval_helper(model_path, cases, ctx_cap, max_tok, kv_type, no_think, use_opt, use_par)
+    deallocate (cases)
+  end subroutine run_eval_cmd
+
+  subroutine run_eval_helper(model_path, cases, ctx_req, max_tok, kv_type, no_think, use_opt, use_par)
+    character(len=*), intent(in) :: model_path
+    type(ft_eval_case_t), intent(in) :: cases(:)
+    integer, intent(in) :: ctx_req, max_tok, kv_type
+    logical, intent(in) :: no_think, use_opt, use_par
+    integer :: ctx_cap
+    type(ft_model_t) :: model
+    type(ft_kv_cache_t) :: kv
+    type(ft_workspace_t) :: ws
+    type(ft_sampler_params_t) :: sp
+    type(ft_rng_t) :: rng
+    type(ft_eval_suite_result_t) :: sres
+    type(ft_status_t) :: st
+
+    call ft_model_load(model_path, model, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    ctx_cap = min(ctx_req, model%hp%n_ctx)
+    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, ctx_cap, st, kv_type)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    call ft_workspace_init(ws, model%hp, st, ctx_cap)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+
+    sp = ft_sampler_default()
+    sp%temperature = 0.0_real32
+    call ft_rng_seed(rng, 42_int64)
+    call ft_eval_run_suite(model, kv, ws, cases, max_tok, sp, rng, sres, st, &
+                           no_think=no_think, use_opt=use_opt, use_par=use_par)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    call ft_print_eval_suite_report(model%hp%name, cases, sres, output_unit)
+
+    call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(model)
+  end subroutine run_eval_helper
+
   subroutine read_entire_file(path, text, st)
     character(len=*), intent(in) :: path
     character(len=:), allocatable, intent(out) :: text
@@ -2005,7 +2276,7 @@ contains
 
   subroutine print_usage_and_fail()
     write (error_unit, '(a)') &
-      "usage: fortransformer info|tokenize|run|chat|bench|ppl|probs|embed|diff|attn|doctor [options]"
+      "usage: fortransformer info|tokenize|run|chat|bench|ppl|probs|embed|diff|attn|agent|eval|doctor [options]"
     stop 2
   end subroutine print_usage_and_fail
 
