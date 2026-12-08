@@ -58,4 +58,8 @@ Verified terminal output cards captured directly from CI runs on GCC 16.2.0 and 
 
 ![fortransformer v1.0.0-rc3 Wave 16-18 doctor, Safetensors v1 inspector, FIPS 205 PQC, Q8_0 KV, DeltaNet and Linux/macOS Release CI](screenshots/wave18-rc3-highlights.svg)
 
-*(Waves 15 through 18 expanded the offline test suite to 31 suites across 77 audited files, adding L1-tiled K-quants, FIPS 205 `SLH-DSA` signatures, scientific tools, `Q8_0` KV cache, DRY/XTC/Top-N-Sigma/Typical-P/Mirostat v2, YaRN RoPE, Gated DeltaNet kernels, Safetensors v1 stream inspection, RTX 4090 GPU spike tables in [docs/benchmarks.md](benchmarks.md), and automated Linux x86_64 + macOS arm64 release builds.)*
+## Wave 19 (`v1.0.0-rc4`): Offline Companions (#52 Preflight, #53 Agent, #54 Model Foundry Verified in `llama.cpp`)
+
+![fortransformer v1.0.0-rc4 Wave 19 offline companions corpus_preflight, handoff_investigator and model_foundry verified in pinned llama.cpp](screenshots/wave19-companions-rc4.svg)
+
+*(Wave 19 added three standalone Fortran 2018 companions under `samples/` (`corpus_preflight`, `handoff_investigator`, and opt-in `model_foundry`), keeping core `src/` and `app/` strictly inference-only across 31 core + 4 companion offline test suites.)*

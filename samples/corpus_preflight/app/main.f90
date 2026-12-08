@@ -101,7 +101,10 @@ program corpus_preflight_cli
 
   if (run_fixture) then
     call cp_write_synthetic_fixtures(".", manifest_path, st)
-    if (.not. ft_is_ok(st)) error stop "corpus_preflight: fixture generation failed: " // trim(st%message)
+    if (.not. ft_is_ok(st)) then
+      call cleanup_fixtures()
+      error stop "corpus_preflight: fixture generation failed: " // trim(st%message)
+    end if
   end if
 
   call cp_validate_manifest(manifest_path, cfg, receipt, st)
@@ -131,9 +134,16 @@ program corpus_preflight_cli
   receipt_json = cp_format_receipt_json(receipt)
   if (len_trim(json_out) > 0) then
     open (newunit=u, file=json_out, status="replace", action="write", iostat=ios)
-    if (ios /= 0) error stop "corpus_preflight: cannot write --receipt-out"
-    write (u, '(a)') receipt_json
+    if (ios /= 0) then
+      if (run_fixture) call cleanup_fixtures()
+      error stop "corpus_preflight: cannot write --receipt-out"
+    end if
+    write (u, '(a)', iostat=ios) receipt_json
     close (u)
+    if (ios /= 0) then
+      if (run_fixture) call cleanup_fixtures()
+      error stop "corpus_preflight: write error on --receipt-out"
+    end if
   end if
 
   if (emit_json) then

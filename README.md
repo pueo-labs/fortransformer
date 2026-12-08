@@ -2,7 +2,7 @@
 
 A transformer inference, interpretability, and local agent engine written in 100% standard Fortran 2018: a deeply crafted passion project built to honor seven decades of numerical Fortran with a modern take. Verified against pinned `llama.cpp`, run on every CPU and GPU its compilers can target, and kept clean enough to read end to end.
 
-**Status: `1.0.0-rc3` (CPU engine, Sparse MoE, Gated DeltaNet recurrent attention, Safetensors v1 inspector, modern sampling & KV suite, Math/AI workbench, FIPS 202/205 post-quantum integrity, pure-Fortran agent/MCP/A2A/CSR-graph harness, automated release builds, and RTX 4090 F32 GPU spike CI-verified across 31 offline test suites).** Runs real open-weight GGUF models from `260K` through `6.92B` Sparse MoE (`llama`, `qwen2`, `qwen3`, `smollm3`, `olmo2`, `olmoe`, `qwen3moe`) across 9 quantization formats with zero C, zero OpenMP pragmas in source, zero external dependencies, and zero network calls. Full status, parity receipts, compiler matrix, and open GPU/packaging items live in [ROADMAP.md](ROADMAP.md), [docs/parity.md](docs/parity.md), [docs/benchmarks.md](docs/benchmarks.md), and [docs/guide.md](docs/guide.md).
+**Status: `1.0.0-rc4` (CPU engine, Sparse MoE, Gated DeltaNet recurrent attention, Safetensors v1 inspector, modern sampling & KV suite, Math/AI workbench, FIPS 202/205 post-quantum integrity, pure-Fortran agent/MCP/A2A/CSR-graph harness, 4 standalone offline companion packages, automated Linux/macOS release builds, and RTX 4090 F32 GPU spike CI-verified across 31 core + 4 companion offline test suites).** Runs real open-weight GGUF models from `260K` through `6.92B` Sparse MoE (`llama`, `qwen2`, `qwen3`, `smollm3`, `olmo2`, `olmoe`, `qwen3moe`) across 9 quantization formats with zero C, zero OpenMP pragmas in source, zero external dependencies, and zero network calls. Full status, parity receipts, compiler matrix, and open GPU/packaging items live in [ROADMAP.md](ROADMAP.md), [docs/parity.md](docs/parity.md), [docs/benchmarks.md](docs/benchmarks.md), and [docs/guide.md](docs/guide.md).
 
 ```
 > be FORTRAN
@@ -42,6 +42,7 @@ See [docs/architecture.md](docs/architecture.md) and [docs/math.md](docs/math.md
 | **Parallel & Repro** | T0/T2-verified `--opt` & multi-core `do concurrent` (`--par`) kernels, `xoshiro128**` RNG, `<= 1 ulp` portable `exp` (`--deterministic`), cross-compiler CPU bit-identity (`gfortran 16 == flang 23`) | [docs/parity.md](docs/parity.md) |
 | **Math/AI Workbench** | Perplexity (`ppl`), next-token probabilities & layer-by-layer `--logit-lens` (`probs`), attention heatmaps (`attn`), `imatrix` activation outlier calibration, embeddings (`embed`), KL-divergence quantization drift (`diff`), K18 roofline (`bench --compare`), `doctor` | [docs/guide.md](docs/guide.md) |
 | **Agentic & Context** | ReAct `agent` (`real64` calc, `integrate`, `solve`, `fft`, `units`, epoch compaction), Planner/Executor/Verifier `team`, CSR Fortran ontology `graph`, `pi` DAG REPL, `stdio` JSON-RPC 2.0 `mcp` & `a2a` servers, `eval` harness | [docs/guide.md](docs/guide.md) |
+| **Offline Companions** | Standalone `fpm` packages under `samples/` (keeping core `src/`/`app/` inference-only): [maintenance_extract](samples/maintenance_extract/README.md) (#42), [corpus_preflight](samples/corpus_preflight/README.md) (#52), [handoff_investigator](samples/handoff_investigator/README.md) (#53), and opt-in [model_foundry](samples/model_foundry/README.md) (#54) | [ROADMAP.md](ROADMAP.md) |
 
 ## Support matrix
 
@@ -52,7 +53,7 @@ Verified CPU rows were measured on an AMD Ryzen 9 5950X (Linux x86-64 WSL2) and 
 | x86-64 CPU (1T) | `gfortran 16.2.0`, `flang 23.1.7` | `-std=f2018 -O3 -funroll-loops` / `-O3` | **verified** (`gfortran == flang == llama.cpp` R2) |
 | Multi-core CPU (`do concurrent`) | LLVM `flang 23.1.7` | `-O3 -fopenmp -fdo-concurrent-to-openmp=host` | **verified** (up to 16T, `4.1x-6.2x` scaling) |
 | NVIDIA GPU (`do concurrent`) | `nvfortran 26.3-0` | `-O3 -Mnofma -stdpar=gpu -gpu=cc89,mem:managed` | **verified F32 spike on RTX 4090** (`nsys` `2.10x` coalesced speedup; quantized blockers in [#13](https://github.com/pueo-labs/fortransformer/issues/13)) |
-| macOS arm64 CPU | `gfortran` (Homebrew GCC) | `-std=f2018 -O3 -funroll-loops` | **verified in Release CI** (`v1.0.0-rc3`, 31/31 offline suites + release binary) |
+| macOS arm64 CPU | `gfortran` (Homebrew GCC) | `-std=f2018 -O3 -funroll-loops` | **verified in Release CI** (`v1.0.0-rc3`/`rc4`, 31/31 offline suites + release binary) |
 | Coarrays | `gfortran 16`, `ifx`, `nvfortran` | `-fcoarray=lib -lcaf_shmem`; `-parallel`; `-stdpar=multicore` | spike tested (`-fcoarray=single`); multi-image runs planned |
 | AMD / Intel GPU | `amdflang`, `ifx` | `-fdo-concurrent-to-openmp=device`; `-fopenmp-target-do-concurrent` | open hardware spikes ([#14](https://github.com/pueo-labs/fortransformer/issues/14), [#15](https://github.com/pueo-labs/fortransformer/issues/15)) |
 
@@ -79,9 +80,9 @@ Curated highlights (max 4 cards; vector SVGs rendered in pure Fortran 2018; full
 
 ![fortransformer Wave 13 K18 roofline, KL drift matrix and multi-core flang 23 scaling](docs/screenshots/wave13-bench-compare.svg)
 
-![fortransformer Math/AI workbench logit lens, diff, ppl, embed and Dec 2026 SmolLM3-3B parity](docs/screenshots/phase-c-workbench.svg)
-
 ![fortransformer v1.0.0-rc3 Wave 16-18 doctor, Safetensors v1 inspector, FIPS 205 PQC, Q8_0 KV, DeltaNet and Linux/macOS Release CI](docs/screenshots/wave18-rc3-highlights.svg)
+
+![fortransformer v1.0.0-rc4 Wave 19 offline companions corpus_preflight, handoff_investigator and model_foundry verified in pinned llama.cpp](docs/screenshots/wave19-companions-rc4.svg)
 
 ## Quickstart
 

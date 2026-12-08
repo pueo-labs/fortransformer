@@ -81,7 +81,7 @@ contains
     ex = mf_example_t()
     ex%family_id = trim(family)
     ex%label_tok = label_tok
-    nw = size(words)
+    nw = min(size(words), MF_MAX_SEQ_LEN - 5)
     ! Sequence: <s> <words...> intent : <LABEL> </s>
     ex%toks(1) = MF_TOK_BOS
     txt = ""
@@ -270,6 +270,7 @@ contains
 
     tokens_seen = 0_int64
     last_mean_nll = 0.0_real64
+    if (ds%n_train <= 0) return
 
     do s = 1, n_steps
       call mf_weights_zero(st%g)
@@ -355,6 +356,11 @@ contains
     integer(int32) :: maj
     real(real64) :: p_rad, p_sta, p_abs, p_t
 
+    metrics = mf_eval_metrics_t()
+    metrics%method_name = "unigram_control"
+    metrics%n_total = ds%n_test
+    if (ds%n_train <= 0 .or. ds%n_test <= 0) return
+
     c_rad = 0; c_sta = 0; c_abs = 0
     do i = 1, ds%n_train
       if (ds%train(i)%label_tok == MF_TOK_RADAR) c_rad = c_rad + 1
@@ -364,14 +370,13 @@ contains
     maj = MF_TOK_ABSTAIN
     if (c_rad >= c_sta .and. c_rad >= c_abs) maj = MF_TOK_RADAR
     if (c_sta > c_rad .and. c_sta >= c_abs) maj = MF_TOK_STATION
-    p_rad = real(max(1, c_rad), real64) / real(ds%n_train, real64)
-    p_sta = real(max(1, c_sta), real64) / real(ds%n_train, real64)
-    p_abs = real(max(1, c_abs), real64) / real(ds%n_train, real64)
+    ! Proper Laplace-smoothed probabilities summing exactly to 1.0
+    p_rad = real(c_rad + 1, real64) / real(ds%n_train + 3, real64)
+    p_sta = real(c_sta + 1, real64) / real(ds%n_train + 3, real64)
+    p_abs = real(c_abs + 1, real64) / real(ds%n_train + 3, real64)
 
-    metrics = mf_eval_metrics_t()
-    metrics%method_name = "unigram_control"
-    metrics%n_total = ds%n_test
     do i = 1, ds%n_test
+      p_t = 1.0_real64 / real(ds%n_train + 3, real64)
       if (ds%test(i)%label_tok == MF_TOK_RADAR) p_t = p_rad
       if (ds%test(i)%label_tok == MF_TOK_STATION) p_t = p_sta
       if (ds%test(i)%label_tok == MF_TOK_ABSTAIN) p_t = p_abs

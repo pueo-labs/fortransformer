@@ -282,7 +282,7 @@ module fortransformer
             ft_conv1d_causal_step, ft_l2_norm_heads_ref, &
             ft_deltanet_step_ref, ft_deltanet_step_dc, ft_deltanet_chunk_ref
 
-  character(len=*), parameter :: version = "1.0.0-rc3"
+  character(len=*), parameter :: version = "1.0.0-rc4"
 
 contains
 

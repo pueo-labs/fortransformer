@@ -48,7 +48,7 @@ contains
 
     out = '{"protocolVersion":"0.3.0","name":"fortransformer",' // &
           '"description":"' // ft_json_escape(m_desc) // '",' // &
-          '"version":"1.0.0-rc3","transport":"stdio-jsonrpc-2.0",' // &
+          '"version":"1.0.0-rc4","transport":"stdio-jsonrpc-2.0",' // &
           '"capabilities":{"streaming":false,"pushNotifications":false,"stateTransitionHistory":true},' // &
           '"defaultInputModes":["text/plain","application/json"],' // &
           '"defaultOutputModes":["text/plain","application/json"],' // &
