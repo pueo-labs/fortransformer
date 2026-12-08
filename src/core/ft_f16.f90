@@ -18,7 +18,9 @@ module ft_f16
 
   public :: FT_F16_POS_INF, FT_F16_NEG_INF, FT_F16_QNAN, &
             FT_BF16_POS_INF, FT_BF16_NEG_INF, FT_BF16_QNAN
-  public :: ft_f16_bits_to_f32, ft_f32_bits_to_f16_bits, ft_f32_to_f16_bits, &
+  public :: ft_f16_lut, ft_f16_lut_ready, ft_f16_init_lut
+  public :: ft_f16_bits_to_f32, ft_f16_bits_to_f32_fast, &
+            ft_f32_bits_to_f16_bits, ft_f32_to_f16_bits, &
             ft_f16_decode_bytes, ft_f16_encode_bytes
   public :: ft_bf16_bits_to_f32, ft_f32_bits_to_bf16_bits, ft_f32_to_bf16_bits, &
             ft_bf16_decode_bytes, ft_bf16_encode_bytes
@@ -33,6 +35,11 @@ module ft_f16
   integer(int32), parameter :: F32_INF_BITS   = 2139095040_int32 ! 0x7f800000
   integer(int32), parameter :: F32_QNAN_BITS  = 2143289344_int32 ! 0x7fc00000
   integer(int32), parameter :: F32_ABS_MASK   = 2147483647_int32 ! 0x7fffffff
+
+  !> 65,536-entry (256 KiB, fits in L2 cache) binary16 -> binary32 lookup table.
+  !> Populated once via ft_f16_init_lut() with bit-identical entries to ft_f16_bits_to_f32.
+  real(real32), save, protected :: ft_f16_lut(0:65535)
+  logical, save, protected :: ft_f16_lut_ready = .false.
 
 contains
 
@@ -63,6 +70,30 @@ contains
     bits = ior(transfer(mag, 0_int32), ishft(s, 16))
     val  = transfer(bits, 0.0_real32)
   end function ft_f16_bits_to_f32
+
+  !> Populate the 65,536-entry binary16 -> binary32 lookup table (idempotent).
+  subroutine ft_f16_init_lut()
+    integer(int32) :: h
+
+    if (ft_f16_lut_ready) return
+    do h = 0_int32, 65535_int32
+      ft_f16_lut(h) = ft_f16_bits_to_f32(h)
+    end do
+    ft_f16_lut_ready = .true.
+  end subroutine ft_f16_init_lut
+
+  !> Fast LUT-backed binary16 decode (bit-identical to ft_f16_bits_to_f32 for all
+  !> 65,536 patterns; falls back safely if ft_f16_init_lut has not been called yet).
+  elemental pure function ft_f16_bits_to_f32_fast(h) result(val)
+    integer(int32), intent(in) :: h
+    real(real32) :: val
+
+    if (ft_f16_lut_ready) then
+      val = ft_f16_lut(iand(h, 65535_int32))
+    else
+      val = ft_f16_bits_to_f32(h)
+    end if
+  end function ft_f16_bits_to_f32_fast
 
   !> Encode a binary32 integer bit image to a 16-bit binary16 pattern [0, 65535]
   !> using round-to-nearest-even (docs/math/01-numbers.md section 1.5).
@@ -125,7 +156,7 @@ contains
     integer(int32) :: h
 
     h = ft_decode_u16(buf, offset1, is_le)
-    val = ft_f16_bits_to_f32(h)
+    val = ft_f16_bits_to_f32_fast(h)
   end function ft_f16_decode_bytes
 
   !> Encode a binary32 scalar as two binary16 raw bytes at 1-based offset1.

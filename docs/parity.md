@@ -141,7 +141,7 @@ Executed locally on AMD Ryzen 9 5950X (Linux x86-64 WSL2) against `llama.cpp` co
 | `smollm2-135m-instruct-q8_0.gguf` | `144,811,360` | Hugging Face `SmolLM2-135M-Instruct-Q8_0` | PASS (`37` KVs, `272` tensors, `exact=YES`) | PASS (**29/29** multilingual BPE 49k) | **32/32 EXACT MATCH** (ChatML) |
 | `qwen2.5-0.5b-instruct-q4_k_m.gguf` | `491,400,032` | `74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db` | PASS (`26` KVs, `291` tensors, `exact=YES`) | PASS (**29/29** multilingual BPE 151k) | **EXACT MATCH** (`ref == opt == par == R2`, ChatML, mixed `F32/Q5_0/Q4_K/Q6_K/Q8_0`) |
 | `Qwen3-0.6B-Q4_K_M.gguf` | `396,705,472` | `ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a` | PASS (`28` KVs, `310` tensors, `exact=YES`) | PASS (**29/29** multilingual BPE 151k) | **32/32 EXACT MATCH** (`gfortran 1T == flang 1T == flang 16T == R2`, QK-Norm, `d_head=128`) |
-| `Qwen3-0.6B-Q8_0.gguf` | `639,446,688` | `9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031` | PASS (`28` KVs, `310` tensors, `exact=YES`) | PASS (BPE 151k) | `ref == opt == par` exact; diverged at free-running step 16 vs R2 (`"start"` vs `"recall"`; teacher-forced prefix matches `"recall"` with margin `1.266`) |
+| `Qwen3-0.6B-Q8_0.gguf` | `639,446,688` | `9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031` | PASS (`28` KVs, `310` tensors, `exact=YES`) | PASS (BPE 151k) | **32/32 EXACT MATCH** under Decision R2 (`-fa off -ctk f32 -ctv f32`; `ref == opt == par == R2`) |
 
 ### `stories260K.gguf` per-op numerical check vs `llama-eval-callback` R2
 

@@ -27,11 +27,17 @@ module ft_forward
   use ft_kernels_opt, only: ft_matvec_f32_opt, ft_matvec_f16_opt, ft_matvec_bf16_opt, &
                             ft_matvec_q8_0_opt, ft_matvec_q4_0_opt, ft_matvec_q5_0_opt, &
                             ft_matvec_q4_k_opt, ft_matvec_q5_k_opt, ft_matvec_q6_k_opt
-  use ft_kernels_par, only: ft_matvec_f32_dc, ft_matvec_qkv_f32_dc, ft_matvec_gate_up_f32_dc, &
+  use ft_kernels_par, only: FT_QT_F16, FT_QT_BF16, FT_QT_Q8_0, FT_QT_Q4_0, FT_QT_Q5_0, &
+                            FT_QT_Q4_K, FT_QT_Q5_K, FT_QT_Q6_K, FT_PREFILL_TBLK, &
+                            ft_matvec_f32_dc, ft_matvec_qkv_f32_dc, ft_matvec_gate_up_f32_dc, &
+                            ft_matvec_qkv_q_dc, ft_matvec_gate_up_q_dc, &
                             ft_matvec_f16_dc, ft_matvec_bf16_dc, &
                             ft_matvec_q8_0_dc, ft_matvec_q4_0_dc, ft_matvec_q5_0_dc, &
                             ft_matvec_q4_k_dc, ft_matvec_q5_k_dc, ft_matvec_q6_k_dc, &
-                            ft_attention_gqa_f32_dc
+                            ft_matmul_f32_dc, ft_matmul_f16_dc, ft_matmul_bf16_dc, &
+                            ft_matmul_q8_0_dc, ft_matmul_q4_0_dc, ft_matmul_q5_0_dc, &
+                            ft_matmul_q4_k_dc, ft_matmul_q5_k_dc, ft_matmul_q6_k_dc, &
+                            ft_attention_gqa_f32_dc, ft_attention_gqa_f16kv_dc
   use ft_math_portable, only: ft_swiglu_portable, ft_attention_gqa_portable
   use ft_kv_cache, only: FT_KV_F16, ft_kv_cache_t, ft_kv_cache_store
   use ft_model, only: ft_model_t, ft_weight_2d_t, ft_workspace_t
@@ -67,7 +73,7 @@ contains
   !> Evaluate one token at 0-based position pos0 using the reference or Wave 8 optimized path.
   !> Performs zero heap allocations in the forward loop when dump_unit is omitted.
   subroutine ft_forward_token_ref(model, kv, ws, token_id, pos0, status, dump_unit, trace, &
-                                  use_opt, use_par, deterministic)
+                                  use_opt, use_par, deterministic, compute_logits)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
@@ -76,9 +82,9 @@ contains
     type(ft_status_t), intent(out) :: status
     integer, intent(in), optional :: dump_unit
     type(ft_token_trace_t), intent(out), optional :: trace
-    logical, intent(in), optional :: use_opt, use_par, deterministic
-    logical :: do_dump, do_trace, do_opt, do_par, do_det
-    integer :: l, n_pos, d, n_ff, q_dim, kv_dim, du
+    logical, intent(in), optional :: use_opt, use_par, deterministic, compute_logits
+    logical :: do_dump, do_trace, do_opt, do_par, do_det, do_logits
+    integer :: l, n_pos, d, n_ff, q_dim, kv_dim, du, tq, tk, tv, tg, tu
 
     if (.not. model%loaded) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "model is not loaded")
@@ -117,6 +123,8 @@ contains
     if (present(use_par)) do_par = use_par
     do_det = .false.
     if (present(deterministic)) do_det = deterministic
+    do_logits = .true.
+    if (present(compute_logits)) do_logits = compute_logits
 
     d      = model%hp%n_embd
     n_ff   = model%hp%n_ff
@@ -144,19 +152,43 @@ contains
       if (do_dump) call dump_op(du, "attn_norm", l - 1, pos0, ws%xb, d)
       if (do_trace .and. l == 1) trace%l0_attn_norm_l2 = vec_l2_f64(ws%xb, d)
 
-      ! K4/K6: Q, K, V projections + optional Qwen2 biases (widened F32 QKV region in par mode)
+      ! K4/K6: Q, K, V projections + optional Qwen2 biases (single-quant + fused par region)
+      tq = ggml_to_qt(model%layers(l)%wq%ggml_type)
+      tk = ggml_to_qt(model%layers(l)%wk%ggml_type)
+      tv = ggml_to_qt(model%layers(l)%wv%ggml_type)
       if (do_par .and. model%layers(l)%wq%ggml_type == GGML_TYPE_F32 .and. &
           model%layers(l)%wk%ggml_type == GGML_TYPE_F32 .and. &
           model%layers(l)%wv%ggml_type == GGML_TYPE_F32) then
         call ft_matvec_qkv_f32_dc(ws%q, ws%k, ws%v, &
                                   model%layers(l)%wq%f32, model%layers(l)%wk%f32, &
                                   model%layers(l)%wv%f32, ws%xb)
+      else if (do_par .and. tq > 0 .and. tk > 0 .and. tv > 0 .and. &
+               (model%layers(l)%wq%is_le .eqv. model%layers(l)%wk%is_le) .and. &
+               (model%layers(l)%wq%is_le .eqv. model%layers(l)%wv%is_le)) then
+        if (needs_q8_0(tq) .or. needs_q8_0(tk) .or. needs_q8_0(tv)) then
+          call ft_quantize_q8_0_ref(ws%xb, d, ws%act_q8_scales, ws%act_q8_vals)
+        end if
+        if (needs_q8_k(tq) .or. needs_q8_k(tk) .or. needs_q8_k(tv)) then
+          call ft_quantize_q8_k_ref(ws%xb, d, ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums)
+        end if
+        call ft_matvec_qkv_q_dc(ws%q, ws%k, ws%v, &
+                                model%layers(l)%wq%raw, model%layers(l)%wk%raw, &
+                                model%layers(l)%wv%raw, tq, tk, tv, &
+                                d, q_dim, kv_dim, kv_dim, model%layers(l)%wq%is_le, ws%xb, &
+                                ws%act_q8_scales, ws%act_q8_vals, &
+                                ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums)
       else
-        call matvec_weight_dispatch(ws%q, model%layers(l)%wq, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
+        if (needs_q8_0(tq) .or. needs_q8_0(tk) .or. needs_q8_0(tv)) then
+          call ft_quantize_q8_0_ref(ws%xb, d, ws%act_q8_scales, ws%act_q8_vals)
+        end if
+        if (needs_q8_k(tq) .or. needs_q8_k(tk) .or. needs_q8_k(tv)) then
+          call ft_quantize_q8_k_ref(ws%xb, d, ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums)
+        end if
+        call matvec_weight_prequant(ws%q, model%layers(l)%wq, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
                                     ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
-        call matvec_weight_dispatch(ws%k, model%layers(l)%wk, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
+        call matvec_weight_prequant(ws%k, model%layers(l)%wk, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
                                     ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
-        call matvec_weight_dispatch(ws%v, model%layers(l)%wv, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
+        call matvec_weight_prequant(ws%v, model%layers(l)%wv, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
                                     ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
       end if
       if (allocated(model%layers(l)%bq)) call ft_bias_add_f32_ref(ws%q, model%layers(l)%bq, q_dim)
@@ -198,10 +230,17 @@ contains
 
       ! K9: causal grouped-query attention over positions 1..n_pos (F32 or F16 KV cache)
       if (kv%kv_type == FT_KV_F16) then
-        call ft_attention_gqa_f16kv_ref(ws%att_out, ws%q, &
-                                        kv%k_f16(:, :, :, l), kv%v_f16(:, :, :, l), &
-                                        n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
-                                        model%hp%d_head, ws%att_scores, ws%att_probs)
+        if (do_par) then
+          call ft_attention_gqa_f16kv_dc(ws%att_out, ws%q, &
+                                         kv%k_f16(:, :, :, l), kv%v_f16(:, :, :, l), &
+                                         n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
+                                         model%hp%d_head, ws%att_scores_2d, ws%att_probs_2d)
+        else
+          call ft_attention_gqa_f16kv_ref(ws%att_out, ws%q, &
+                                          kv%k_f16(:, :, :, l), kv%v_f16(:, :, :, l), &
+                                          n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
+                                          model%hp%d_head, ws%att_scores, ws%att_probs)
+        end if
       else if (do_det) then
         call ft_attention_gqa_portable(ws%att_out, ws%q, &
                                        kv%k(:, :, :, l), kv%v(:, :, :, l), &
@@ -235,14 +274,35 @@ contains
       if (do_dump) call dump_op(du, "ffn_norm", l - 1, pos0, ws%xb, d)
 
       ! K4/K6: gate and up projections + optional biases + K11 SwiGLU + K4/K6 down projection
+      tg = ggml_to_qt(model%layers(l)%wgate%ggml_type)
+      tu = ggml_to_qt(model%layers(l)%wup%ggml_type)
       if (do_par .and. model%layers(l)%wgate%ggml_type == GGML_TYPE_F32 .and. &
           model%layers(l)%wup%ggml_type == GGML_TYPE_F32) then
         call ft_matvec_gate_up_f32_dc(ws%hb, ws%hb2, &
                                       model%layers(l)%wgate%f32, model%layers(l)%wup%f32, ws%xb)
+      else if (do_par .and. tg > 0 .and. tu > 0 .and. &
+               (model%layers(l)%wgate%is_le .eqv. model%layers(l)%wup%is_le)) then
+        if (needs_q8_0(tg) .or. needs_q8_0(tu)) then
+          call ft_quantize_q8_0_ref(ws%xb, d, ws%act_q8_scales, ws%act_q8_vals)
+        end if
+        if (needs_q8_k(tg) .or. needs_q8_k(tu)) then
+          call ft_quantize_q8_k_ref(ws%xb, d, ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums)
+        end if
+        call ft_matvec_gate_up_q_dc(ws%hb, ws%hb2, &
+                                    model%layers(l)%wgate%raw, model%layers(l)%wup%raw, &
+                                    tg, tu, d, n_ff, model%layers(l)%wgate%is_le, ws%xb, &
+                                    ws%act_q8_scales, ws%act_q8_vals, &
+                                    ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums)
       else
-        call matvec_weight_dispatch(ws%hb, model%layers(l)%wgate, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
+        if (needs_q8_0(tg) .or. needs_q8_0(tu)) then
+          call ft_quantize_q8_0_ref(ws%xb, d, ws%act_q8_scales, ws%act_q8_vals)
+        end if
+        if (needs_q8_k(tg) .or. needs_q8_k(tu)) then
+          call ft_quantize_q8_k_ref(ws%xb, d, ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums)
+        end if
+        call matvec_weight_prequant(ws%hb, model%layers(l)%wgate, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
                                     ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
-        call matvec_weight_dispatch(ws%hb2, model%layers(l)%wup, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
+        call matvec_weight_prequant(ws%hb2, model%layers(l)%wup, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
                                     ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
       end if
       if (allocated(model%layers(l)%bgate)) call ft_bias_add_f32_ref(ws%hb, model%layers(l)%bgate, n_ff)
@@ -270,24 +330,26 @@ contains
       if (do_trace .and. l == 1) trace%l0_out_l2 = vec_l2_f64(ws%x, d)
     end do
 
-    ! K13: final RMSNorm + logits projection
-    call ft_rmsnorm_f32_ref(ws%xb, ws%x, model%output_norm, model%hp%rms_eps)
-    if (do_dump) call dump_op(du, "result_norm", -1, pos0, ws%xb, d)
-    if (do_trace) trace%final_norm_l2 = vec_l2_f64(ws%xb, d)
+    if (do_logits) then
+      ! K13: final RMSNorm + logits projection
+      call ft_rmsnorm_f32_ref(ws%xb, ws%x, model%output_norm, model%hp%rms_eps)
+      if (do_dump) call dump_op(du, "result_norm", -1, pos0, ws%xb, d)
+      if (do_trace) trace%final_norm_l2 = vec_l2_f64(ws%xb, d)
 
-    if (model%hp%tied_embeddings) then
-      call matvec_weight_dispatch(ws%logits, model%token_embd, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
-                                  ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
-    else
-      call matvec_weight_dispatch(ws%logits, model%output_weight, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
-                                  ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
-    end if
-    if (do_dump) call dump_op(du, "result_output", -1, pos0, ws%logits, model%hp%n_vocab)
+      if (model%hp%tied_embeddings) then
+        call matvec_weight_dispatch(ws%logits, model%token_embd, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
+                                    ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
+      else
+        call matvec_weight_dispatch(ws%logits, model%output_weight, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
+                                    ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
+      end if
+      if (do_dump) call dump_op(du, "result_output", -1, pos0, ws%logits, model%hp%n_vocab)
 
-    if (do_trace) then
-      call ft_argmax_f32_ref(ws%logits, model%hp%n_vocab, trace%top1_id, &
-                             trace%top1_logit, trace%top2_id, trace%top2_logit)
-      trace%margin = trace%top1_logit - trace%top2_logit
+      if (do_trace) then
+        call ft_argmax_f32_ref(ws%logits, model%hp%n_vocab, trace%top1_id, &
+                               trace%top1_logit, trace%top2_id, trace%top2_logit)
+        trace%margin = trace%top1_logit - trace%top2_logit
+      end if
     end if
 
     status = ft_status_ok()
@@ -295,6 +357,10 @@ contains
 
   !> Prefill prompt_ids(1:n) at positions 0..n-1 into the KV cache.
   !> Leaves ws%logits holding the logits after the final prompt token.
+  !> When use_opt or use_par is active and dump_unit is absent, processes chunks
+  !> of up to FT_PREFILL_TBLK=8 prompt tokens simultaneously so each weight block
+  !> is fetched and unpacked once per chunk, and computes lm_head only on the
+  !> final prompt token (T0 bit-identical to sequential prefill).
   subroutine ft_prefill_ref(model, kv, ws, prompt_ids, status, dump_unit, last_trace, &
                             use_opt, use_par, deterministic)
     type(ft_model_t), intent(in) :: model
@@ -305,6 +371,7 @@ contains
     integer, intent(in), optional :: dump_unit
     type(ft_token_trace_t), intent(out), optional :: last_trace
     logical, intent(in), optional :: use_opt, use_par, deterministic
+    logical :: do_opt, do_par, do_det
     integer :: i, n_prompt
 
     n_prompt = size(prompt_ids)
@@ -317,20 +384,292 @@ contains
       return
     end if
 
+    do_opt = .false.
+    if (present(use_opt)) do_opt = use_opt
+    do_par = .false.
+    if (present(use_par)) do_par = use_par
+    do_det = .false.
+    if (present(deterministic)) do_det = deterministic
+
+    if (.not. present(dump_unit) .and. (do_opt .or. do_par) .and. n_prompt >= 2) then
+      call prefill_batched(model, kv, ws, prompt_ids, status, last_trace, do_opt, do_par, do_det)
+      return
+    end if
+
     do i = 1, n_prompt
       if (i == n_prompt .and. present(last_trace)) then
         call ft_forward_token_ref(model, kv, ws, prompt_ids(i), i - 1, status, &
                                   dump_unit=dump_unit, trace=last_trace, &
-                                  use_opt=use_opt, use_par=use_par, deterministic=deterministic)
+                                  use_opt=use_opt, use_par=use_par, deterministic=deterministic, &
+                                  compute_logits=.true.)
       else
         call ft_forward_token_ref(model, kv, ws, prompt_ids(i), i - 1, status, &
                                   dump_unit=dump_unit, use_opt=use_opt, use_par=use_par, &
-                                  deterministic=deterministic)
+                                  deterministic=deterministic, &
+                                  compute_logits=(present(dump_unit) .or. i == n_prompt))
       end if
       if (.not. ft_is_ok(status)) return
     end do
     status = ft_status_ok()
   end subroutine ft_prefill_ref
+
+  !> Multi-token batched prompt prefill (chunks of up to FT_PREFILL_TBLK=8 tokens).
+  !> Bit-identical to token-by-token prefill under use_opt / use_par while cutting
+  !> DRAM weight traffic up to 8x and skipping unused non-final lm_head projections.
+  subroutine prefill_batched(model, kv, ws, prompt_ids, status, last_trace, do_opt, do_par, do_det)
+    type(ft_model_t), intent(in) :: model
+    type(ft_kv_cache_t), intent(inout) :: kv
+    type(ft_workspace_t), intent(inout) :: ws
+    integer(int32), contiguous, intent(in) :: prompt_ids(:)
+    type(ft_status_t), intent(out) :: status
+    type(ft_token_trace_t), intent(out), optional :: last_trace
+    logical, intent(in) :: do_opt, do_par, do_det
+    integer :: n_prompt, d, n_ff, q_dim, kv_dim, n_rot, max_dim, n_q8_blk, n_qk_sb
+    integer :: start_idx, nb, t, l, pos0, n_pos
+    integer :: tq, tk, tv, tg, tu
+    logical :: do_trace, is_last_chunk
+    real(real32), allocatable :: x_blk(:, :), xb_blk(:, :), xb2_blk(:, :)
+    real(real32), allocatable :: q_blk(:, :), k_blk(:, :), v_blk(:, :), att_blk(:, :)
+    real(real32), allocatable :: hb_blk(:, :), hb2_blk(:, :), hbo_blk(:, :)
+    real(real32), allocatable :: cs_blk(:, :), sn_blk(:, :)
+    real(real32), allocatable :: q8_sc(:, :), qk_sc(:, :)
+    integer(int8), allocatable :: q8_q(:, :), qk_q(:, :)
+    integer(int32), allocatable :: qk_bs(:, :)
+
+    if (.not. model%loaded) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "model is not loaded")
+      return
+    end if
+    if (.not. ws%initialized) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "workspace is not initialized")
+      return
+    end if
+    if (kv%n_layers /= model%hp%n_layers .or. kv%n_kv_heads /= model%hp%n_kv_heads .or. &
+        kv%d_h /= model%hp%d_head .or. kv%n_ctx <= 0 .or. kv%n_ctx > model%hp%n_ctx) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "KV cache shape does not match model")
+      return
+    end if
+    if (ws%n_embd /= model%hp%n_embd .or. ws%n_ff /= model%hp%n_ff .or. &
+        ws%n_vocab /= model%hp%n_vocab .or. ws%n_ctx < kv%n_ctx) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "workspace shape does not match model")
+      return
+    end if
+
+    n_prompt = size(prompt_ids)
+    do t = 1, n_prompt
+      if (prompt_ids(t) < 0_int32 .or. int(prompt_ids(t)) >= model%hp%n_vocab) then
+        status = ft_status_err(FT_ERR_INVALID_ARG, "token_id out of vocabulary range")
+        return
+      end if
+    end do
+
+    d      = model%hp%n_embd
+    n_ff   = model%hp%n_ff
+    q_dim  = ws%q_dim
+    kv_dim = ws%kv_dim
+    n_rot  = model%hp%n_rot
+    max_dim = max(max(d, n_ff), q_dim)
+    n_q8_blk = max(1, (max_dim + FT_QK8_0 - 1) / FT_QK8_0)
+    n_qk_sb  = max(1, (max_dim + FT_QK_K - 1) / FT_QK_K)
+    do_trace = present(last_trace)
+
+    allocate (x_blk(d, FT_PREFILL_TBLK), xb_blk(d, FT_PREFILL_TBLK), xb2_blk(d, FT_PREFILL_TBLK))
+    allocate (q_blk(q_dim, FT_PREFILL_TBLK), k_blk(kv_dim, FT_PREFILL_TBLK), v_blk(kv_dim, FT_PREFILL_TBLK))
+    allocate (att_blk(q_dim, FT_PREFILL_TBLK))
+    allocate (hb_blk(n_ff, FT_PREFILL_TBLK), hb2_blk(n_ff, FT_PREFILL_TBLK), hbo_blk(n_ff, FT_PREFILL_TBLK))
+    allocate (cs_blk(max(1, n_rot / 2), FT_PREFILL_TBLK), sn_blk(max(1, n_rot / 2), FT_PREFILL_TBLK))
+    allocate (q8_sc(n_q8_blk, FT_PREFILL_TBLK), q8_q(max_dim, FT_PREFILL_TBLK))
+    allocate (qk_sc(n_qk_sb, FT_PREFILL_TBLK), qk_q(max_dim, FT_PREFILL_TBLK))
+    allocate (qk_bs(16 * n_qk_sb, FT_PREFILL_TBLK))
+
+    do start_idx = 1, n_prompt, FT_PREFILL_TBLK
+      nb = min(FT_PREFILL_TBLK, n_prompt - start_idx + 1)
+      is_last_chunk = (start_idx + nb - 1 == n_prompt)
+
+      ! Embed chunk tokens and build RoPE tables
+      do t = 1, nb
+        pos0 = start_idx + t - 2
+        call embed_weight_ref(x_blk(:, t), model%token_embd, prompt_ids(start_idx + t - 1))
+        call ft_rope_table_ref(cs_blk(:, t), sn_blk(:, t), pos0, n_rot, model%hp%rope_freq_base)
+      end do
+      if (do_trace .and. is_last_chunk) then
+        last_trace%valid = .true.
+        last_trace%input_token_id = prompt_ids(n_prompt)
+        last_trace%pos0 = n_prompt - 1
+        last_trace%embd_l2 = vec_l2_f64(x_blk(:, nb), d)
+      end if
+
+      do l = 1, model%hp%n_layers
+        ! K7: attention pre-norm
+        do t = 1, nb
+          call ft_rmsnorm_f32_ref(xb_blk(:, t), x_blk(:, t), model%layers(l)%attn_norm, model%hp%rms_eps)
+        end do
+        if (do_trace .and. is_last_chunk .and. l == 1) then
+          last_trace%l0_attn_norm_l2 = vec_l2_f64(xb_blk(:, nb), d)
+        end if
+
+        ! Quantize chunk once for QKV
+        tq = ggml_to_qt(model%layers(l)%wq%ggml_type)
+        tk = ggml_to_qt(model%layers(l)%wk%ggml_type)
+        tv = ggml_to_qt(model%layers(l)%wv%ggml_type)
+        if (needs_q8_0(tq) .or. needs_q8_0(tk) .or. needs_q8_0(tv)) then
+          do t = 1, nb
+            call ft_quantize_q8_0_ref(xb_blk(:, t), d, q8_sc(:, t), q8_q(:, t))
+          end do
+        end if
+        if (needs_q8_k(tq) .or. needs_q8_k(tk) .or. needs_q8_k(tv)) then
+          do t = 1, nb
+            call ft_quantize_q8_k_ref(xb_blk(:, t), d, qk_sc(:, t), qk_q(:, t), qk_bs(:, t))
+          end do
+        end if
+
+        ! Batched Q, K, V projections (each weight row loaded & unpacked once for nb tokens)
+        call matmul_weight_prequant(q_blk, model%layers(l)%wq, xb_blk, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
+        call matmul_weight_prequant(k_blk, model%layers(l)%wk, xb_blk, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
+        call matmul_weight_prequant(v_blk, model%layers(l)%wv, xb_blk, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
+
+        ! Biases, optional Qwen3 QK norm, RoPE, KV store
+        do t = 1, nb
+          pos0 = start_idx + t - 2
+          if (allocated(model%layers(l)%bq)) call ft_bias_add_f32_ref(q_blk(:, t), model%layers(l)%bq, q_dim)
+          if (allocated(model%layers(l)%bk)) call ft_bias_add_f32_ref(k_blk(:, t), model%layers(l)%bk, kv_dim)
+          if (allocated(model%layers(l)%bv)) call ft_bias_add_f32_ref(v_blk(:, t), model%layers(l)%bv, kv_dim)
+          if (allocated(model%layers(l)%attn_q_norm)) then
+            call rmsnorm_heads_inplace(q_blk(:, t), model%hp%n_heads, model%hp%d_head, &
+                                       model%layers(l)%attn_q_norm, model%hp%rms_eps)
+          end if
+          if (allocated(model%layers(l)%attn_k_norm)) then
+            call rmsnorm_heads_inplace(k_blk(:, t), model%hp%n_kv_heads, model%hp%d_head, &
+                                       model%layers(l)%attn_k_norm, model%hp%rms_eps)
+          end if
+          if (model%hp%rope_is_neox) then
+            call ft_rope_apply_neox_ref(q_blk(:, t), model%hp%n_heads, model%hp%d_head, &
+                                        n_rot, cs_blk(:, t), sn_blk(:, t))
+            call ft_rope_apply_neox_ref(k_blk(:, t), model%hp%n_kv_heads, model%hp%d_head, &
+                                        n_rot, cs_blk(:, t), sn_blk(:, t))
+          else
+            call ft_rope_apply_normal_ref(q_blk(:, t), model%hp%n_heads, model%hp%d_head, &
+                                          n_rot, cs_blk(:, t), sn_blk(:, t))
+            call ft_rope_apply_normal_ref(k_blk(:, t), model%hp%n_kv_heads, model%hp%d_head, &
+                                          n_rot, cs_blk(:, t), sn_blk(:, t))
+          end if
+          call ft_kv_cache_store(kv, l, pos0, k_blk(:, t), v_blk(:, t), status)
+          if (.not. ft_is_ok(status)) return
+        end do
+        if (do_trace .and. is_last_chunk .and. l == 1) then
+          last_trace%l0_q_l2 = vec_l2_f64(q_blk(:, nb), q_dim)
+        end if
+
+        ! Causal GQA attention for each token in the chunk
+        do t = 1, nb
+          n_pos = start_idx + t - 1
+          if (kv%kv_type == FT_KV_F16) then
+            if (do_par) then
+              call ft_attention_gqa_f16kv_dc(att_blk(:, t), q_blk(:, t), &
+                                             kv%k_f16(:, :, :, l), kv%v_f16(:, :, :, l), &
+                                             n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
+                                             model%hp%d_head, ws%att_scores_2d, ws%att_probs_2d)
+            else
+              call ft_attention_gqa_f16kv_ref(att_blk(:, t), q_blk(:, t), &
+                                              kv%k_f16(:, :, :, l), kv%v_f16(:, :, :, l), &
+                                              n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
+                                              model%hp%d_head, ws%att_scores, ws%att_probs)
+            end if
+          else if (do_det) then
+            call ft_attention_gqa_portable(att_blk(:, t), q_blk(:, t), &
+                                           kv%k(:, :, :, l), kv%v(:, :, :, l), &
+                                           n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
+                                           model%hp%d_head, ws%att_scores_2d, ws%att_probs_2d)
+          else if (do_par) then
+            call ft_attention_gqa_f32_dc(att_blk(:, t), q_blk(:, t), &
+                                         kv%k(:, :, :, l), kv%v(:, :, :, l), &
+                                         n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
+                                         model%hp%d_head, ws%att_scores_2d, ws%att_probs_2d)
+          else
+            call ft_attention_gqa_f32_ref(att_blk(:, t), q_blk(:, t), &
+                                          kv%k(:, :, :, l), kv%v(:, :, :, l), &
+                                          n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
+                                          model%hp%d_head, ws%att_scores, ws%att_probs)
+          end if
+        end do
+
+        ! Batched wo projection + residual
+        call matmul_weight_dispatch(xb2_blk, model%layers(l)%wo, att_blk, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
+        do t = 1, nb
+          if (allocated(model%layers(l)%bo)) call ft_bias_add_f32_ref(xb2_blk(:, t), model%layers(l)%bo, d)
+        end do
+        if (do_trace .and. is_last_chunk .and. l == 1) then
+          last_trace%l0_attn_out_l2 = vec_l2_f64(xb2_blk(:, nb), d)
+        end if
+        do t = 1, nb
+          call ft_residual_add_f32_ref(x_blk(:, t), xb2_blk(:, t), d)
+          call ft_rmsnorm_f32_ref(xb_blk(:, t), x_blk(:, t), model%layers(l)%ffn_norm, model%hp%rms_eps)
+        end do
+
+        ! Quantize chunk once for Gate + Up
+        tg = ggml_to_qt(model%layers(l)%wgate%ggml_type)
+        tu = ggml_to_qt(model%layers(l)%wup%ggml_type)
+        if (needs_q8_0(tg) .or. needs_q8_0(tu)) then
+          do t = 1, nb
+            call ft_quantize_q8_0_ref(xb_blk(:, t), d, q8_sc(:, t), q8_q(:, t))
+          end do
+        end if
+        if (needs_q8_k(tg) .or. needs_q8_k(tu)) then
+          do t = 1, nb
+            call ft_quantize_q8_k_ref(xb_blk(:, t), d, qk_sc(:, t), qk_q(:, t), qk_bs(:, t))
+          end do
+        end if
+        call matmul_weight_prequant(hb_blk, model%layers(l)%wgate, xb_blk, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
+        call matmul_weight_prequant(hb2_blk, model%layers(l)%wup, xb_blk, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
+
+        do t = 1, nb
+          if (allocated(model%layers(l)%bgate)) call ft_bias_add_f32_ref(hb_blk(:, t), model%layers(l)%bgate, n_ff)
+          if (allocated(model%layers(l)%bup)) call ft_bias_add_f32_ref(hb2_blk(:, t), model%layers(l)%bup, n_ff)
+          if (do_det) then
+            call ft_swiglu_portable(hbo_blk(:, t), hb_blk(:, t), hb2_blk(:, t), n_ff)
+          else
+            call ft_swiglu_f32_ref(hbo_blk(:, t), hb_blk(:, t), hb2_blk(:, t), n_ff)
+          end if
+        end do
+
+        ! Batched wdown projection + residual
+        call matmul_weight_dispatch(xb2_blk, model%layers(l)%wdown, hbo_blk, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
+        do t = 1, nb
+          if (allocated(model%layers(l)%bdown)) call ft_bias_add_f32_ref(xb2_blk(:, t), model%layers(l)%bdown, d)
+          call ft_residual_add_f32_ref(x_blk(:, t), xb2_blk(:, t), d)
+        end do
+        if (do_trace .and. is_last_chunk .and. l == 1) then
+          last_trace%l0_out_l2 = vec_l2_f64(x_blk(:, nb), d)
+        end if
+      end do
+
+      if (is_last_chunk) then
+        ws%x(1:d) = x_blk(1:d, nb)
+      end if
+    end do
+
+    ! K13: final RMSNorm + logits projection ONLY on final prompt token
+    call ft_rmsnorm_f32_ref(ws%xb, ws%x, model%output_norm, model%hp%rms_eps)
+    if (do_trace) last_trace%final_norm_l2 = vec_l2_f64(ws%xb, d)
+
+    if (model%hp%tied_embeddings) then
+      call matvec_weight_dispatch(ws%logits, model%token_embd, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
+                                  ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
+    else
+      call matvec_weight_dispatch(ws%logits, model%output_weight, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
+                                  ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
+    end if
+
+    if (do_trace) then
+      call ft_argmax_f32_ref(ws%logits, model%hp%n_vocab, last_trace%top1_id, &
+                             last_trace%top1_logit, last_trace%top2_id, last_trace%top2_logit)
+      last_trace%margin = last_trace%top1_logit - last_trace%top2_logit
+    end if
+
+    deallocate (x_blk, xb_blk, xb2_blk, q_blk, k_blk, v_blk, att_blk, hb_blk, hb2_blk, hbo_blk)
+    deallocate (cs_blk, sn_blk, q8_sc, q8_q, qk_sc, qk_q, qk_bs)
+    status = ft_status_ok()
+  end subroutine prefill_batched
 
   !> Run prefill + greedy generation within the declared context budget.
   !> Returns generated token IDs (excluding prompt_ids) in gen_ids.
@@ -580,6 +919,123 @@ contains
       call ft_dequant_q6_k_row_ref(out, emb%raw, row_off, emb%n_in, emb%is_le)
     end select
   end subroutine embed_weight_ref
+
+  pure integer function ggml_to_qt(gtype) result(qt)
+    integer(int32), intent(in) :: gtype
+    select case (gtype)
+    case (GGML_TYPE_F16);  qt = FT_QT_F16
+    case (GGML_TYPE_BF16); qt = FT_QT_BF16
+    case (GGML_TYPE_Q8_0); qt = FT_QT_Q8_0
+    case (GGML_TYPE_Q4_0); qt = FT_QT_Q4_0
+    case (GGML_TYPE_Q5_0); qt = FT_QT_Q5_0
+    case (GGML_TYPE_Q4_K); qt = FT_QT_Q4_K
+    case (GGML_TYPE_Q5_K); qt = FT_QT_Q5_K
+    case (GGML_TYPE_Q6_K); qt = FT_QT_Q6_K
+    case default;          qt = 0
+    end select
+  end function ggml_to_qt
+
+  pure logical function needs_q8_0(qt) result(res)
+    integer, intent(in) :: qt
+    res = (qt == FT_QT_Q8_0 .or. qt == FT_QT_Q4_0 .or. qt == FT_QT_Q5_0)
+  end function needs_q8_0
+
+  pure logical function needs_q8_k(qt) result(res)
+    integer, intent(in) :: qt
+    res = (qt == FT_QT_Q4_K .or. qt == FT_QT_Q5_K .or. qt == FT_QT_Q6_K)
+  end function needs_q8_k
+
+  pure subroutine matvec_weight_prequant(y, w, x, act_scales, act_q, qk_scales, qk_q, qk_bsums, &
+                                         use_opt, use_par)
+    real(real32), contiguous, intent(out) :: y(:)
+    type(ft_weight_2d_t), intent(in) :: w
+    real(real32), contiguous, intent(in) :: x(:), act_scales(:), qk_scales(:)
+    integer(int8), contiguous, intent(in) :: act_q(:), qk_q(:)
+    integer(int32), contiguous, intent(in) :: qk_bsums(:)
+    logical, intent(in) :: use_opt, use_par
+
+    if (use_par) then
+      select case (w%ggml_type)
+      case (GGML_TYPE_F32);  call ft_matvec_f32_dc(y, w%f32, x)
+      case (GGML_TYPE_F16);  call ft_matvec_f16_dc(y, w%raw, w%n_in, w%n_out, w%is_le, x)
+      case (GGML_TYPE_BF16); call ft_matvec_bf16_dc(y, w%raw, w%n_in, w%n_out, w%is_le, x)
+      case (GGML_TYPE_Q8_0); call ft_matvec_q8_0_dc(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
+      case (GGML_TYPE_Q4_0); call ft_matvec_q4_0_dc(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
+      case (GGML_TYPE_Q5_0); call ft_matvec_q5_0_dc(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
+      case (GGML_TYPE_Q4_K); call ft_matvec_q4_k_dc(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q, qk_bsums)
+      case (GGML_TYPE_Q5_K); call ft_matvec_q5_k_dc(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q, qk_bsums)
+      case (GGML_TYPE_Q6_K); call ft_matvec_q6_k_dc(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q)
+      end select
+    else if (use_opt) then
+      select case (w%ggml_type)
+      case (GGML_TYPE_F32);  call ft_matvec_f32_opt(y, w%f32, x)
+      case (GGML_TYPE_F16);  call ft_matvec_f16_opt(y, w%raw, w%n_in, w%n_out, w%is_le, x)
+      case (GGML_TYPE_BF16); call ft_matvec_bf16_opt(y, w%raw, w%n_in, w%n_out, w%is_le, x)
+      case (GGML_TYPE_Q8_0); call ft_matvec_q8_0_opt(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
+      case (GGML_TYPE_Q4_0); call ft_matvec_q4_0_opt(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
+      case (GGML_TYPE_Q5_0); call ft_matvec_q5_0_opt(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
+      case (GGML_TYPE_Q4_K); call ft_matvec_q4_k_opt(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q, qk_bsums)
+      case (GGML_TYPE_Q5_K); call ft_matvec_q5_k_opt(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q, qk_bsums)
+      case (GGML_TYPE_Q6_K); call ft_matvec_q6_k_opt(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q)
+      end select
+    else
+      select case (w%ggml_type)
+      case (GGML_TYPE_F32);  call ft_matvec_f32_ref(y, w%f32, x)
+      case (GGML_TYPE_F16);  call ft_matvec_f16_ref(y, w%raw, w%n_in, w%n_out, w%is_le, x)
+      case (GGML_TYPE_BF16); call ft_matvec_bf16_ref(y, w%raw, w%n_in, w%n_out, w%is_le, x)
+      case (GGML_TYPE_Q8_0); call ft_matvec_q8_0_ref(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
+      case (GGML_TYPE_Q4_0); call ft_matvec_q4_0_ref(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
+      case (GGML_TYPE_Q5_0); call ft_matvec_q5_0_ref(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
+      case (GGML_TYPE_Q4_K); call ft_matvec_q4_k_ref(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q, qk_bsums)
+      case (GGML_TYPE_Q5_K); call ft_matvec_q5_k_ref(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q, qk_bsums)
+      case (GGML_TYPE_Q6_K); call ft_matvec_q6_k_ref(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q)
+      end select
+    end if
+  end subroutine matvec_weight_prequant
+
+  pure subroutine matmul_weight_prequant(y, w, x, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
+    real(real32), contiguous, intent(out) :: y(:, :)
+    type(ft_weight_2d_t), intent(in) :: w
+    real(real32), contiguous, intent(in) :: x(:, :), q8_sc(:, :), qk_sc(:, :)
+    integer(int8), contiguous, intent(in) :: q8_q(:, :), qk_q(:, :)
+    integer(int32), contiguous, intent(in) :: qk_bs(:, :)
+    integer, intent(in) :: nb
+
+    select case (w%ggml_type)
+    case (GGML_TYPE_F32);  call ft_matmul_f32_dc(y, w%f32, x, nb)
+    case (GGML_TYPE_F16);  call ft_matmul_f16_dc(y, w%raw, w%n_in, w%n_out, w%is_le, x, nb)
+    case (GGML_TYPE_BF16); call ft_matmul_bf16_dc(y, w%raw, w%n_in, w%n_out, w%is_le, x, nb)
+    case (GGML_TYPE_Q8_0); call ft_matmul_q8_0_dc(y, w%raw, w%n_in, w%n_out, w%is_le, q8_sc, q8_q, nb)
+    case (GGML_TYPE_Q4_0); call ft_matmul_q4_0_dc(y, w%raw, w%n_in, w%n_out, w%is_le, q8_sc, q8_q, nb)
+    case (GGML_TYPE_Q5_0); call ft_matmul_q5_0_dc(y, w%raw, w%n_in, w%n_out, w%is_le, q8_sc, q8_q, nb)
+    case (GGML_TYPE_Q4_K); call ft_matmul_q4_k_dc(y, w%raw, w%n_in, w%n_out, w%is_le, qk_sc, qk_q, qk_bs, nb)
+    case (GGML_TYPE_Q5_K); call ft_matmul_q5_k_dc(y, w%raw, w%n_in, w%n_out, w%is_le, qk_sc, qk_q, qk_bs, nb)
+    case (GGML_TYPE_Q6_K); call ft_matmul_q6_k_dc(y, w%raw, w%n_in, w%n_out, w%is_le, qk_sc, qk_q, nb)
+    end select
+  end subroutine matmul_weight_prequant
+
+  pure subroutine matmul_weight_dispatch(y, w, x, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
+    real(real32), contiguous, intent(out) :: y(:, :)
+    type(ft_weight_2d_t), intent(in) :: w
+    real(real32), contiguous, intent(in) :: x(:, :)
+    real(real32), contiguous, intent(inout) :: q8_sc(:, :), qk_sc(:, :)
+    integer(int8), contiguous, intent(inout) :: q8_q(:, :), qk_q(:, :)
+    integer(int32), contiguous, intent(inout) :: qk_bs(:, :)
+    integer, intent(in) :: nb
+    integer :: t, qt
+
+    qt = ggml_to_qt(w%ggml_type)
+    if (needs_q8_0(qt)) then
+      do t = 1, nb
+        call ft_quantize_q8_0_ref(x(:, t), w%n_in, q8_sc(:, t), q8_q(:, t))
+      end do
+    else if (needs_q8_k(qt)) then
+      do t = 1, nb
+        call ft_quantize_q8_k_ref(x(:, t), w%n_in, qk_sc(:, t), qk_q(:, t), qk_bs(:, t))
+      end do
+    end if
+    call matmul_weight_prequant(y, w, x, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
+  end subroutine matmul_weight_dispatch
 
   pure subroutine matvec_weight_dispatch(y, w, x, act_scales, act_q, qk_scales, qk_q, qk_bsums, &
                                          use_opt, use_par)
