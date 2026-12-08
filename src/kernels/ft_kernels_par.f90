@@ -35,7 +35,8 @@ module ft_kernels_par
   public :: ft_matmul_f32_dc, ft_matmul_f16_dc, ft_matmul_bf16_dc
   public :: ft_matmul_q8_0_dc, ft_matmul_q4_0_dc, ft_matmul_q5_0_dc
   public :: ft_matmul_q4_k_dc, ft_matmul_q5_k_dc, ft_matmul_q6_k_dc
-  public :: ft_attention_gqa_f32_dc, ft_attention_gqa_f16kv_dc
+  public :: ft_attention_gqa_f32_dc, ft_attention_gqa_f16kv_dc, &
+            ft_attention_gqa_q8kv_dc
   public :: ft_repack_w_gpu_f32, ft_matvec_f32_gpu_dc
   public :: ft_rmsnorm_quant_q8_0, ft_rmsnorm_quant_q8_k, &
             ft_rope_kv_store_f32, ft_rope_kv_store_f16
@@ -749,6 +750,101 @@ contains
       end do
     end do
   end subroutine ft_attention_gqa_f16kv_dc
+
+  !> Wave 17: Head-parallel causal GQA attention reading Q8_0 quantized KV cache
+  !> (T0 bit-identical to ft_attention_gqa_q8kv_ref).
+  pure subroutine ft_attention_gqa_q8kv_dc(out, q, k_q8, k_sc, v_q8, v_sc, n_pos, &
+                                           n_heads, n_kv_heads, d_h, scores_2d, probs_2d, &
+                                           win_start)
+    real(real32), contiguous, intent(out) :: out(:)
+    real(real32), contiguous, intent(in) :: q(:)
+    integer(int8), contiguous, intent(in) :: k_q8(:, :, :), v_q8(:, :, :)
+    integer(int16), contiguous, intent(in) :: k_sc(:, :, :), v_sc(:, :, :)
+    integer, intent(in) :: n_pos, n_heads, n_kv_heads, d_h
+    real(real32), contiguous, intent(inout) :: scores_2d(:, :), probs_2d(:, :)
+    integer, intent(in), optional :: win_start
+    integer :: group_size, h, kv_h, q_off, t, i, t0, n_win, n4, b, c0, c1, n_blk
+    integer(int32) :: bits16
+    real(real32) :: inv_sqrt_d, vmax, inv_sum, v0, v1, v2, v3, p01, p23, prod, d_blk, kv_val
+    real(real64) :: acc, sum_d
+
+    if (n_pos <= 0 .or. n_heads <= 0 .or. n_kv_heads <= 0 .or. d_h <= 0) return
+    t0 = 1
+    if (present(win_start)) t0 = max(1, min(n_pos, win_start))
+    n_win = n_pos - t0 + 1
+    group_size = n_heads / n_kv_heads
+    inv_sqrt_d = 1.0_real32 / sqrt(real(d_h, real32))
+    n4 = n_win - mod(n_win, 4)
+    n_blk = (d_h + 31) / 32
+
+    do concurrent (h = 1:n_heads) default(none) &
+        shared(out, q, k_q8, k_sc, v_q8, v_sc, scores_2d, probs_2d, &
+               n_pos, t0, n_win, n4, d_h, n_blk, group_size, inv_sqrt_d) &
+        local(kv_h, q_off, t, i, b, c0, c1, bits16, d_blk, kv_val, acc, vmax, &
+              sum_d, inv_sum, v0, v1, v2, v3, p01, p23, prod)
+      kv_h  = (h - 1) / group_size + 1
+      q_off = (h - 1) * d_h
+
+      do t = t0, n_pos
+        acc = 0.0_real64
+        do b = 1, n_blk
+          bits16 = iand(int(k_sc(b, kv_h, t), int32), 65535_int32)
+          d_blk = ft_f16_bits_to_f32_fast(bits16)
+          c0 = (b - 1) * 32 + 1
+          c1 = min(d_h, b * 32)
+          do i = c0, c1
+            kv_val = real(k_q8(i, kv_h, t), real32) * d_blk
+            prod = q(q_off + i) * kv_val
+            acc = acc + real(prod, real64)
+          end do
+        end do
+        scores_2d(t - t0 + 1, h) = real(acc, real32) * inv_sqrt_d
+      end do
+
+      vmax = scores_2d(1, h)
+      do t = 2, n_win
+        if (scores_2d(t, h) > vmax) vmax = scores_2d(t, h)
+      end do
+
+      sum_d = 0.0_real64
+      do t = 1, n4, 4
+        v0 = ft_v_expf_sse2_ref(scores_2d(t + 0, h) - vmax)
+        v1 = ft_v_expf_sse2_ref(scores_2d(t + 1, h) - vmax)
+        v2 = ft_v_expf_sse2_ref(scores_2d(t + 2, h) - vmax)
+        v3 = ft_v_expf_sse2_ref(scores_2d(t + 3, h) - vmax)
+        probs_2d(t + 0, h) = v0
+        probs_2d(t + 1, h) = v1
+        probs_2d(t + 2, h) = v2
+        probs_2d(t + 3, h) = v3
+        p01 = v0 + v1
+        p23 = v2 + v3
+        sum_d = sum_d + real(p01 + p23, real64)
+      end do
+      do t = n4 + 1, n_win
+        v0 = exp(scores_2d(t, h) - vmax)
+        probs_2d(t, h) = v0
+        sum_d = sum_d + real(v0, real64)
+      end do
+
+      inv_sum = real(1.0_real64 / sum_d, real32)
+      do t = 1, n_win
+        probs_2d(t, h) = probs_2d(t, h) * inv_sum
+      end do
+
+      do i = 1, d_h
+        b = (i - 1) / 32 + 1
+        acc = 0.0_real64
+        do t = t0, n_pos
+          bits16 = iand(int(v_sc(b, kv_h, t), int32), 65535_int32)
+          d_blk = ft_f16_bits_to_f32_fast(bits16)
+          kv_val = real(v_q8(i, kv_h, t), real32) * d_blk
+          prod = kv_val * probs_2d(t - t0 + 1, h)
+          acc = acc + real(prod, real64)
+        end do
+        out(q_off + i) = real(acc, real32)
+      end do
+    end do
+  end subroutine ft_attention_gqa_q8kv_dc
 
   !> Repack CPU weight matrix W(n_in, n_out) into GPU-coalesced layout W_gpu(n_out, n_in)
   !> so adjacent do concurrent(j = 1:n_out) GPU threads read contiguous unit-stride words.
@@ -1585,6 +1681,7 @@ contains
     real(real32) :: sq, inv_rms, amax, d, id, v(FT_QK8_0)
     integer :: i, b, n_blk, base, qv
 
+    if (n <= 0) return
     ss = 0.0_real64
     do i = 1, n
       sq = x(i) * x(i)
@@ -1603,7 +1700,7 @@ contains
       end do
       d = amax / 127.0_real32
       act_sc(b) = ft_f16_bits_to_f32_fast(ft_f32_to_f16_bits(d))
-      if (d > 0.0_real32) then
+      if (d > tiny(1.0_real32) .and. amax <= huge(1.0_real32)) then
         id = 1.0_real32 / d
         do i = 1, FT_QK8_0
           qv = max(-127, min(127, nint(v(i) * id)))
@@ -1630,6 +1727,7 @@ contains
     integer :: i, b, n_sb, base, g, bs_base, qv
     integer(int32) :: bsum
 
+    if (n <= 0) return
     ss = 0.0_real64
     do i = 1, n
       sq = x(i) * x(i)
@@ -1651,7 +1749,7 @@ contains
         end if
       end do
       bs_base = (b - 1) * 16
-      if (amax <= 0.0_real32) then
+      if (amax <= tiny(1.0_real32) * 127.0_real32 .or. amax > huge(1.0_real32)) then
         act_sc(b) = 0.0_real32
         act_q(base + 1:base + FT_QK_K) = 0_int8
         act_bs(bs_base + 1:bs_base + 16) = 0_int32

@@ -8,9 +8,11 @@ module ft_forward
                      GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q5_0, &
                      GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K
   use ft_kernels_ref, only: ft_embed_f32_ref, ft_matvec_f32_ref, ft_rmsnorm_f32_ref, &
-                            ft_rope_table_ref, ft_rope_apply_normal_ref, &
+                            ft_rope_table_ref, ft_rope_table_yarn_ref, &
+                            ft_rope_apply_normal_ref, &
                             ft_rope_apply_neox_ref, ft_attention_gqa_f32_ref, &
-                            ft_attention_gqa_f16kv_ref, ft_swiglu_f32_ref, &
+                            ft_attention_gqa_f16kv_ref, ft_attention_gqa_q8kv_ref, &
+                            ft_swiglu_f32_ref, &
                             ft_residual_add_f32_ref, ft_bias_add_f32_ref, ft_argmax_f32_ref
   use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES, &
                           FT_QK5_0, FT_Q5_0_BYTES, &
@@ -38,10 +40,11 @@ module ft_forward
                             ft_matmul_q8_0_dc, ft_matmul_q4_0_dc, ft_matmul_q5_0_dc, &
                             ft_matmul_q4_k_dc, ft_matmul_q5_k_dc, ft_matmul_q6_k_dc, &
                             ft_attention_gqa_f32_dc, ft_attention_gqa_f16kv_dc, &
+                            ft_attention_gqa_q8kv_dc, &
                             ft_rmsnorm_quant_q8_0, ft_rmsnorm_quant_q8_k, &
                             ft_rope_kv_store_f32, ft_rope_kv_store_f16
   use ft_math_portable, only: ft_exp_portable, ft_swiglu_portable, ft_attention_gqa_portable
-  use ft_kv_cache, only: FT_KV_F16, ft_kv_cache_t, ft_kv_cache_store
+  use ft_kv_cache, only: FT_KV_F16, FT_KV_Q8_0, ft_kv_cache_t, ft_kv_cache_store
   use ft_model, only: ft_hparams_t, ft_layer_t, ft_model_t, ft_weight_2d_t, ft_workspace_t
   use ft_tokenizer, only: ft_detok_stream_t, ft_detok_stream_init, ft_detok_stream_push, &
                           ft_detok_stream_flush, ft_tokenizer_is_eog
@@ -192,9 +195,17 @@ contains
       trace%embd_l2 = vec_l2_f64(ws%x, d)
     end if
 
-    ! K8: build RoPE cos/sin table once for this position
-    call ft_rope_table_ref(ws%rope_cs, ws%rope_sn, pos0, model%hp%n_rot, &
-                           model%hp%rope_freq_base, model%hp%rope_freq_scale)
+    ! K8: build RoPE cos/sin table once for this position (standard or YaRN)
+    if (model%hp%yarn_scale > 1.0_real32) then
+      call ft_rope_table_yarn_ref(ws%rope_cs, ws%rope_sn, pos0, model%hp%n_rot, &
+                                  model%hp%rope_freq_base, model%hp%yarn_scale, &
+                                  max(1, model%hp%yarn_orig_ctx), &
+                                  model%hp%yarn_beta_fast, model%hp%yarn_beta_slow, &
+                                  model%hp%yarn_attn_factor)
+    else
+      call ft_rope_table_ref(ws%rope_cs, ws%rope_sn, pos0, model%hp%n_rot, &
+                             model%hp%rope_freq_base, model%hp%rope_freq_scale)
+    end if
 
     do l = 1, model%hp%n_layers
       ! K7 + Wave 15 fused RMSNorm+quant + single-barrier QKV projections
@@ -274,8 +285,9 @@ contains
         end if
       end if
 
-      ! K8 + K10: Wave 15 fused RoPE(K) + KV-cache store (T0 bit-identical)
-      if (do_par .and. .not. do_dump .and. pos0 >= 0 .and. pos0 < kv%n_ctx) then
+      ! K8 + K10: Wave 15 fused RoPE(K) + KV-cache store (T0 bit-identical; F32/F16)
+      if (do_par .and. .not. do_dump .and. kv%kv_type /= FT_KV_Q8_0 .and. &
+          pos0 >= 0 .and. pos0 < kv%n_ctx) then
         if (model%layers(l)%use_rope) then
           if (model%hp%rope_is_neox) then
             call ft_rope_apply_neox_ref(ws%q, model%hp%n_heads, model%hp%d_head, &
@@ -326,7 +338,21 @@ contains
       ! K9: causal GQA attention (with optional sliding window) over [win_s..n_pos]
       win_s = 1
       if (model%layers(l)%swa_window > 0) win_s = max(1, n_pos - model%layers(l)%swa_window + 1)
-      if (kv%kv_type == FT_KV_F16) then
+      if (kv%kv_type == FT_KV_Q8_0) then
+        if (do_par) then
+          call ft_attention_gqa_q8kv_dc(ws%att_out, ws%q, &
+                                        kv%k_q8(:, :, :, l), kv%k_q8_sc(:, :, :, l), &
+                                        kv%v_q8(:, :, :, l), kv%v_q8_sc(:, :, :, l), &
+                                        n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
+                                        model%hp%d_head, ws%att_scores_2d, ws%att_probs_2d, win_s)
+        else
+          call ft_attention_gqa_q8kv_ref(ws%att_out, ws%q, &
+                                         kv%k_q8(:, :, :, l), kv%k_q8_sc(:, :, :, l), &
+                                         kv%v_q8(:, :, :, l), kv%v_q8_sc(:, :, :, l), &
+                                         n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
+                                         model%hp%d_head, ws%att_scores, ws%att_probs, win_s)
+        end if
+      else if (kv%kv_type == FT_KV_F16) then
         if (do_par) then
           call ft_attention_gqa_f16kv_dc(ws%att_out, ws%q, &
                                          kv%k_f16(:, :, :, l), kv%v_f16(:, :, :, l), &
@@ -716,8 +742,16 @@ contains
       do t = 1, nb
         pos0 = p0 + start_idx + t - 2
         call embed_weight_ref(x_blk(:, t), model%token_embd, prompt_ids(start_idx + t - 1))
-        call ft_rope_table_ref(cs_blk(:, t), sn_blk(:, t), pos0, n_rot, &
-                               model%hp%rope_freq_base, model%hp%rope_freq_scale)
+        if (model%hp%yarn_scale > 1.0_real32) then
+          call ft_rope_table_yarn_ref(cs_blk(:, t), sn_blk(:, t), pos0, n_rot, &
+                                      model%hp%rope_freq_base, model%hp%yarn_scale, &
+                                      max(1, model%hp%yarn_orig_ctx), &
+                                      model%hp%yarn_beta_fast, model%hp%yarn_beta_slow, &
+                                      model%hp%yarn_attn_factor)
+        else
+          call ft_rope_table_ref(cs_blk(:, t), sn_blk(:, t), pos0, n_rot, &
+                                 model%hp%rope_freq_base, model%hp%rope_freq_scale)
+        end if
       end do
       if (do_trace .and. is_last_chunk) then
         last_trace%valid = .true.
@@ -806,7 +840,21 @@ contains
           n_pos = p0 + start_idx + t - 1
           win_s = 1
           if (model%layers(l)%swa_window > 0) win_s = max(1, n_pos - model%layers(l)%swa_window + 1)
-          if (kv%kv_type == FT_KV_F16) then
+          if (kv%kv_type == FT_KV_Q8_0) then
+            if (do_par) then
+              call ft_attention_gqa_q8kv_dc(att_blk(:, t), q_blk(:, t), &
+                                            kv%k_q8(:, :, :, l), kv%k_q8_sc(:, :, :, l), &
+                                            kv%v_q8(:, :, :, l), kv%v_q8_sc(:, :, :, l), &
+                                            n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
+                                            model%hp%d_head, ws%att_scores_2d, ws%att_probs_2d, win_s)
+            else
+              call ft_attention_gqa_q8kv_ref(att_blk(:, t), q_blk(:, t), &
+                                             kv%k_q8(:, :, :, l), kv%k_q8_sc(:, :, :, l), &
+                                             kv%v_q8(:, :, :, l), kv%v_q8_sc(:, :, :, l), &
+                                             n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
+                                             model%hp%d_head, ws%att_scores, ws%att_probs, win_s)
+            end if
+          else if (kv%kv_type == FT_KV_F16) then
             if (do_par) then
               call ft_attention_gqa_f16kv_dc(att_blk(:, t), q_blk(:, t), &
                                              kv%k_f16(:, :, :, l), kv%v_f16(:, :, :, l), &
@@ -1140,6 +1188,7 @@ contains
     integer(int32) :: next_id
     integer(int64) :: t_start, t_prefill, t_first, t_end, clk_rate
     integer(int32), allocatable :: buf(:), history(:)
+    real(real32) :: mirostat_mu
     type(ft_detok_stream_t) :: dstream
     type(ft_status_t) :: dst
     character(len=:), allocatable :: piece, tail_acc
@@ -1204,10 +1253,11 @@ contains
     produced = 0
     t_first = t_prefill
     cancel_gen = .false.
+    mirostat_mu = 2.0_real32 * sampler%mirostat_tau
 
     do step = 1, max_new_tokens
       call ft_sample_next_token(ws%logits, model%hp%n_vocab, sampler, rng, next_id, status, &
-                                recent_ids=history, n_recent=hist_len)
+                                recent_ids=history, n_recent=hist_len, mirostat_mu=mirostat_mu)
       if (.not. ft_is_ok(status)) then
         deallocate (buf, history)
         return

@@ -25,14 +25,14 @@ module ft_eval
   private
 
   public :: ft_ppl_result_t, ft_topk_entry_t, ft_prob_summary_t, &
-            ft_logit_lens_row_t, ft_diff_result_t
+            ft_logit_lens_row_t, ft_diff_result_t, ft_imatrix_layer_t
   public :: ft_eval_perplexity, ft_eval_probs, ft_eval_logit_lens, &
             ft_eval_embed, ft_cosine_sim_f32, ft_eval_diff_logits, &
-            ft_eval_attn_map, ft_json_escape, ft_json_real64, &
+            ft_eval_attn_map, ft_eval_imatrix, ft_json_escape, ft_json_real64, &
             ft_json_format_run_object, &
             ft_print_ppl_report, ft_print_probs_report, &
             ft_print_logit_lens_report, ft_print_diff_report, &
-            ft_print_attn_map_report, ft_print_doctor_report
+            ft_print_attn_map_report, ft_print_imatrix_report, ft_print_doctor_report
 
   real(real64), parameter :: INV_LN2 = 1.44269504088896340736_real64
 
@@ -50,6 +50,16 @@ module ft_eval
     real(real64) :: elapsed_secs = 0.0_real64
     real(real64) :: tok_per_s = 0.0_real64
   end type ft_ppl_result_t
+
+  type :: ft_imatrix_layer_t
+    integer :: layer_idx = 0
+    integer :: n_samples = 0
+    real(real64) :: mean_sq_energy = 0.0_real64
+    real(real64) :: rms_act = 0.0_real64
+    integer :: top_channel = 0
+    real(real64) :: top_ch_rms = 0.0_real64
+    real(real64) :: outlier_ratio = 0.0_real64
+  end type ft_imatrix_layer_t
 
   type :: ft_topk_entry_t
     integer(int32) :: token_id = -1_int32
@@ -1088,11 +1098,18 @@ contains
       end if
       n = len(exp_s)
       k = sign_pos
-      do while (k < n .and. exp_s(k:k) == '0')
+      do while (k < n)
+        if (exp_s(k:k) /= '0') exit
         k = k + 1
       end do
-      if (sign_pos == 2 .and. exp_s(1:1) == '-') then
-        out = mant // "e-" // exp_s(k:n)
+      if (n == 0 .or. k > n) then
+        out = mant // "e0"
+      else if (sign_pos == 2) then
+        if (exp_s(1:1) == '-') then
+          out = mant // "e-" // exp_s(k:n)
+        else
+          out = mant // "e" // exp_s(k:n)
+        end if
       else
         out = mant // "e" // exp_s(k:n)
       end if
@@ -1126,6 +1143,7 @@ contains
             '","prompt":"' // ft_json_escape(prompt_text) // &
             '","continuation":"' // ft_json_escape(continuation) // &
             '","prompt_tokens":' // trim(s_np) // &
+            ',"cached_tokens":' // trim(s_nc) // &
             ',"generated_tokens":' // trim(s_ng) // &
             ',"ttft_ms":' // ft_json_real64(ttft_ms) // &
             ',"prefill_tok_s":' // ft_json_real64(gstats%prefill_tok_s) // &
@@ -1146,5 +1164,103 @@ contains
             ',"decode_tok_s":' // ft_json_real64(gstats%decode_tok_s) // '}'
     end if
   end function ft_json_format_run_object
+
+  !> Wave 17: Per-layer activation importance statistics (sum(x^2) energy,
+  !> RMS activation magnitude, max outlier channel, and peak-to-RMS outlier ratio).
+  subroutine ft_eval_imatrix(model, kv, ws, token_ids, rows, ch_energy, status, &
+                             use_opt, use_par, deterministic)
+    type(ft_model_t), intent(in) :: model
+    type(ft_kv_cache_t), intent(inout) :: kv
+    type(ft_workspace_t), intent(inout) :: ws
+    integer(int32), contiguous, intent(in) :: token_ids(:)
+    type(ft_imatrix_layer_t), allocatable, intent(out) :: rows(:)
+    real(real64), allocatable, intent(out) :: ch_energy(:, :)
+    type(ft_status_t), intent(out) :: status
+    logical, intent(in), optional :: use_opt, use_par, deterministic
+    integer :: n_tok, n_lay, d, t, l, c, top_c
+    real(real32), allocatable :: lstates(:, :)
+    real(real64) :: tot_e, max_e, rms_c, e_c, v
+
+    n_tok = size(token_ids)
+    n_lay = model%hp%n_layers
+    d     = model%hp%n_embd
+    if (n_tok <= 0 .or. n_tok > kv%n_ctx) then
+      status = ft_status_err(FT_ERR_LIMIT, "imatrix token count must be in 1..active_ctx")
+      return
+    end if
+
+    allocate (lstates(d, n_lay), ch_energy(d, n_lay), rows(n_lay))
+    ch_energy = 0.0_real64
+    call ft_kv_cache_reset(kv)
+
+    do t = 1, n_tok
+      call ft_forward_token_ref(model, kv, ws, token_ids(t), t - 1, status, &
+                                use_opt=use_opt, use_par=use_par, deterministic=deterministic, &
+                                compute_logits=.false., layer_states=lstates)
+      if (.not. ft_is_ok(status)) then
+        deallocate (lstates)
+        return
+      end if
+      do l = 1, n_lay
+        do c = 1, d
+          v = real(lstates(c, l), real64)
+          ch_energy(c, l) = ch_energy(c, l) + v * v
+        end do
+      end do
+    end do
+    deallocate (lstates)
+
+    do l = 1, n_lay
+      tot_e = 0.0_real64
+      max_e = -1.0_real64
+      top_c = 1
+      do c = 1, d
+        e_c = ch_energy(c, l) / real(n_tok, real64)
+        tot_e = tot_e + e_c
+        if (e_c > max_e) then
+          max_e = e_c
+          top_c = c
+        end if
+      end do
+      rms_c = sqrt(max(0.0_real64, tot_e / real(max(1, d), real64)))
+      rows(l)%layer_idx = l
+      rows(l)%n_samples = n_tok
+      rows(l)%mean_sq_energy = tot_e
+      rows(l)%rms_act = rms_c
+      rows(l)%top_channel = top_c
+      rows(l)%top_ch_rms = sqrt(max(0.0_real64, max_e))
+      if (rms_c > 1.0e-30_real64) then
+        rows(l)%outlier_ratio = rows(l)%top_ch_rms / rms_c
+      else
+        rows(l)%outlier_ratio = 0.0_real64
+      end if
+    end do
+    status = ft_status_ok()
+  end subroutine ft_eval_imatrix
+
+  subroutine ft_print_imatrix_report(model_name, n_tok, rows, unit)
+    character(len=*), intent(in) :: model_name
+    integer, intent(in) :: n_tok
+    type(ft_imatrix_layer_t), intent(in) :: rows(:)
+    integer, intent(in), optional :: unit
+    integer :: u, l
+
+    u = output_unit
+    if (present(unit)) u = unit
+    write (u, '(a)') repeat("=", 78)
+    write (u, '(a)') "FORTRANSFORMER IMPORTANCE MATRIX (IMATRIX) ACTIVATION CALIBRATION"
+    write (u, '(a)') repeat("=", 78)
+    write (u, '(a,a,a,i0,a,i0)') "  model          ", trim(model_name), &
+      "   layers=", size(rows), "   calibration_tokens=", n_tok
+    write (u, '(a)') repeat("-", 78)
+    write (u, '(a)') "  layer    mean_energy      rms_act   top_ch   top_ch_rms   outlier_ratio"
+    write (u, '(a)') repeat("-", 78)
+    do l = 1, size(rows)
+      write (u, '(2x,i5,2x,es13.4,2x,f10.4,2x,i7,2x,f10.4,2x,f12.2,a)') &
+        rows(l)%layer_idx, rows(l)%mean_sq_energy, rows(l)%rms_act, &
+        rows(l)%top_channel, rows(l)%top_ch_rms, rows(l)%outlier_ratio, "x"
+    end do
+    write (u, '(a)') repeat("=", 78)
+  end subroutine ft_print_imatrix_report
 
 end module ft_eval

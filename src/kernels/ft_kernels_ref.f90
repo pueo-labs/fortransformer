@@ -11,7 +11,8 @@
 !>
 !> All procedures are pure, operate on contiguous arrays, and allocate no heap memory.
 module ft_kernels_ref
-  use ft_kinds, only: int16, int32, int64, real32, real64
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_nan
+  use ft_kinds, only: int8, int16, int32, int64, real32, real64
   use ft_f16, only: ft_f16_bits_to_f32_fast
   implicit none
   private
@@ -22,12 +23,14 @@ module ft_kernels_ref
   public :: ft_matvec_f32_ref
   public :: ft_rmsnorm_f32_ref
   public :: ft_rope_table_ref
+  public :: ft_rope_table_yarn_ref
   public :: ft_rope_apply_normal_ref
   public :: ft_rope_apply_neox_ref
   public :: ft_softmax_f32_ref
   public :: ft_attention_head_f32_ref
   public :: ft_attention_gqa_f32_ref
   public :: ft_attention_gqa_f16kv_ref
+  public :: ft_attention_gqa_q8kv_ref
   public :: ft_silu_f32_ref
   public :: ft_swiglu_f32_ref
   public :: ft_residual_add_f32_ref
@@ -229,6 +232,58 @@ contains
       theta = theta * theta_scale
     end do
   end subroutine ft_rope_table_ref
+
+  !> Wave 17 K8-YaRN: Build single-position YaRN long-context RoPE cos/sin table
+  !> (Peng et al. 2023 / llama.cpp YaRN wavelength ramp + attention mscale).
+  !> For yarn_scale <= 1.0, reduces smoothly to standard RoPE frequencies with mscale=1.
+  pure subroutine ft_rope_table_yarn_ref(cs, sn, pos0, n_rot, freq_base, yarn_scale, &
+                                         orig_ctx, beta_fast, beta_slow, attn_factor)
+    real(real32), contiguous, intent(out) :: cs(:), sn(:)
+    integer, intent(in) :: pos0, n_rot, orig_ctx
+    real(real32), intent(in) :: freq_base, yarn_scale
+    real(real32), intent(in), optional :: beta_fast, beta_slow, attn_factor
+    real(real64), parameter :: TWO_PI = 6.283185307179586476925286766559_real64
+    real(real64) :: sc, bf, bs, af, inv_f, wavelength, rot_count, ramp
+    real(real64) :: eff_inv_f, theta, mscale
+    integer :: k, n_pairs, octx
+
+    if (n_rot < 2) return
+    sc = max(1.0_real64, real(yarn_scale, real64))
+    octx = max(1, orig_ctx)
+    bf = 32.0_real64
+    if (present(beta_fast)) bf = real(beta_fast, real64)
+    bs = 1.0_real64
+    if (present(beta_slow)) bs = real(beta_slow, real64)
+    af = 1.0_real64
+    if (present(attn_factor)) af = real(attn_factor, real64)
+    if (bf <= bs) bf = bs + 1.0_real64
+
+    if (sc > 1.0_real64) then
+      mscale = (0.1_real64 * log(sc) + 1.0_real64) * af
+    else
+      mscale = af
+    end if
+
+    n_pairs = n_rot / 2
+    do k = 1, n_pairs
+      inv_f = real(freq_base, real64) ** (-real(2 * (k - 1), real64) / real(n_rot, real64))
+      wavelength = TWO_PI / inv_f
+      rot_count = real(octx, real64) / wavelength
+      if (sc <= 1.0_real64) then
+        eff_inv_f = inv_f
+      else if (rot_count <= bs) then
+        eff_inv_f = inv_f / sc
+      else if (rot_count >= bf) then
+        eff_inv_f = inv_f
+      else
+        ramp = (rot_count - bs) / (bf - bs)
+        eff_inv_f = (1.0_real64 - ramp) * (inv_f / sc) + ramp * inv_f
+      end if
+      theta = real(pos0, real64) * eff_inv_f
+      cs(k) = real(cos(theta) * mscale, real32)
+      sn(k) = real(sin(theta) * mscale, real32)
+    end do
+  end subroutine ft_rope_table_yarn_ref
 
   !> K8: Apply NORMAL-layout (adjacent-pair) RoPE in place to flat contiguous
   !> vector vec(d_h * n_heads), organized as n_heads blocks of d_h elements.
@@ -472,6 +527,69 @@ contains
     end do
   end subroutine ft_attention_gqa_f16kv_ref
 
+  !> Wave 17 K9/K10: Multi-head GQA attention reading Q8_0 quantized KV cache
+  !> slabs k_q8/v_q8(d_h, n_kv_heads, n_ctx) and per-32-block F16 scales
+  !> k_sc/v_sc(n_blk, n_kv_heads, n_ctx). Strict reference path (zero intrinsics).
+  pure subroutine ft_attention_gqa_q8kv_ref(out_vec, q_vec, k_q8, k_sc, v_q8, v_sc, &
+                                            n_pos, n_heads, n_kv_heads, d_h, &
+                                            scores, probs, win_start)
+    integer, intent(in) :: n_pos, n_heads, n_kv_heads, d_h
+    real(real32), contiguous, intent(out) :: out_vec(:)
+    real(real32), contiguous, intent(in) :: q_vec(:)
+    integer(int8), contiguous, intent(in) :: k_q8(:, :, :), v_q8(:, :, :)
+    integer(int16), contiguous, intent(in) :: k_sc(:, :, :), v_sc(:, :, :)
+    real(real32), contiguous, intent(inout) :: scores(:), probs(:)
+    integer, intent(in), optional :: win_start
+    real(real64) :: acc
+    real(real32) :: scale_val, prod, d_blk, kv_val
+    integer :: h, kv_h, g_ratio, t, c, base, t0, n_win, b, c0, c1, n_blk
+    integer(int32) :: bits16
+
+    if (n_pos <= 0 .or. n_heads <= 0 .or. n_kv_heads <= 0 .or. d_h <= 0) return
+    t0 = 1
+    if (present(win_start)) t0 = max(1, min(n_pos, win_start))
+    n_win = n_pos - t0 + 1
+    g_ratio = n_heads / n_kv_heads
+    scale_val = 1.0_real32 / sqrt(real(d_h, real32))
+    n_blk = (d_h + 31) / 32
+
+    do h = 1, n_heads
+      kv_h = (h - 1) / g_ratio + 1
+      base = (h - 1) * d_h
+
+      do t = t0, n_pos
+        acc = 0.0_real64
+        do b = 1, n_blk
+          bits16 = iand(int(k_sc(b, kv_h, t), int32), 65535_int32)
+          d_blk = ft_f16_bits_to_f32_fast(bits16)
+          c0 = (b - 1) * 32 + 1
+          c1 = min(d_h, b * 32)
+          do c = c0, c1
+            kv_val = real(k_q8(c, kv_h, t), real32) * d_blk
+            prod = q_vec(base + c) * kv_val
+            acc = acc + real(prod, real64)
+          end do
+        end do
+        scores(t - t0 + 1) = real(acc, real32) * scale_val
+      end do
+
+      call ft_softmax_f32_ref(probs, scores, n_win)
+
+      do c = 1, d_h
+        b = (c - 1) / 32 + 1
+        acc = 0.0_real64
+        do t = t0, n_pos
+          bits16 = iand(int(v_sc(b, kv_h, t), int32), 65535_int32)
+          d_blk = ft_f16_bits_to_f32_fast(bits16)
+          kv_val = real(v_q8(c, kv_h, t), real32) * d_blk
+          prod = kv_val * probs(t - t0 + 1)
+          acc = acc + real(prod, real64)
+        end do
+        out_vec(base + c) = real(acc, real32)
+      end do
+    end do
+  end subroutine ft_attention_gqa_q8kv_ref
+
   !> K11: SiLU matching x86-64 R2 ggml_vec_silu_f32 (vec.cpp:469-472):
   !> blocks of 4 use ft_v_expf_sse2_ref(-x), tail uses libm exp(-x).
   pure subroutine ft_silu_f32_ref(y, x, n)
@@ -547,6 +665,7 @@ contains
     integer(int32), intent(out) :: best_id, second_id
     real(real32), intent(out) :: best_val, second_val
     integer :: i
+    logical :: have_best, have_second
 
     if (n <= 0) then
       best_id = -1_int32
@@ -558,33 +677,34 @@ contains
 
     best_id = 0_int32
     best_val = logits(1)
-    if (n == 1) then
-      second_id = -1_int32
-      second_val = -huge(1.0_real32)
-      return
-    end if
+    second_id = -1_int32
+    second_val = -huge(1.0_real32)
+    have_best = .not. ieee_is_nan(logits(1))
+    have_second = .false.
+    if (n == 1) return
 
-    if (logits(2) > best_val) then
-      second_id = 0_int32
-      second_val = best_val
-      best_id = 1_int32
-      best_val = logits(2)
-    else
+    do i = 2, n
+      if (ieee_is_nan(logits(i))) cycle
+      if (.not. have_best) then
+        best_id = int(i - 1, int32)
+        best_val = logits(i)
+        have_best = .true.
+      else if (logits(i) > best_val) then
+        second_id = best_id
+        second_val = best_val
+        have_second = .true.
+        best_id = int(i - 1, int32)
+        best_val = logits(i)
+      else if (.not. have_second .or. logits(i) > second_val) then
+        second_id = int(i - 1, int32)
+        second_val = logits(i)
+        have_second = .true.
+      end if
+    end do
+    if (.not. have_second) then
       second_id = 1_int32
       second_val = logits(2)
     end if
-
-    do i = 3, n
-      if (logits(i) > best_val) then
-        second_id = best_id
-        second_val = best_val
-        best_id = int(i - 1, int32)
-        best_val = logits(i)
-      else if (logits(i) > second_val) then
-        second_id = int(i - 1, int32)
-        second_val = logits(i)
-      end if
-    end do
   end subroutine ft_argmax_f32_ref
 
 end module ft_kernels_ref

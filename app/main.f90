@@ -22,6 +22,7 @@
 !>   fortransformer doctor
 program main
   use, intrinsic :: iso_fortran_env, only: input_unit, output_unit, error_unit
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use fortransformer, only: banner, ft_status_t, ft_is_ok, ft_status_name, &
                             ft_gguf_info_t, ft_gguf_split_t, ft_gguf_inspect, &
                             ft_gguf_inspect_split, ft_gguf_print_info, &
@@ -33,9 +34,9 @@ program main
                             FT_CHAT_LLAMA3, ft_chat_msg_t, ft_chat_detect_template, &
                             ft_chat_format_tokens, &
                             ft_model_t, ft_kv_cache_t, &
-                            FT_KV_F32, FT_KV_F16, &
+                            FT_KV_F32, FT_KV_F16, FT_KV_Q8_0, &
                             ft_workspace_t, ft_token_trace_t, ft_gen_stats_t, &
-                            ft_spec_stats_t, ft_generate_speculative, &
+                            ft_spec_stats_t, ft_generate_speculative, ft_generate_prompt_lookup, &
                             ft_context_t, ft_agent_result_t, ft_eval_case_t, &
                             ft_eval_suite_result_t, ft_context_init, &
                             ft_agent_run, ft_eval_run_suite, &
@@ -71,14 +72,14 @@ program main
                             ft_bench_print_model_header, ft_compute_logit_drift, &
                             ft_bench_print_drift_table, &
                             ft_ppl_result_t, ft_prob_summary_t, &
-                            ft_logit_lens_row_t, ft_diff_result_t, &
+                            ft_logit_lens_row_t, ft_diff_result_t, ft_imatrix_layer_t, &
                             ft_eval_perplexity, ft_eval_probs, ft_eval_logit_lens, &
                             ft_eval_embed, ft_cosine_sim_f32, ft_eval_diff_logits, &
-                            ft_eval_attn_map, ft_json_escape, ft_json_real64, &
+                            ft_eval_attn_map, ft_eval_imatrix, ft_json_escape, ft_json_real64, &
                             ft_json_format_run_object, &
                             ft_print_ppl_report, ft_print_probs_report, &
                             ft_print_logit_lens_report, ft_print_diff_report, &
-                            ft_print_attn_map_report, ft_print_doctor_report, &
+                            ft_print_attn_map_report, ft_print_imatrix_report, ft_print_doctor_report, &
                             ft_ggml_type_name, int8, int32, int64, real32, real64
   implicit none
 
@@ -103,6 +104,7 @@ program main
     print '(a)', "  fortransformer embed [--pooling last|mean] [--opt|--par] <model.gguf> <text1> [text2 ...]"
     print '(a)', "  fortransformer diff [--ctx C] [--opt|--par] <modelA.gguf> <modelB.gguf> <prompt>"
     print '(a)', "  fortransformer attn [--layer L] [--head H] [--opt|--par] <model.gguf> <prompt>"
+    print '(a)', "  fortransformer imatrix [--file PATH] [--ctx C] [--opt|--par] <model.gguf> [text]"
     print '(a)', "  fortransformer agent [--max-steps N] [--no-think] [--opt|--par] [--json] <model.gguf> <goal>"
     print '(a)', "  fortransformer team [--max-rounds R] [--no-think] [--opt|--par] [--json] <model.gguf> <goal>"
     print '(a)', "  fortransformer pi [--ctx C] [--no-think] [--opt|--par] <model.gguf>"
@@ -111,7 +113,7 @@ program main
     print '(a)', "  fortransformer mcp [--ctx C] [--opt|--par] [model.gguf]"
     print '(a)', "  fortransformer a2a [--card|--serve] [--ctx C] [--opt|--par] [model.gguf]"
     print '(a)', "  fortransformer models [--sha256|--sha512|--sha3-512] <file1.gguf> [file2.gguf ...]"
-    print '(a)', "  fortransformer sign --passphrase P <file> <sig.ftsig>"
+    print '(a)', "  fortransformer sign [--passphrase P|--passphrase-stdin] <file> <sig.ftsig>"
     print '(a)', "  fortransformer verify <file> <sig.ftsig> <pk_hex>"
     print '(a)', "  fortransformer doctor"
     print '(a)', "This program never uses the network."
@@ -142,6 +144,8 @@ program main
     call run_diff_cmd(n_args)
   case ("attn")
     call run_attn_cmd(n_args)
+  case ("imatrix")
+    call run_imatrix_cmd(n_args)
   case ("agent")
     call run_agent_cmd(n_args)
   case ("team")
@@ -167,29 +171,42 @@ program main
   case ("-h", "--help", "help")
     print '(a)', banner()
     print '(a)', "Usage:"
-    print '(a)', "  fortransformer info [--split] [--sha256] [--json] <model.gguf>"
+    print '(a)', "  fortransformer info [--split] [--sha256] [--sha512] [--sha3-512] [--json] <model.gguf>"
     print '(a)', "  fortransformer models [--sha256|--sha512|--sha3-512] <file1.gguf> [file2.gguf ...]"
     print '(a)', "  fortransformer tokenize [--bos|--no-bos] [--special] [--ids|--count|--file] <model.gguf> <arg>"
     print '(a)', "  fortransformer tokenize --decode [--special] <model.gguf> <id1,id2,...>"
     print '(a)', "  fortransformer tokenize --vocab <model.gguf> <id|substring>"
-    print '(a)', "  fortransformer run [--max-tokens N] [--temp T] [--seed S] [--draft M] [--draft-k K] &
-      &[--choices A,B,C] [--json-object] [--chat auto|chatml|llama3] [--no-think] [--stop S] &
-      &[--save-kv F] [--load-kv F] [--json] <model.gguf> <prompt>"
-    print '(a)', "  fortransformer chat [--chat auto|chatml|llama3] [--no-think] [--temp T] [--seed S] <model.gguf>"
-    print '(a)', "  fortransformer bench [--pp N] [--tg M] [--reps R] [--kv-f16] [--opt|--par|--compare] <model.gguf>"
-    print '(a)', "  fortransformer ppl [--file PATH] [--stride N] [--ctx C] [--kv-f16] [--opt|--par] <model.gguf> [text]"
-    print '(a)', "  fortransformer probs [--top-k K] [--logit-lens] [--chat auto|chatml|llama3] <model.gguf> <prompt>"
+    print '(a)', "  fortransformer run [--max-tokens N] [--ctx C] [--temp T] [--top-k K] [--top-p P] [--min-p M]"
+    print '(a)', "                     [--repeat-penalty R] [--dry-multiplier M] [--xtc-prob P] [--top-n-sigma N]"
+    print '(a)', "                     [--typical-p P] [--mirostat-tau T] [--logit-bias ID:V]"
+    print '(a)', "                     [--yarn-scale S] [--yarn-orig-ctx N] [--seed S] [--gumbel]"
+    print '(a)', "                     [--draft M] [--draft-k K] [--lookup] [--lookup-n N] [--lookup-k K]"
+    print '(a)', "                     [--choices A,B,C] [--json-object] [--namelist]"
+    print '(a)', "                     [--chat auto|chatml|llama3] [--system MSG] [--no-think] [--stop S]"
+    print '(a)', "                     [--save-kv F] [--load-kv F] [--kv-dir DIR] [--kv-f16|--kv-q8]"
+    print '(a)', "                     [--opt|--par] [--deterministic] [--stream] [--plain|--json] <model.gguf> <prompt>"
+    print '(a)', "  fortransformer chat [--chat auto|chatml|llama3] [--system MSG] [--no-think] [--ctx C] [--temp T]"
+    print '(a)', "                      [--dry-multiplier M] [--xtc-prob P] [--yarn-scale S] [--kv-f16|--kv-q8]"
+    print '(a)', "                      [--opt|--par] [--deterministic] [--plain] [--seed S] <model.gguf>"
+    print '(a)', "  fortransformer bench [--pp N] [--tg M] [--reps R] [--kv-f16|--kv-q8] [--opt|--par|--compare] <model.gguf>"
+    print '(a)', "  fortransformer ppl [--file PATH] [--stride N] [--ctx C] [--kv-f16|--kv-q8] [--opt|--par] <model.gguf> [text]"
+    print '(a)', "  fortransformer probs [--top-k K] [--logit-lens] [--chat auto|chatml|llama3] " // &
+                 "[--no-think] [--opt|--par] <model.gguf> <prompt>"
     print '(a)', "  fortransformer embed [--pooling last|mean] [--ctx C] [--opt|--par] <model.gguf> <text1> [text2 ...]"
-    print '(a)', "  fortransformer diff [--ctx C] [--kv-f16] [--opt|--par] <modelA.gguf> <modelB.gguf> <prompt>"
-    print '(a)', "  fortransformer attn [--layer L] [--head H] [--ctx C] [--opt|--par] <model.gguf> <prompt>"
-    print '(a)', "  fortransformer agent [--max-steps N] [--max-tokens M] [--ctx C] [--no-think] [--json] <model.gguf> <goal>"
-    print '(a)', "  fortransformer team [--max-rounds R] [--max-steps S] [--max-tokens M] [--ctx C] &
-      &[--no-think] [--save-trace FILE] [--json] <model.gguf> <goal>"
+    print '(a)', "  fortransformer diff [--ctx C] [--kv-f16|--kv-q8] [--opt|--par] <modelA.gguf> <modelB.gguf> <prompt>"
+    print '(a)', "  fortransformer attn [--layer L] [--head H] [--ctx C] [--kv-f16|--kv-q8] [--opt|--par] <model.gguf> <prompt>"
+    print '(a)', "  fortransformer imatrix [--file PATH] [--ctx C] [--kv-f16|--kv-q8] [--opt|--par] <model.gguf> [text]"
+    print '(a)', "  fortransformer agent [--max-steps N] [--max-tokens M] [--ctx C] [--no-think] " // &
+                 "[--opt|--par] [--json] <model.gguf> <goal>"
+    print '(a)', "  fortransformer team [--max-rounds R] [--max-steps S] [--max-tokens M] [--ctx C] " // &
+                 "[--no-think] [--opt|--par] [--json] <model.gguf> <goal>"
     print '(a)', "  fortransformer pi [--ctx C] [--max-tokens M] [--no-think] [--opt|--par] <model.gguf>"
     print '(a)', "  fortransformer graph [--hops H] [--query Q] [--json] <file1.f90|triples.tsv> [...]"
     print '(a)', "  fortransformer eval [--suite FILE] [--ctx C] [--no-think] [--opt|--par] <model.gguf>"
-    print '(a)', "  fortransformer mcp [--ctx C] [--max-tokens M] [--kv-f16] [--opt|--par] [model.gguf]"
-    print '(a)', "  fortransformer a2a [--card|--serve] [--ctx C] [--opt|--par] [model.gguf]"
+    print '(a)', "  fortransformer mcp [--ctx C] [--max-tokens M] [--kv-f16|--kv-q8] [--opt|--par] [model.gguf]"
+    print '(a)', "  fortransformer a2a [--card|--serve] [--ctx C] [--kv-f16|--kv-q8] [--opt|--par] [model.gguf]"
+    print '(a)', "  fortransformer sign [--passphrase P|--passphrase-stdin] <file> <sig.ftsig>"
+    print '(a)', "  fortransformer verify [--trust-embedded-key] <file> <sig.ftsig> <expected_pk_hex>"
     print '(a)', "  fortransformer doctor"
     print '(a)', "  fortransformer --version"
   case default
@@ -324,8 +341,8 @@ contains
 
   subroutine run_tokenize_cmd(total_args)
     integer, intent(in) :: total_args
-    integer :: idx, i, bos_mode, ios, n_shown, n_hits, q_id, u, fsize, k, p0, p1
-    integer(int64) :: ctx_len
+    integer :: idx, i, bos_mode, ios, n_shown, n_hits, q_id, u, k, p0, p1
+    integer(int64) :: ctx_len, fsize
     logical :: add_bos, parse_special, ids_only, count_only, decode_mode, vocab_mode, from_file
     logical :: found_arch, found_ctx, is_num
     character(len=:), allocatable :: a, model_path, arg_val, input_text, tok_piece, detok, arch
@@ -478,14 +495,14 @@ contains
         stop 1
       end if
       inquire (unit=u, size=fsize)
-      if (fsize < 0 .or. fsize > 16777216) then
+      if (fsize < 0_int64 .or. fsize > 16777216_int64) then
         close (u)
         write (error_unit, '(a)') "error: input file size out of safe bounds (0..16 MiB)"
         call ft_tokenizer_free(tok)
         stop 1
       end if
-      allocate (character(len=fsize) :: input_text)
-      if (fsize > 0) read (u, iostat=ios) input_text
+      allocate (character(len=int(fsize)) :: input_text)
+      if (fsize > 0_int64) read (u, iostat=ios) input_text
       close (u)
       if (ios /= 0) then
         write (error_unit, '(a,a)') "error: failed reading input file: ", arg_val
@@ -578,10 +595,11 @@ contains
     character(len=:), allocatable :: a, val_s, model_path, prompt_text, sys_msg
     character(len=:), allocatable :: p1, p2, detok_gen, detok_all, stop_seq
     character(len=:), allocatable :: save_kv_path, load_kv_path, kv_dir_path, draft_path
-    character(len=:), allocatable :: choices_csv, constrained_json
+    character(len=:), allocatable :: choices_csv, constrained_json, bias_csv
     character(len=64) :: model_sha
-    logical :: has_draft, json_mode, has_choices, json_obj_mode, nml_mode, has_kv_dir
-    integer :: draft_k
+    logical :: has_draft, has_lookup, json_mode, has_choices, json_obj_mode, nml_mode, has_kv_dir, did_stream
+    integer :: draft_k, lookup_n, lookup_k, yarn_orig_override
+    real(real32) :: yarn_scale_override
     type(ft_choice_result_t) :: cres
     type(ft_model_t) :: model
     type(ft_kv_cache_t) :: kv
@@ -611,13 +629,19 @@ contains
     has_save_kv = .false.
     has_load_kv = .false.
     has_draft = .false.
+    has_lookup = .false.
     json_mode = .false.
     has_choices = .false.
     json_obj_mode = .false.
     nml_mode = .false.
     has_kv_dir = .false.
     draft_k = 4
-    allocate (character(len=0) :: stop_seq, draft_path, choices_csv, constrained_json, kv_dir_path)
+    lookup_n = 3
+    lookup_k = 4
+    did_stream = .false.
+    yarn_scale_override = 0.0_real32
+    yarn_orig_override = 0
+    allocate (character(len=0) :: stop_seq, draft_path, choices_csv, constrained_json, kv_dir_path, bias_csv)
     chat_fmt = 0
     kv_mode = FT_KV_F32
     max_new = 16
@@ -636,10 +660,12 @@ contains
         dump_ops = .true.; idx = idx + 1
       else if (a == "--kv-f16") then
         kv_mode = FT_KV_F16; idx = idx + 1
+      else if (a == "--kv-q8") then
+        kv_mode = FT_KV_Q8_0; idx = idx + 1
       else if (a == "--opt") then
-        use_opt = .true.; idx = idx + 1
+        use_opt = .true.; use_par = .false.; idx = idx + 1
       else if (a == "--par") then
-        use_par = .true.; idx = idx + 1
+        use_par = .true.; use_opt = .false.; idx = idx + 1
       else if (a == "--gumbel") then
         sp%use_gumbel = .true.; idx = idx + 1
       else if (a == "--plain") then
@@ -668,6 +694,20 @@ contains
         read (val_s, *, iostat=ios) draft_k
         if (ios /= 0 .or. draft_k < 1 .or. draft_k > 8) call print_usage_and_fail()
         idx = idx + 2
+      else if (a == "--lookup") then
+        has_lookup = .true.; idx = idx + 1
+      else if (a == "--lookup-n") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) lookup_n
+        if (ios /= 0 .or. lookup_n < 1 .or. lookup_n > 8) call print_usage_and_fail()
+        has_lookup = .true.; idx = idx + 2
+      else if (a == "--lookup-k") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) lookup_k
+        if (ios /= 0 .or. lookup_k < 1 .or. lookup_k > 8) call print_usage_and_fail()
+        has_lookup = .true.; idx = idx + 2
       else if (a == "--stream") then
         stream_mode = .true.; idx = idx + 1
       else if (a == "--sha256") then
@@ -692,7 +732,8 @@ contains
         if (idx + 1 > total_args) call print_usage_and_fail()
         call get_arg_alloc(idx + 1, val_s)
         read (val_s, *, iostat=ios) sp%temperature
-        if (ios /= 0 .or. sp%temperature < 0.0_real32) call print_usage_and_fail()
+        if (ios /= 0 .or. .not. ieee_is_finite(sp%temperature) .or. &
+            sp%temperature < 0.0_real32) call print_usage_and_fail()
         idx = idx + 2
       else if (a == "--top-k") then
         if (idx + 1 > total_args) call print_usage_and_fail()
@@ -704,31 +745,110 @@ contains
         if (idx + 1 > total_args) call print_usage_and_fail()
         call get_arg_alloc(idx + 1, val_s)
         read (val_s, *, iostat=ios) sp%top_p
-        if (ios /= 0) call print_usage_and_fail()
+        if (ios /= 0 .or. .not. ieee_is_finite(sp%top_p)) call print_usage_and_fail()
         idx = idx + 2
       else if (a == "--min-p") then
         if (idx + 1 > total_args) call print_usage_and_fail()
         call get_arg_alloc(idx + 1, val_s)
         read (val_s, *, iostat=ios) sp%min_p
-        if (ios /= 0) call print_usage_and_fail()
+        if (ios /= 0 .or. .not. ieee_is_finite(sp%min_p)) call print_usage_and_fail()
         idx = idx + 2
       else if (a == "--repeat-penalty") then
         if (idx + 1 > total_args) call print_usage_and_fail()
         call get_arg_alloc(idx + 1, val_s)
         read (val_s, *, iostat=ios) sp%repeat_penalty
-        if (ios /= 0) call print_usage_and_fail()
+        if (ios /= 0 .or. .not. ieee_is_finite(sp%repeat_penalty)) call print_usage_and_fail()
         idx = idx + 2
       else if (a == "--presence-penalty") then
         if (idx + 1 > total_args) call print_usage_and_fail()
         call get_arg_alloc(idx + 1, val_s)
         read (val_s, *, iostat=ios) sp%presence_penalty
-        if (ios /= 0) call print_usage_and_fail()
+        if (ios /= 0 .or. .not. ieee_is_finite(sp%presence_penalty)) call print_usage_and_fail()
         idx = idx + 2
       else if (a == "--frequency-penalty") then
         if (idx + 1 > total_args) call print_usage_and_fail()
         call get_arg_alloc(idx + 1, val_s)
         read (val_s, *, iostat=ios) sp%frequency_penalty
-        if (ios /= 0) call print_usage_and_fail()
+        if (ios /= 0 .or. .not. ieee_is_finite(sp%frequency_penalty)) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--dry-multiplier") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) sp%dry_multiplier
+        if (ios /= 0 .or. .not. ieee_is_finite(sp%dry_multiplier) .or. &
+            sp%dry_multiplier < 0.0_real32) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--dry-base") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) sp%dry_base
+        if (ios /= 0 .or. .not. ieee_is_finite(sp%dry_base) .or. &
+            sp%dry_base < 1.0_real32) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--dry-allowed-length") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) sp%dry_allowed_length
+        if (ios /= 0 .or. sp%dry_allowed_length < 1) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--xtc-prob") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) sp%xtc_probability
+        if (ios /= 0 .or. .not. ieee_is_finite(sp%xtc_probability) .or. &
+            sp%xtc_probability < 0.0_real32 .or. sp%xtc_probability > 1.0_real32) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--xtc-threshold") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) sp%xtc_threshold
+        if (ios /= 0 .or. .not. ieee_is_finite(sp%xtc_threshold) .or. &
+            sp%xtc_threshold <= 0.0_real32 .or. sp%xtc_threshold > 0.5_real32) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--top-n-sigma") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) sp%top_n_sigma
+        if (ios /= 0 .or. .not. ieee_is_finite(sp%top_n_sigma) .or. &
+            sp%top_n_sigma < 0.0_real32) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--typical-p") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) sp%typical_p
+        if (ios /= 0 .or. .not. ieee_is_finite(sp%typical_p) .or. &
+            sp%typical_p <= 0.0_real32 .or. sp%typical_p > 1.0_real32) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--mirostat-tau") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) sp%mirostat_tau
+        if (ios /= 0 .or. .not. ieee_is_finite(sp%mirostat_tau) .or. &
+            sp%mirostat_tau < 0.0_real32) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--mirostat-eta") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) sp%mirostat_eta
+        if (ios /= 0 .or. .not. ieee_is_finite(sp%mirostat_eta) .or. &
+            sp%mirostat_eta <= 0.0_real32) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--logit-bias") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, bias_csv)
+        idx = idx + 2
+      else if (a == "--yarn-scale") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) yarn_scale_override
+        if (ios /= 0 .or. .not. ieee_is_finite(yarn_scale_override) .or. &
+            yarn_scale_override < 1.0_real32 .or. yarn_scale_override > 1024.0_real32) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--yarn-orig-ctx") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) yarn_orig_override
+        if (ios /= 0 .or. yarn_orig_override < 1) call print_usage_and_fail()
         idx = idx + 2
       else if (a == "--stop") then
         if (idx + 1 > total_args) call print_usage_and_fail()
@@ -768,7 +888,14 @@ contains
         if (idx + 1 > total_args) call print_usage_and_fail()
         call get_arg_alloc(idx + 1, sys_msg)
         has_sys = .true.
+        if (.not. use_chat) then
+          use_chat = .true.
+          chat_fmt = FT_CHAT_AUTO
+        end if
         idx = idx + 2
+      else if (index(a, "--") == 1) then
+        write (error_unit, '(a,a)') "error: unknown option for run: ", a
+        stop 2
       else
         exit
       end if
@@ -778,8 +905,18 @@ contains
     call get_arg_alloc(idx, model_path)
     call get_arg_alloc(idx + 1, prompt_text)
 
+    if (len_trim(bias_csv) > 0) then
+      call parse_logit_bias_csv(bias_csv, sp%bias_ids, sp%bias_vals, ios)
+      if (ios /= 0) then
+        write (error_unit, '(a)') "error: --logit-bias expects comma-separated id:val pairs (e.g. 12:-5.0,42:2.5)"
+        stop 2
+      end if
+    end if
+
     call ft_model_load(model_path, model, st)
     if (.not. ft_is_ok(st)) call fail_status(st)
+    if (yarn_scale_override > 1.0_real32) model%hp%yarn_scale = yarn_scale_override
+    if (yarn_orig_override > 0) model%hp%yarn_orig_ctx = yarn_orig_override
 
     model_sha = repeat("0", 64)
     if (do_sha .or. has_save_kv .or. has_load_kv .or. has_kv_dir) then
@@ -930,10 +1067,32 @@ contains
                                             gen_ids, constrained_json, st, &
                                             use_opt=use_opt, use_par=use_par, &
                                             deterministic=det_mode, gen_stats=gstats)
+    else if (has_lookup) then
+      did_stream = (stream_mode .or. (.not. plain_mode .and. .not. json_mode))
+      if (did_stream) then
+        call ft_generate_prompt_lookup(model, kv, ws, prompt_ids, max_new, lookup_n, lookup_k, &
+                                       gen_ids, st, use_opt=use_opt, use_par=use_par, &
+                                       deterministic=det_mode, on_token=stream_stdout_cb, &
+                                       spec_stats=sstats)
+      else
+        call ft_generate_prompt_lookup(model, kv, ws, prompt_ids, max_new, lookup_n, lookup_k, &
+                                       gen_ids, st, use_opt=use_opt, use_par=use_par, &
+                                       deterministic=det_mode, spec_stats=sstats)
+      end if
+      gstats%n_prompt = sstats%n_prompt
+      gstats%n_cached = 0
+      gstats%n_generated = sstats%n_generated
+      gstats%prefill_secs = sstats%prefill_secs
+      gstats%decode_secs = sstats%decode_secs
+      gstats%ttft_secs = sstats%ttft_secs
+      gstats%prefill_tok_s = sstats%prefill_tok_s
+      gstats%decode_tok_s = sstats%decode_tok_s
+      has_draft = .true.
     else if (has_draft) then
+      did_stream = (stream_mode .or. (.not. plain_mode .and. .not. json_mode))
       call run_speculative_helper(model, kv, ws, draft_path, prompt_ids, max_new, draft_k, &
                                   sp%temperature, rng, run_ctx, kv_mode, use_opt, use_par, &
-                                  det_mode, (stream_mode .or. (.not. plain_mode .and. .not. json_mode)), &
+                                  det_mode, did_stream, &
                                   gen_ids, sstats, st)
       gstats%n_prompt = sstats%n_prompt
       gstats%n_cached = 0
@@ -949,6 +1108,7 @@ contains
                                    use_opt=use_opt, use_par=use_par, deterministic=det_mode, &
                                    start_pos0=start_p0, stop_str=stop_seq, gen_stats=gstats)
     else if (stream_mode .or. (.not. plain_mode .and. .not. json_mode)) then
+      did_stream = .true.
       call ft_generate_sampled_ref(model, kv, ws, delta_ids, max_new, sp, rng, gen_ids, st, &
                                    first_trace=trace, use_opt=use_opt, use_par=use_par, &
                                    deterministic=det_mode, start_pos0=start_p0, &
@@ -966,6 +1126,9 @@ contains
 
     if (has_kv_dir .and. size(prompt_ids) > 1 .and. kv%n_used >= size(prompt_ids) - 1) then
       call ft_kv_radix_save(kv_dir_path, kv, model_sha, prompt_ids, size(prompt_ids) - 1, st)
+      if (.not. ft_is_ok(st)) then
+        write (error_unit, '(a,a)') "warning: radix KV cache save failed: ", st%message
+      end if
     end if
 
     if (has_save_kv) then
@@ -993,13 +1156,17 @@ contains
           size(prompt_ids), gstats, .false.)
       end if
     else if (plain_mode) then
-      if (stream_mode) then
+      if (did_stream) then
         write (output_unit, '(a)') ""
       else
         write (output_unit, '(a)') detok_gen
       end if
     else
-      if (.not. dump_ops) write (output_unit, '(a)') ""
+      if (did_stream) then
+        write (output_unit, '(a)') ""
+      else if (.not. dump_ops) then
+        write (output_unit, '(a)') detok_gen
+      end if
       allocate (all_ids(size(prompt_ids) + size(gen_ids)))
       all_ids(1:size(prompt_ids)) = prompt_ids
       if (size(gen_ids) > 0) all_ids(size(prompt_ids) + 1:) = gen_ids
@@ -1117,10 +1284,12 @@ contains
       call get_arg_alloc(idx, a)
       if (a == "--kv-f16") then
         kv_mode = FT_KV_F16; idx = idx + 1
+      else if (a == "--kv-q8") then
+        kv_mode = FT_KV_Q8_0; idx = idx + 1
       else if (a == "--opt") then
-        use_opt = .true.; idx = idx + 1
+        use_opt = .true.; use_par = .false.; idx = idx + 1
       else if (a == "--par") then
-        use_par = .true.; idx = idx + 1
+        use_par = .true.; use_opt = .false.; idx = idx + 1
       else if (a == "--plain") then
         plain_mode = .true.; idx = idx + 1
       else if (a == "--no-think") then
@@ -1143,7 +1312,22 @@ contains
         if (idx + 1 > total_args) call print_usage_and_fail()
         call get_arg_alloc(idx + 1, val_s)
         read (val_s, *, iostat=ios) sp%temperature
-        if (ios /= 0 .or. sp%temperature < 0.0_real32) call print_usage_and_fail()
+        if (ios /= 0 .or. .not. ieee_is_finite(sp%temperature) .or. &
+            sp%temperature < 0.0_real32) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--dry-multiplier") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) sp%dry_multiplier
+        if (ios /= 0 .or. .not. ieee_is_finite(sp%dry_multiplier) .or. &
+            sp%dry_multiplier < 0.0_real32) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--xtc-prob") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) sp%xtc_probability
+        if (ios /= 0 .or. .not. ieee_is_finite(sp%xtc_probability) .or. &
+            sp%xtc_probability < 0.0_real32 .or. sp%xtc_probability > 1.0_real32) call print_usage_and_fail()
         idx = idx + 2
       else if (a == "--presence-penalty") then
         if (idx + 1 > total_args) call print_usage_and_fail()
@@ -1267,15 +1451,25 @@ contains
         write (output_unit, '(a,i0,a,i0,a,f5.1,a)') "  kv used: ", kv%n_used, " / ", kv%n_ctx, &
           " tokens (", 100.0_real64 * real(kv%n_used, real64) / real(max(1, kv%n_ctx), real64), "%)"
         cycle
-      else if (len(a) > 6 .and. a(1:6) == "/temp ") then
-        read (a(7:), *, iostat=ios) sp%temperature
-        if (ios /= 0 .or. sp%temperature < 0.0_real32) then
-          write (output_unit, '(a)') "[invalid temperature]"
-        else
-          write (output_unit, '(a,f6.3)') "[temperature set to ", sp%temperature
-        end if
+      else if (a == "/temp") then
+        write (output_unit, '(a,f6.3,a)') "[current temperature=", sp%temperature, "; usage: /temp <val>]"
         cycle
-      else if (len(a) > 8 .and. a(1:8) == "/system ") then
+      else if (index(a, "/temp ") == 1) then
+        block
+          real(real32) :: new_temp
+          read (a(7:), *, iostat=ios) new_temp
+          if (ios /= 0 .or. .not. ieee_is_finite(new_temp) .or. new_temp < 0.0_real32) then
+            write (output_unit, '(a)') "[invalid temperature: must be finite and >= 0]"
+          else
+            sp%temperature = new_temp
+            write (output_unit, '(a,f6.3,a)') "[temperature set to ", sp%temperature, "]"
+          end if
+        end block
+        cycle
+      else if (a == "/system") then
+        write (output_unit, '(a)') "[usage: /system <message>]"
+        cycle
+      else if (index(a, "/system ") == 1) then
         sys_msg = adjustl(a(9:))
         has_sys = .true.
         call ft_kv_cache_reset(kv)
@@ -1285,7 +1479,10 @@ contains
         n_msgs = 1
         if (.not. plain_mode) write (output_unit, '(a)') "[system prompt updated; KV cache reset]"
         cycle
-      else if (len(a) > 6 .and. a(1:6) == "/save ") then
+      else if (a == "/save") then
+        write (output_unit, '(a)') "[usage: /save <snapshot.ftkv>]"
+        cycle
+      else if (index(a, "/save ") == 1) then
         call ft_sha256_file(model_path, model_sha, st)
         if (.not. ft_is_ok(st)) model_sha = repeat("0", 64)
         call ft_kv_cache_save(trim(adjustl(a(7:))), kv, model_sha, cached_ids, st)
@@ -1320,7 +1517,11 @@ contains
         if (cached_ids(i) /= prompt_ids(i)) exit
         n_match = i
       end do
-      if (n_match == 0) call ft_kv_cache_reset(kv)
+      if (n_match == 0) then
+        call ft_kv_cache_reset(kv)
+      else
+        kv%n_used = n_match
+      end if
 
       allocate (delta_ids(size(prompt_ids) - n_match))
       delta_ids = prompt_ids(n_match + 1:)
@@ -1411,11 +1612,16 @@ contains
       if (a == "--kv-f16") then
         kv_mode = FT_KV_F16
         idx = idx + 1
+      else if (a == "--kv-q8") then
+        kv_mode = FT_KV_Q8_0
+        idx = idx + 1
       else if (a == "--opt") then
         use_opt = .true.
+        use_par = .false.
         idx = idx + 1
       else if (a == "--par") then
         use_par = .true.
+        use_opt = .false.
         idx = idx + 1
       else if (a == "--compare") then
         compare_mode = .true.
@@ -1472,6 +1678,11 @@ contains
       end do
     end if
     call system_clock(count_rate=rate)
+    if (rate <= 0_int64) then
+      write (error_unit, '(a)') "error: system_clock unavailable on this platform"
+      stop 1
+    end if
+    if (stream_res%best_gb_s <= 0.0_real64) stream_res%best_gb_s = 1.0_real64
     write (pp_name, '(a,i0)') "pp", n_pp
     write (tg_name, '(a,i0)') "tg", n_tg
 
@@ -1709,6 +1920,8 @@ contains
         idx = idx + 2
       else if (a == "--kv-f16") then
         kv_type = FT_KV_F16; idx = idx + 1
+      else if (a == "--kv-q8") then
+        kv_type = FT_KV_Q8_0; idx = idx + 1
       else if (a == "--opt") then
         use_opt = .true.; use_par = .false.; idx = idx + 1
       else if (a == "--par") then
@@ -1986,6 +2199,8 @@ contains
         idx = idx + 2
       else if (a == "--kv-f16") then
         kv_type = FT_KV_F16; idx = idx + 1
+      else if (a == "--kv-q8") then
+        kv_type = FT_KV_Q8_0; idx = idx + 1
       else if (a == "--opt") then
         use_opt = .true.; use_par = .false.; idx = idx + 1
       else if (a == "--par") then
@@ -2015,7 +2230,10 @@ contains
     if (.not. ft_is_ok(st)) call fail_status(st)
     call ft_tokenizer_encode(mb%tok, prompt_text, mb%tok%add_bos_default, .false., ids_b, st)
     if (.not. ft_is_ok(st)) call fail_status(st)
-    if (size(ids_a) /= size(ids_b) .or. any(ids_a /= ids_b)) then
+    if (size(ids_a) /= size(ids_b)) then
+      write (error_unit, '(a)') "error: tokenizers produced different token counts for prompt"
+      stop 1
+    else if (any(ids_a /= ids_b)) then
       write (error_unit, '(a)') "error: tokenizers produced different token IDs for prompt"
       stop 1
     end if
@@ -2093,6 +2311,8 @@ contains
         idx = idx + 2
       else if (a == "--kv-f16") then
         kv_type = FT_KV_F16; idx = idx + 1
+      else if (a == "--kv-q8") then
+        kv_type = FT_KV_Q8_0; idx = idx + 1
       else if (a == "--opt") then
         use_opt = .true.; use_par = .false.; idx = idx + 1
       else if (a == "--par") then
@@ -2199,6 +2419,8 @@ contains
         no_think = .true.; idx = idx + 1
       else if (a == "--kv-f16") then
         kv_type = FT_KV_F16; idx = idx + 1
+      else if (a == "--kv-q8") then
+        kv_type = FT_KV_Q8_0; idx = idx + 1
       else if (a == "--opt") then
         use_opt = .true.; use_par = .false.; idx = idx + 1
       else if (a == "--par") then
@@ -2279,6 +2501,8 @@ contains
         no_think = .true.; idx = idx + 1
       else if (a == "--kv-f16") then
         kv_type = FT_KV_F16; idx = idx + 1
+      else if (a == "--kv-q8") then
+        kv_type = FT_KV_Q8_0; idx = idx + 1
       else if (a == "--opt") then
         use_opt = .true.; use_par = .false.; idx = idx + 1
       else if (a == "--par") then
@@ -2438,6 +2662,8 @@ contains
         no_think = .true.; idx = idx + 1
       else if (a == "--kv-f16") then
         kv_type = FT_KV_F16; idx = idx + 1
+      else if (a == "--kv-q8") then
+        kv_type = FT_KV_Q8_0; idx = idx + 1
       else if (a == "--opt") then
         use_opt = .true.; use_par = .false.; idx = idx + 1
       else if (a == "--par") then
@@ -2633,9 +2859,9 @@ contains
     type(ft_gguf_info_t) :: info
     type(ft_status_t) :: st
     character(len=:), allocatable :: mname, arch
-    logical :: f1, f2
+    logical :: f1, f2, use_opt
 
-    card_only = .true.; use_par = .false.; ctx_cap = 2048; kv_type = FT_KV_F32
+    card_only = .true.; use_par = .false.; use_opt = .false.; ctx_cap = 2048; kv_type = FT_KV_F32
     idx = 2
     do while (idx <= total_args)
       call get_arg_alloc(idx, a)
@@ -2650,8 +2876,12 @@ contains
         idx = idx + 2
       else if (a == "--kv-f16") then
         kv_type = FT_KV_F16; idx = idx + 1
+      else if (a == "--kv-q8") then
+        kv_type = FT_KV_Q8_0; idx = idx + 1
+      else if (a == "--opt") then
+        use_opt = .true.; use_par = .false.; idx = idx + 1
       else if (a == "--par") then
-        use_par = .true.; idx = idx + 1
+        use_par = .true.; use_opt = .false.; idx = idx + 1
       else
         exit
       end if
@@ -2674,17 +2904,17 @@ contains
     else
       if (idx <= total_args) then
         call get_arg_alloc(idx, model_path)
-        call run_a2a_with_model(model_path, ctx_cap, kv_type, use_par)
+        call run_a2a_with_model(model_path, ctx_cap, kv_type, use_opt, use_par)
       else
-        call ft_a2a_serve_stdio(.false., use_par)
+        call ft_a2a_serve_stdio(.false., use_par, use_opt=use_opt)
       end if
     end if
   end subroutine run_a2a_cmd
 
-  subroutine run_a2a_with_model(model_path, ctx_req, kv_type, use_par)
+  subroutine run_a2a_with_model(model_path, ctx_req, kv_type, use_opt, use_par)
     character(len=*), intent(in) :: model_path
     integer, intent(in) :: ctx_req, kv_type
-    logical, intent(in) :: use_par
+    logical, intent(in) :: use_opt, use_par
     integer :: ctx_cap
     type(ft_model_t), allocatable :: model
     type(ft_kv_cache_t) :: kv
@@ -2699,7 +2929,7 @@ contains
     if (.not. ft_is_ok(st)) call fail_status(st)
     call ft_workspace_init(ws, model%hp, st, ctx_cap)
     if (.not. ft_is_ok(st)) call fail_status(st)
-    call ft_a2a_serve_stdio(.true., use_par, model, kv, ws)
+    call ft_a2a_serve_stdio(.true., use_par, model, kv, ws, use_opt=use_opt)
     call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(model)
     deallocate (model)
   end subroutine run_a2a_with_model
@@ -2729,6 +2959,8 @@ contains
         no_think = .true.; idx = idx + 1
       else if (a == "--kv-f16") then
         kv_type = FT_KV_F16; idx = idx + 1
+      else if (a == "--kv-q8") then
+        kv_type = FT_KV_Q8_0; idx = idx + 1
       else if (a == "--opt") then
         use_opt = .true.; use_par = .false.; idx = idx + 1
       else if (a == "--par") then
@@ -2852,15 +3084,91 @@ contains
     write (output_unit, '(a)') repeat("=", 86)
   end subroutine run_models_cmd
 
+  subroutine run_imatrix_cmd(total_args)
+    integer, intent(in) :: total_args
+    integer :: idx, ctx_cap, kv_type, ios
+    logical :: use_opt, use_par, use_det, from_file
+    character(len=:), allocatable :: a, v, model_path, text_arg, file_path, text_buf
+    type(ft_model_t) :: model
+    type(ft_kv_cache_t) :: kv
+    type(ft_workspace_t) :: ws
+    type(ft_imatrix_layer_t), allocatable :: rows(:)
+    real(real64), allocatable :: ch_energy(:, :)
+    integer(int32), allocatable :: ids(:)
+    type(ft_status_t) :: st
+
+    ctx_cap = 512; kv_type = FT_KV_F32
+    use_opt = .false.; use_par = .false.; use_det = .false.; from_file = .false.
+    allocate (character(len=0) :: file_path)
+    idx = 2
+    do while (idx <= total_args)
+      call get_arg_alloc(idx, a)
+      if (a == "--file" .and. idx + 1 <= total_args) then
+        call get_arg_alloc(idx + 1, file_path)
+        from_file = .true.; idx = idx + 2
+      else if (a == "--ctx" .and. idx + 1 <= total_args) then
+        call get_arg_alloc(idx + 1, v)
+        read (v, *, iostat=ios) ctx_cap
+        if (ios /= 0 .or. ctx_cap < 2) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--kv-f16") then
+        kv_type = FT_KV_F16; idx = idx + 1
+      else if (a == "--kv-q8") then
+        kv_type = FT_KV_Q8_0; idx = idx + 1
+      else if (a == "--opt") then
+        use_opt = .true.; use_par = .false.; idx = idx + 1
+      else if (a == "--par") then
+        use_par = .true.; use_opt = .false.; idx = idx + 1
+      else if (a == "--deterministic") then
+        use_det = .true.; idx = idx + 1
+      else
+        exit
+      end if
+    end do
+
+    if (from_file) then
+      if (idx /= total_args) call print_usage_and_fail()
+      call get_arg_alloc(idx, model_path)
+      call read_entire_file(file_path, text_buf, st)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+    else
+      if (idx + 1 /= total_args) call print_usage_and_fail()
+      call get_arg_alloc(idx, model_path)
+      call get_arg_alloc(idx + 1, text_arg)
+      text_buf = text_arg
+    end if
+
+    call ft_model_load(model_path, model, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    ctx_cap = min(ctx_cap, model%hp%n_ctx)
+    call ft_tokenizer_encode(model%tok, text_buf, model%tok%add_bos_default, .false., ids, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, ctx_cap, st, kv_type)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    call ft_workspace_init(ws, model%hp, st, ctx_cap)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+
+    call ft_eval_imatrix(model, kv, ws, ids(1:min(size(ids), ctx_cap)), rows, ch_energy, st, &
+                         use_opt=use_opt, use_par=use_par, deterministic=use_det)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    call ft_print_imatrix_report(model%hp%name, min(size(ids), ctx_cap), rows, output_unit)
+
+    deallocate (ids, rows, ch_energy)
+    call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(model)
+  end subroutine run_imatrix_cmd
+
   subroutine run_sign_cmd(total_args)
     integer, intent(in) :: total_args
     integer :: idx, u, ios
     character(len=:), allocatable :: a, pass_s, in_path, sig_path, pk_hex
+    character(len=1024) :: stdin_pass
     character(len=128) :: sha3_hex
     integer(int8) :: pk(FT_SLH_PK_BYTES), sk(FT_SLH_SK_BYTES), sig(FT_SLH_SIG_BYTES)
+    logical :: from_stdin
     type(ft_status_t) :: st
 
     allocate (character(len=0) :: pass_s)
+    from_stdin = .false.
     idx = 2
     do while (idx <= total_args)
       call get_arg_alloc(idx, a)
@@ -2868,12 +3176,23 @@ contains
         if (idx + 1 > total_args) call print_usage_and_fail()
         call get_arg_alloc(idx + 1, pass_s)
         idx = idx + 2
+      else if (a == "--passphrase-stdin") then
+        from_stdin = .true.
+        idx = idx + 1
       else
         exit
       end if
     end do
+    if (from_stdin) then
+      read (input_unit, '(a)', iostat=ios) stdin_pass
+      if (ios /= 0) then
+        write (error_unit, '(a)') "error: failed reading passphrase from stdin"
+        stop 1
+      end if
+      pass_s = trim(stdin_pass)
+    end if
     if (idx + 1 /= total_args .or. len_trim(pass_s) == 0) then
-      write (error_unit, '(a)') "usage: fortransformer sign --passphrase <secret> <file> <sig.ftsig>"
+      write (error_unit, '(a)') "usage: fortransformer sign [--passphrase <secret>|--passphrase-stdin] <file> <sig.ftsig>"
       stop 2
     end if
     call get_arg_alloc(idx, in_path)
@@ -2909,23 +3228,35 @@ contains
 
   subroutine run_verify_cmd(total_args)
     integer, intent(in) :: total_args
-    integer :: u, ios
+    integer :: idx, u, ios
     integer(int64) :: fsz, exp_sz
-    character(len=:), allocatable :: in_path, sig_path, pk_hex
+    character(len=:), allocatable :: a, in_path, sig_path, pk_hex
     character(len=8) :: magic
     character(len=128) :: sha3_hex
     integer(int8) :: file_pk(FT_SLH_PK_BYTES), exp_pk(FT_SLH_PK_BYTES), sig(FT_SLH_SIG_BYTES)
-    logical :: ok_sig, has_pk, ex
+    logical :: ok_sig, has_pk, trust_embedded, ex
     type(ft_status_t) :: st
 
-    if (total_args /= 3 .and. total_args /= 4) then
-      write (error_unit, '(a)') "usage: fortransformer verify <file> <sig.ftsig> [expected_pk_hex]"
+    trust_embedded = .false.
+    idx = 2
+    do while (idx <= total_args)
+      call get_arg_alloc(idx, a)
+      if (a == "--trust-embedded-key") then
+        trust_embedded = .true.; idx = idx + 1
+      else
+        exit
+      end if
+    end do
+
+    has_pk = (total_args - idx + 1 == 3)
+    if (.not. has_pk .and. .not. (trust_embedded .and. total_args - idx + 1 == 2)) then
+      write (error_unit, '(a)') "usage: fortransformer verify <file> <sig.ftsig> <expected_pk_hex>"
+      write (error_unit, '(a)') "   or: fortransformer verify --trust-embedded-key <file> <sig.ftsig>"
       stop 2
     end if
-    call get_arg_alloc(2, in_path)
-    call get_arg_alloc(3, sig_path)
-    has_pk = (total_args == 4)
-    if (has_pk) call get_arg_alloc(4, pk_hex)
+    call get_arg_alloc(idx, in_path)
+    call get_arg_alloc(idx + 1, sig_path)
+    if (has_pk) call get_arg_alloc(idx + 2, pk_hex)
 
     exp_sz = 8_int64 + int(FT_SLH_PK_BYTES, int64) + int(FT_SLH_SIG_BYTES, int64)
     inquire (file=sig_path, exist=ex, size=fsz)
@@ -2956,12 +3287,17 @@ contains
       end if
     else
       exp_pk = file_pk
+      write (error_unit, '(a)') "warning: --trust-embedded-key verifies self-consistency only, not signer identity"
     end if
 
     call ft_slh_verify_file(in_path, sig, exp_pk, sha3_hex, ok_sig, st)
     if (.not. ft_is_ok(st)) call fail_status(st)
     if (ok_sig) then
-      write (output_unit, '(a,a)') "VERIFY PASS (FIPS 205 SLH-DSA-SHAKE-128f): ", trim(in_path)
+      if (has_pk) then
+        write (output_unit, '(a,a)') "VERIFY PASS (FIPS 205 SLH-DSA-SHAKE-128f): ", trim(in_path)
+      else
+        write (output_unit, '(a,a)') "VERIFY SELF-CONSISTENT ONLY (embedded key untrusted): ", trim(in_path)
+      end if
       write (output_unit, '(a,a)') "  sha3-512       ", sha3_hex
     else
       write (error_unit, '(a,a)') "VERIFY FAIL (FIPS 205 SLH-DSA-SHAKE-128f): ", trim(in_path)
@@ -2969,21 +3305,81 @@ contains
     end if
   end subroutine run_verify_cmd
 
+  subroutine parse_logit_bias_csv(csv, ids_out, vals_out, ios)
+    character(len=*), intent(in) :: csv
+    integer(int32), allocatable, intent(out) :: ids_out(:)
+    real(real32), allocatable, intent(out) :: vals_out(:)
+    integer, intent(out) :: ios
+    integer :: n_pairs, k, p0, p_comma, p_colon, tok_i
+    real(real32) :: bval
+    character(len=:), allocatable :: item
+
+    ios = 0
+    if (len_trim(csv) == 0) then
+      allocate (ids_out(0), vals_out(0))
+      return
+    end if
+    n_pairs = 1
+    do k = 1, len_trim(csv)
+      if (csv(k:k) == ',') n_pairs = n_pairs + 1
+    end do
+    allocate (ids_out(n_pairs), vals_out(n_pairs))
+    p0 = 1
+    k = 1
+    do
+      p_comma = index(csv(p0:), ',')
+      if (p_comma > 0) then
+        item = trim(adjustl(csv(p0:p0 + p_comma - 2)))
+        p0 = p0 + p_comma
+      else
+        item = trim(adjustl(csv(p0:)))
+      end if
+      p_colon = index(item, ':')
+      if (p_colon <= 1 .or. p_colon >= len(item)) then
+        ios = 1; return
+      end if
+      read (item(1:p_colon - 1), *, iostat=ios) tok_i
+      if (ios /= 0 .or. tok_i < 0) then
+        ios = 1; return
+      end if
+      read (item(p_colon + 1:), *, iostat=ios) bval
+      if (ios /= 0 .or. .not. ieee_is_finite(bval)) then
+        ios = 1; return
+      end if
+      ids_out(k) = int(tok_i, int32)
+      vals_out(k) = bval
+      k = k + 1
+      if (p_comma == 0) exit
+    end do
+  end subroutine parse_logit_bias_csv
+
   subroutine read_entire_file(path, text, st)
     character(len=*), intent(in) :: path
     character(len=:), allocatable, intent(out) :: text
     type(ft_status_t), intent(out) :: st
-    integer :: u, ios
+    integer(int64), parameter :: MAX_TEXT_FILE_BYTES = 16777216_int64
+    integer :: u, ios, astat
     integer(int64) :: fsz
+    logical :: ex
 
     st%code = 0_int32; st%message = ""
-    inquire (file=path, size=fsz, iostat=ios)
-    if (ios /= 0 .or. fsz < 0_int64) then
+    inquire (file=path, exist=ex, size=fsz, iostat=ios)
+    if (.not. ex .or. ios /= 0 .or. fsz < 0_int64) then
       st%code = 1_int32; st%message = "cannot stat file: " // trim(path)
       allocate (character(len=0) :: text)
       return
     end if
-    allocate (character(len=int(fsz)) :: text)
+    if (fsz > MAX_TEXT_FILE_BYTES) then
+      st%code = 1_int32; st%message = "input text file exceeds 16 MiB safety limit: " // trim(path)
+      allocate (character(len=0) :: text)
+      return
+    end if
+    allocate (character(len=int(fsz)) :: text, stat=astat)
+    if (astat /= 0) then
+      st%code = 1_int32; st%message = "allocation failed reading file: " // trim(path)
+      allocate (character(len=0) :: text)
+      return
+    end if
     if (fsz == 0_int64) return
     open (newunit=u, file=path, access="stream", form="unformatted", &
           status="old", action="read", iostat=ios)
@@ -3009,7 +3405,7 @@ contains
   subroutine print_usage_and_fail()
     write (error_unit, '(a)') &
       "usage: fortransformer info|models|tokenize|run|chat|bench|ppl|probs|embed|diff|" // &
-      "attn|agent|team|pi|graph|eval|mcp|a2a|doctor [options]"
+      "attn|imatrix|agent|team|pi|graph|eval|mcp|a2a|sign|verify|doctor [options]"
     stop 2
   end subroutine print_usage_and_fail
 

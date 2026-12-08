@@ -114,6 +114,7 @@ contains
       select case (next_fsm%state)
       case (JS_EXPECT_LBRACE)
         if (is_ws(ch)) then
+          if (next_fsm%chars_seen > 1) return
           cycle
         else if (ch == '{') then
           next_fsm%brace_depth = 1
@@ -383,7 +384,8 @@ contains
         else
           one_tok(1) = int(tid, int32)
           call ft_tokenizer_detokenize(model%tok, one_tok, ptxt, pst)
-          if (.not. ft_is_ok(pst) .or. len(ptxt) == 0) then
+          if (.not. ft_is_ok(pst)) ptxt = ""
+          if (len(ptxt) == 0) then
             call ft_tokenizer_token_text(model%tok, int(tid, int32), raw_p, pst)
             ptxt = raw_p
           end if
@@ -416,6 +418,10 @@ contains
       one_tok(1) = next_id
       call ft_tokenizer_detokenize(model%tok, one_tok, ptxt, pst)
       if (.not. ft_is_ok(pst)) ptxt = ""
+      if (len(ptxt) == 0) then
+        call ft_tokenizer_token_text(model%tok, next_id, raw_p, pst)
+        ptxt = raw_p
+      end if
       call ft_json_fsm_step(fsm, ptxt, ok)
       out_json = out_json // ptxt
 
@@ -501,6 +507,7 @@ contains
       select case (next_fsm%state)
       case (NM_EXPECT_AMP)
         if (is_ws(ch)) then
+          if (next_fsm%chars_seen > 1) return
           cycle
         else if (ch == '&') then
           next_fsm%state = NM_GROUP_NAME
@@ -631,7 +638,8 @@ contains
         else
           one_tok(1) = int(tid, int32)
           call ft_tokenizer_detokenize(model%tok, one_tok, ptxt, pst)
-          if (.not. ft_is_ok(pst) .or. len(ptxt) == 0) then
+          if (.not. ft_is_ok(pst)) ptxt = ""
+          if (len(ptxt) == 0) then
             call ft_tokenizer_token_text(model%tok, int(tid, int32), raw_p, pst)
             ptxt = raw_p
           end if
@@ -664,6 +672,10 @@ contains
       one_tok(1) = next_id
       call ft_tokenizer_detokenize(model%tok, one_tok, ptxt, pst)
       if (.not. ft_is_ok(pst)) ptxt = ""
+      if (len(ptxt) == 0) then
+        call ft_tokenizer_token_text(model%tok, next_id, raw_p, pst)
+        ptxt = raw_p
+      end if
       call ft_nml_fsm_step(fsm, ptxt, ok)
       out_nml = out_nml // ptxt
 

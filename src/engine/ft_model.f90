@@ -50,6 +50,12 @@ module ft_model
     real(real32) :: rms_eps = 1.0e-5_real32
     real(real32) :: rope_freq_base = 10000.0_real32
     real(real32) :: rope_freq_scale = 1.0_real32
+    ! Wave 17: YaRN long-context RoPE scaling parameters (yarn_scale <= 1.0 disables YaRN)
+    real(real32) :: yarn_scale = 1.0_real32
+    integer :: yarn_orig_ctx = 0
+    real(real32) :: yarn_beta_fast = 32.0_real32
+    real(real32) :: yarn_beta_slow = 1.0_real32
+    real(real32) :: yarn_attn_factor = 1.0_real32
     logical :: rope_is_neox = .false.
     logical :: tied_embeddings = .false.
     logical :: qk_norm_full = .false.
@@ -339,6 +345,10 @@ contains
         goto 900
       end if
       model%hp%rms_eps = real(r_eps, real32)
+      if (.not. (ieee_is_finite(model%hp%rms_eps) .and. model%hp%rms_eps > 0.0_real32)) then
+        status = ft_status_err(FT_ERR_FORMAT, "layer_norm_rms_epsilon underflows or overflows real32")
+        goto 900
+      end if
     else
       model%hp%rms_eps = 1.0e-5_real32
     end if
@@ -350,21 +360,53 @@ contains
         goto 900
       end if
       model%hp%rope_freq_base = real(r_base, real32)
+      if (.not. (ieee_is_finite(model%hp%rope_freq_base) .and. model%hp%rope_freq_base > 0.0_real32)) then
+        status = ft_status_err(FT_ERR_FORMAT, "rope.freq_base underflows or overflows real32")
+        goto 900
+      end if
     else
       model%hp%rope_freq_base = 10000.0_real32
     end if
 
     model%hp%rope_freq_scale = 1.0_real32
+    model%hp%yarn_scale = 1.0_real32
+    model%hp%yarn_orig_ctx = model%hp%n_ctx
+    model%hp%yarn_beta_fast = 32.0_real32
+    model%hp%yarn_beta_slow = 1.0_real32
+    model%hp%yarn_attn_factor = 1.0_real32
     call ft_gguf_get_string(shards(1), arch // ".rope.scaling.type", scale_type, found)
-    if (found .and. scale_type == "linear") then
+    if (found .and. scale_type == "yarn") then
+      call ft_gguf_get_real64(shards(1), arch // ".rope.scaling.factor", r_scale, found)
+      if (found .and. ieee_is_finite(r_scale) .and. r_scale > 1.0_real64 .and. &
+          r_scale <= 1024.0_real64) then
+        model%hp%yarn_scale = real(r_scale, real32)
+      end if
+      call ft_gguf_get_int64(shards(1), arch // ".rope.scaling.original_context_length", v_swa, found)
+      if (found .and. v_swa > 0_int64 .and. v_swa <= FT_MODEL_MAX_CTX) then
+        model%hp%yarn_orig_ctx = int(v_swa)
+      end if
+      call ft_gguf_get_real64(shards(1), arch // ".rope.scaling.attn_factor", r_scale, found)
+      if (found .and. ieee_is_finite(r_scale) .and. r_scale > 0.0_real64 .and. &
+          r_scale <= 100.0_real64) then
+        model%hp%yarn_attn_factor = real(r_scale, real32)
+      end if
+    else if (found .and. scale_type == "linear") then
       call ft_gguf_get_real64(shards(1), arch // ".rope.scaling.factor", r_scale, found)
       if (found .and. ieee_is_finite(r_scale) .and. r_scale > 0.0_real64) then
         model%hp%rope_freq_scale = real(1.0_real64 / r_scale, real32)
+        if (.not. (ieee_is_finite(model%hp%rope_freq_scale) .and. &
+                   model%hp%rope_freq_scale > 0.0_real32)) then
+          model%hp%rope_freq_scale = 1.0_real32
+        end if
       end if
     else
       call ft_gguf_get_real64(shards(1), arch // ".rope.scale_linear", r_scale, found)
       if (found .and. ieee_is_finite(r_scale) .and. r_scale > 0.0_real64) then
         model%hp%rope_freq_scale = real(1.0_real64 / r_scale, real32)
+        if (.not. (ieee_is_finite(model%hp%rope_freq_scale) .and. &
+                   model%hp%rope_freq_scale > 0.0_real32)) then
+          model%hp%rope_freq_scale = 1.0_real32
+        end if
       end if
     end if
 
@@ -375,6 +417,11 @@ contains
       model%hp%swa_window = 0
     end if
 
+    if (int(model%hp%n_heads, int64) * int(model%hp%d_head, int64) > FT_MODEL_MAX_DIM .or. &
+        int(model%hp%n_kv_heads, int64) * int(model%hp%d_head, int64) > FT_MODEL_MAX_DIM) then
+      status = ft_status_err(FT_ERR_LIMIT, "attention Q/KV projection dimension exceeds safety cap")
+      goto 900
+    end if
     q_dim  = model%hp%n_heads * model%hp%d_head
     kv_dim = model%hp%n_kv_heads * model%hp%d_head
     if (model%hp%qk_norm_full) then

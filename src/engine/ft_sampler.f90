@@ -23,21 +23,49 @@ module ft_sampler
     real(real32) :: frequency_penalty = 0.0_real32 ! 0.0 disables count-scaled frequency penalty
     integer      :: repeat_last_n = 64
     logical      :: use_gumbel = .false.           ! false = inverse-CDF, true = Gumbel-max
+    ! Wave 17: DRY (Don't Repeat Yourself) sequence-aware n-gram anti-repetition
+    real(real32) :: dry_multiplier = 0.0_real32    ! <= 0 disables DRY
+    real(real32) :: dry_base = 1.75_real32         ! exponential base >= 1.0
+    integer      :: dry_allowed_length = 2         ! n-grams <= allowed_length untouched
+    integer      :: dry_penalty_last_n = 256       ! lookback tokens in recent_ids
+    ! Wave 17: XTC (Exclusionary Top-Choice) anti-cliche sampler
+    real(real32) :: xtc_probability = 0.0_real32   ! [0, 1]; 0 disables XTC
+    real(real32) :: xtc_threshold = 0.1_real32     ! (0, 0.5]
+    ! Wave 17: Top-N-Sigma (temperature-invariant statistical logit truncation)
+    real(real32) :: top_n_sigma = 0.0_real32       ! <= 0 disables; e.g. 1.0..2.0
+    ! Wave 17: Locally Typical Sampling (information-theoretic entropy filter)
+    real(real32) :: typical_p = 1.0_real32         ! (0, 1]; 1.0 disables typical-p
+    ! Wave 17: Mirostat v2 feedback-control surprise regulator
+    real(real32) :: mirostat_tau = 0.0_real32      ! <= 0 disables; e.g. 5.0
+    real(real32) :: mirostat_eta = 0.1_real32      ! learning rate > 0
+    ! Wave 17: Per-token additive logit bias (0-based token IDs)
+    integer(int32), allocatable :: bias_ids(:)
+    real(real32), allocatable   :: bias_vals(:)
   end type ft_sampler_params_t
 
 contains
 
   pure function ft_sampler_default() result(p)
     type(ft_sampler_params_t) :: p
-    p%temperature       = 0.0_real32
-    p%top_k             = 40
-    p%top_p             = 0.95_real32
-    p%min_p             = 0.0_real32
-    p%repeat_penalty    = 1.0_real32
-    p%presence_penalty  = 0.0_real32
-    p%frequency_penalty = 0.0_real32
-    p%repeat_last_n     = 64
-    p%use_gumbel        = .false.
+    p%temperature        = 0.0_real32
+    p%top_k              = 40
+    p%top_p              = 0.95_real32
+    p%min_p              = 0.0_real32
+    p%repeat_penalty     = 1.0_real32
+    p%presence_penalty   = 0.0_real32
+    p%frequency_penalty  = 0.0_real32
+    p%repeat_last_n      = 64
+    p%use_gumbel         = .false.
+    p%dry_multiplier     = 0.0_real32
+    p%dry_base           = 1.75_real32
+    p%dry_allowed_length = 2
+    p%dry_penalty_last_n = 256
+    p%xtc_probability    = 0.0_real32
+    p%xtc_threshold      = 0.1_real32
+    p%top_n_sigma        = 0.0_real32
+    p%typical_p          = 1.0_real32
+    p%mirostat_tau       = 0.0_real32
+    p%mirostat_eta       = 0.1_real32
   end function ft_sampler_default
 
   !> Stable bottom-up merge sort of 1-based token indices by (probs DESC, id ASC).
@@ -90,7 +118,7 @@ contains
 
   !> Sample the next 0-based token ID from logits(1:n_vocab).
   subroutine ft_sample_next_token(logits, n_vocab, params, rng, token_id, status, &
-                                  recent_ids, n_recent)
+                                  recent_ids, n_recent, mirostat_mu)
     real(real32), contiguous, intent(in) :: logits(:)
     integer, intent(in) :: n_vocab
     type(ft_sampler_params_t), intent(in) :: params
@@ -99,12 +127,14 @@ contains
     type(ft_status_t), intent(out) :: status
     integer(int32), contiguous, intent(in), optional :: recent_ids(:)
     integer, intent(in), optional :: n_recent
-    real(real32), allocatable :: work(:), probs(:)
-    integer(int32), allocatable :: idx(:), tmp(:)
-    integer :: i, k, n_rec, start_rec, n_cand, n_keep, t1
-    integer(int32) :: best_id, sec_id, rid
-    real(real32) :: best_v, sec_v, vmax, inv_t, p_thresh, u, g, best_score, sc
-    real(real64) :: sum_p, cum_p, target_p
+    real(real32), intent(inout), optional :: mirostat_mu
+    real(real32), allocatable :: work(:), probs(:), typ_score(:)
+    integer(int32), allocatable :: idx(:), tmp(:), dry_max_len(:)
+    integer :: i, j, k, m, n_rec, start_rec, n_cand, n_keep, t1, n_bias, n_above, match_len, n_fin
+    integer(int32) :: best_id, sec_id, rid, next_tok
+    real(real32) :: best_v, sec_v, vmax, inv_t, p_thresh, u, g, best_score, sc, mu_cur, sig_thresh
+    real(real64) :: sum_p, cum_p, target_p, dry_pen, mean_l, var_l, sigma_l, entropy_h, p_val, surp
+    real(real64), parameter :: INV_LN2 = 1.44269504088896340735992468100189_real64
     logical :: has_finite
 
     token_id = 0_int32
@@ -135,6 +165,45 @@ contains
     if (.not. ieee_is_finite(params%presence_penalty) .or. &
         .not. ieee_is_finite(params%frequency_penalty)) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "presence_penalty and frequency_penalty must be finite")
+      return
+    end if
+    if (.not. ieee_is_finite(params%dry_multiplier) .or. params%dry_multiplier < 0.0_real32) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "dry_multiplier must be finite and >= 0")
+      return
+    end if
+    if (.not. ieee_is_finite(params%dry_base) .or. params%dry_base < 1.0_real32) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "dry_base must be finite and >= 1.0")
+      return
+    end if
+    if (params%dry_allowed_length < 1) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "dry_allowed_length must be >= 1")
+      return
+    end if
+    if (.not. ieee_is_finite(params%xtc_probability) .or. &
+        params%xtc_probability < 0.0_real32 .or. params%xtc_probability > 1.0_real32) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "xtc_probability must be in [0, 1]")
+      return
+    end if
+    if (.not. ieee_is_finite(params%xtc_threshold) .or. &
+        params%xtc_threshold <= 0.0_real32 .or. params%xtc_threshold > 0.5_real32) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "xtc_threshold must be in (0, 0.5]")
+      return
+    end if
+    if (.not. ieee_is_finite(params%top_n_sigma) .or. params%top_n_sigma < 0.0_real32) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "top_n_sigma must be finite and >= 0")
+      return
+    end if
+    if (.not. ieee_is_finite(params%typical_p) .or. &
+        params%typical_p <= 0.0_real32 .or. params%typical_p > 1.0_real32) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "typical_p must be in (0, 1]")
+      return
+    end if
+    if (.not. ieee_is_finite(params%mirostat_tau) .or. params%mirostat_tau < 0.0_real32) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "mirostat_tau must be finite and >= 0")
+      return
+    end if
+    if (.not. ieee_is_finite(params%mirostat_eta) .or. params%mirostat_eta <= 0.0_real32) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "mirostat_eta must be finite and > 0")
       return
     end if
 
@@ -198,6 +267,60 @@ contains
       end if
     end if
 
+    ! Wave 17: DRY (Don't Repeat Yourself) sequence-aware n-gram anti-repetition penalty
+    if (params%dry_multiplier > 0.0_real32 .and. &
+        present(recent_ids) .and. present(n_recent)) then
+      n_rec = min(n_recent, size(recent_ids))
+      if (n_rec >= params%dry_allowed_length .and. params%dry_penalty_last_n > 0) then
+        start_rec = max(1, n_rec - params%dry_penalty_last_n + 1)
+        allocate (dry_max_len(n_vocab))
+        dry_max_len = 0_int32
+        do j = start_rec, n_rec - 1
+          if (recent_ids(j) /= recent_ids(n_rec)) cycle
+          match_len = 1
+          m = 1
+          do
+            if (j - m < start_rec .or. n_rec - m < 1) exit
+            if (recent_ids(j - m) /= recent_ids(n_rec - m)) exit
+            match_len = match_len + 1
+            m = m + 1
+          end do
+          if (match_len >= params%dry_allowed_length) then
+            next_tok = recent_ids(j + 1)
+            if (next_tok >= 0_int32 .and. int(next_tok) < n_vocab) then
+              t1 = int(next_tok) + 1
+              if (int(match_len, int32) > dry_max_len(t1)) then
+                dry_max_len(t1) = int(match_len, int32)
+              end if
+            end if
+          end if
+        end do
+        do i = 1, n_vocab
+          if (dry_max_len(i) >= int(params%dry_allowed_length, int32)) then
+            dry_pen = real(params%dry_multiplier, real64) * &
+                      (real(params%dry_base, real64) ** &
+                       real(int(dry_max_len(i)) - params%dry_allowed_length, real64))
+            if (dry_pen > 1.0e6_real64 .or. .not. ieee_is_finite(dry_pen)) dry_pen = 1.0e6_real64
+            work(i) = work(i) - real(dry_pen, real32)
+          end if
+        end do
+        deallocate (dry_max_len)
+      end if
+    end if
+
+    ! Wave 17: Per-token additive logit bias (0-based token IDs)
+    if (allocated(params%bias_ids) .and. allocated(params%bias_vals)) then
+      n_bias = min(size(params%bias_ids), size(params%bias_vals))
+      do i = 1, n_bias
+        rid = params%bias_ids(i)
+        if (rid >= 0_int32 .and. int(rid) < n_vocab) then
+          if (ieee_is_finite(params%bias_vals(i))) then
+            work(int(rid) + 1) = work(int(rid) + 1) + params%bias_vals(i)
+          end if
+        end if
+      end do
+    end if
+
     ! Exact greedy path (temperature == 0): lowest token ID wins exact ties
     if (params%temperature <= 0.0_real32) then
       call ft_argmax_f32_ref(work, n_vocab, best_id, best_v, sec_id, sec_v)
@@ -213,6 +336,34 @@ contains
     do i = 2, n_vocab
       if (work(i) > vmax) vmax = work(i)
     end do
+
+    ! Wave 17: Top-N-Sigma (temperature-invariant pre-softmax statistical logit truncation)
+    if (params%top_n_sigma > 0.0_real32 .and. n_vocab > 1) then
+      mean_l = 0.0_real64
+      n_fin = 0
+      do i = 1, n_vocab
+        if (work(i) > -1.0e30_real32) then
+          mean_l = mean_l + real(work(i), real64)
+          n_fin = n_fin + 1
+        end if
+      end do
+      if (n_fin > 1) then
+        mean_l = mean_l / real(n_fin, real64)
+        var_l = 0.0_real64
+        do i = 1, n_vocab
+          if (work(i) > -1.0e30_real32) then
+            var_l = var_l + (real(work(i), real64) - mean_l) ** 2
+          end if
+        end do
+        sigma_l = sqrt(var_l / real(n_fin, real64))
+        if (sigma_l > 0.0_real64) then
+          sig_thresh = real(real(vmax, real64) - real(params%top_n_sigma, real64) * sigma_l, real32)
+          do i = 1, n_vocab
+            if (work(i) < sig_thresh) work(i) = -huge(1.0_real32) * 0.5_real32
+          end do
+        end if
+      end if
+    end if
 
     allocate (probs(n_vocab), idx(n_vocab), tmp(n_vocab))
     sum_p = 0.0_real64
@@ -247,6 +398,47 @@ contains
       n_cand = n_vocab
     end if
 
+    ! 1b. Wave 17 Locally Typical Sampling (typical_p): rank candidates by closeness
+    !     of surprisal (-ln p) to conditional Shannon entropy H(p).
+    if (params%typical_p < 1.0_real32 .and. n_cand > 1) then
+      sum_p = 0.0_real64
+      do k = 1, n_cand
+        sum_p = sum_p + real(probs(idx(k)), real64)
+      end do
+      if (sum_p > 0.0_real64) then
+        entropy_h = 0.0_real64
+        do k = 1, n_cand
+          p_val = real(probs(idx(k)), real64) / sum_p
+          if (p_val > 1.0e-30_real64) entropy_h = entropy_h - p_val * log(p_val)
+        end do
+        allocate (typ_score(n_vocab))
+        typ_score = -huge(1.0_real32)
+        do k = 1, n_cand
+          p_val = real(probs(idx(k)), real64) / sum_p
+          if (p_val > 1.0e-30_real64) then
+            ! Negated distance so sort_desc_stable orders closest-to-entropy first
+            typ_score(idx(k)) = real(-abs((-log(p_val)) - entropy_h), real32)
+          else
+            typ_score(idx(k)) = -huge(1.0_real32) * 0.5_real32
+          end if
+        end do
+        call sort_desc_stable(idx, tmp, typ_score, n_cand)
+        deallocate (typ_score)
+        cum_p = 0.0_real64
+        n_keep = n_cand
+        do k = 1, n_cand
+          cum_p = cum_p + real(probs(idx(k)), real64) / sum_p
+          if (cum_p >= real(params%typical_p, real64)) then
+            n_keep = k
+            exit
+          end if
+        end do
+        n_cand = max(1, n_keep)
+        ! Restore descending probability order for downstream min_p/top_p/xtc
+        call sort_desc_stable(idx, tmp, probs, n_cand)
+      end if
+    end if
+
     ! 2. min_p filter (relative to top probability probs(idx(1)), always keep >= 1)
     if (params%min_p > 0.0_real32 .and. n_cand > 1) then
       p_thresh = params%min_p * probs(idx(1))
@@ -273,6 +465,54 @@ contains
         end if
       end do
       n_cand = max(1, n_keep)
+    end if
+
+    ! 3b. Wave 17 XTC (Exclusionary Top-Choice) sampler: with probability xtc_probability,
+    !     exclude all top tokens with prob >= xtc_threshold EXCEPT the lowest qualifying one
+    !     (always preserving coherence when >= 2 tokens exceed threshold).
+    if (params%xtc_probability > 0.0_real32 .and. n_cand >= 2) then
+      n_above = 0
+      do k = 1, n_cand
+        if (probs(idx(k)) >= params%xtc_threshold) then
+          n_above = k
+        else
+          exit
+        end if
+      end do
+      if (n_above >= 2) then
+        call ft_rng_uniform_f32(rng, u)
+        if (u < params%xtc_probability) then
+          n_keep = n_cand - (n_above - 1)
+          do k = 1, n_keep
+            idx(k) = idx(k + n_above - 1)
+          end do
+          n_cand = n_keep
+        end if
+      end if
+    end if
+
+    ! 3c. Wave 17 Mirostat v2 feedback-control surprise truncation (-log2(p) <= mu)
+    if (params%mirostat_tau > 0.0_real32 .and. n_cand > 1) then
+      if (present(mirostat_mu)) then
+        mu_cur = mirostat_mu
+      else
+        mu_cur = 2.0_real32 * params%mirostat_tau
+      end if
+      n_keep = 1
+      do k = 2, n_cand
+        p_val = real(probs(idx(k)), real64)
+        if (p_val > 1.0e-30_real64) then
+          surp = -log(p_val) * INV_LN2
+          if (surp <= real(mu_cur, real64)) then
+            n_keep = k
+          else
+            exit
+          end if
+        else
+          exit
+        end if
+      end do
+      n_cand = n_keep
     end if
 
     ! 4. Draw from the filtered candidate distribution
@@ -311,6 +551,13 @@ contains
           exit
         end if
       end do
+    end if
+
+    ! Mirostat v2 mu feedback update: mu <- mu - eta * (surprisal(token_id) - tau)
+    if (params%mirostat_tau > 0.0_real32 .and. present(mirostat_mu)) then
+      p_val = max(1.0e-30_real64, real(probs(int(token_id) + 1), real64))
+      surp = -log(p_val) * INV_LN2
+      mirostat_mu = mirostat_mu - params%mirostat_eta * real(surp - real(params%mirostat_tau, real64), real32)
     end if
 
     deallocate (work, probs, idx, tmp)

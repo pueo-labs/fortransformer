@@ -654,8 +654,11 @@ contains
     if (present(copy_embd_to_out)) tie_copy = copy_embd_to_out
 
     if (n_layers <= 0 .or. n_embd <= 0 .or. n_heads <= 0 .or. n_kv_heads <= 0 .or. &
-        n_ff <= 0 .or. n_ctx <= 0 .or. mod(n_embd, n_heads) /= 0 .or. &
-        mod(n_heads, n_kv_heads) /= 0) then
+        n_ff <= 0 .or. n_ctx <= 0) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "invalid synthetic Llama model dimensions")
+      return
+    end if
+    if (mod(n_embd, n_heads) /= 0 .or. mod(n_heads, n_kv_heads) /= 0) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "invalid synthetic Llama model dimensions")
       return
     end if
@@ -857,8 +860,11 @@ contains
     character(len=:), allocatable :: pfx
 
     if (n_layers < 2 .or. n_embd <= 0 .or. n_heads <= 0 .or. n_kv_heads <= 0 .or. &
-        n_ff <= 0 .or. n_ctx <= 0 .or. mod(n_embd, n_heads) /= 0 .or. &
-        mod(n_heads, n_kv_heads) /= 0) then
+        n_ff <= 0 .or. n_ctx <= 0) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "invalid split synthetic Llama dimensions")
+      return
+    end if
+    if (mod(n_embd, n_heads) /= 0 .or. mod(n_heads, n_kv_heads) /= 0) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "invalid split synthetic Llama dimensions")
       return
     end if
@@ -1241,8 +1247,12 @@ contains
     if (present(expand_kv_g)) g_exp = max(1, expand_kv_g)
 
     if (n_layers <= 0 .or. n_embd <= 0 .or. n_heads <= 0 .or. n_kv_heads <= 0 .or. &
-        n_ff <= 0 .or. n_ctx <= 0 .or. mod(n_embd, n_heads) /= 0 .or. &
-        mod(n_heads, n_kv_heads) /= 0 .or. mod(n_embd, 32) /= 0 .or. mod(n_ff, 32) /= 0) then
+        n_ff <= 0 .or. n_ctx <= 0) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "invalid quantized synthetic Llama dimensions")
+      return
+    end if
+    if (mod(n_embd, n_heads) /= 0 .or. mod(n_heads, n_kv_heads) /= 0 .or. &
+        mod(n_embd, 32) /= 0 .or. mod(n_ff, 32) /= 0) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "invalid quantized synthetic Llama dimensions")
       return
     end if
@@ -1559,8 +1569,11 @@ contains
     character(len=:), allocatable :: pfx
 
     if (n_layers <= 0 .or. n_embd <= 0 .or. n_heads <= 0 .or. n_kv_heads <= 0 .or. &
-        n_ff <= 0 .or. n_ctx <= 0 .or. mod(n_embd, n_heads) /= 0 .or. &
-        mod(n_heads, n_kv_heads) /= 0) then
+        n_ff <= 0 .or. n_ctx <= 0) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "invalid synthetic Qwen2 dimensions")
+      return
+    end if
+    if (mod(n_embd, n_heads) /= 0 .or. mod(n_heads, n_kv_heads) /= 0) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "invalid synthetic Qwen2 dimensions")
       return
     end if
@@ -1734,7 +1747,11 @@ contains
     if ((arch /= "olmoe" .and. arch /= "qwen3moe") .or. &
         n_layers <= 0 .or. n_embd <= 0 .or. n_heads <= 0 .or. n_kv_heads <= 0 .or. &
         n_ff_exp <= 0 .or. n_experts <= 0 .or. n_used <= 0 .or. n_used > n_experts .or. &
-        n_ctx <= 0 .or. mod(n_embd, n_heads) /= 0 .or. mod(n_heads, n_kv_heads) /= 0) then
+        n_ctx <= 0) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "invalid synthetic MoE dimensions")
+      return
+    end if
+    if (mod(n_embd, n_heads) /= 0 .or. mod(n_heads, n_kv_heads) /= 0) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "invalid synthetic MoE dimensions")
       return
     end if

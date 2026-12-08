@@ -5,7 +5,7 @@
 !>   - Pure-Fortran stdio JSON-RPC 2.0 A2A task dispatcher (tasks/send, message/send)
 !>   - Zero sockets, zero C, zero network calls, zero external dependencies
 module ft_a2a
-  use, intrinsic :: iso_fortran_env, only: input_unit, output_unit, iostat_end
+  use, intrinsic :: iso_fortran_env, only: input_unit, output_unit, iostat_end, iostat_eor
   use ft_kinds, only: int64, real32, real64
   use ft_status, only: ft_status_t, ft_is_ok
   use ft_kv_cache, only: ft_kv_cache_t
@@ -100,23 +100,87 @@ contains
       if (js(i:i) == '"') then
         found = .true.; return
       end if
-      if (js(i:i) == '\' .and. i + 1 <= n) i = i + 1
-      val = val // js(i:i)
+      if (js(i:i) == '\' .and. i + 1 <= n) then
+        i = i + 1
+        select case (js(i:i))
+        case ('n'); val = val // new_line('a')
+        case ('r'); val = val // char(13)
+        case ('t'); val = val // char(9)
+        case default; val = val // js(i:i)
+        end select
+      else
+        val = val // js(i:i)
+      end if
       i = i + 1
     end do
   end subroutine extract_str
 
+  pure subroutine extract_rpc_id(js, id_raw, found)
+    character(len=*), intent(in) :: js
+    character(len=:), allocatable, intent(out) :: id_raw
+    logical, intent(out) :: found
+    integer :: p, c, i, j, k, n
+    logical :: ok_num
+
+    found = .false.; id_raw = "null"
+    p = index(js, '"id"'); if (p <= 0) return
+    n = len(js)
+    c = index(js(p + 4:n), ':'); if (c <= 0) return
+    i = p + 4 + c
+    do while (i <= n)
+      if (js(i:i) /= ' ' .and. js(i:i) /= char(9)) exit
+      i = i + 1
+    end do
+    if (i > n) return
+    if (js(i:i) == '"') then
+      j = i + 1
+      do while (j <= n)
+        if (iachar(js(j:j)) < 32) return
+        if (js(j:j) == '\') then
+          if (j + 1 > n) return
+          j = j + 2
+        else if (js(j:j) == '"') then
+          id_raw = '"' // ft_json_escape(js(i + 1:j - 1)) // '"'
+          found = .true.; return
+        else
+          j = j + 1
+        end if
+      end do
+    else
+      j = i
+      do while (j <= n)
+        if (js(j:j) == ',' .or. js(j:j) == '}' .or. js(j:j) == ' ' .or. js(j:j) == char(9)) exit
+        j = j + 1
+      end do
+      if (j > i) then
+        if (js(i:j - 1) == "null") then
+          id_raw = "null"; found = .true.
+        else
+          ok_num = .true.
+          do k = i, j - 1
+            if (k == i .and. js(k:k) == '-') cycle
+            if (js(k:k) < '0' .or. js(k:k) > '9') ok_num = .false.
+          end do
+          if (ok_num .and. j - i <= 20) then
+            id_raw = js(i:j - 1); found = .true.
+          end if
+        end if
+      end if
+    end if
+  end subroutine extract_rpc_id
+
   !> Handle one JSON-RPC 2.0 A2A request (agent/card, tasks/send, message/send).
-  subroutine ft_a2a_handle_line(line, reply, has_model, use_par, model, kv, ws)
+  subroutine ft_a2a_handle_line(line, reply, has_model, use_par, model, kv, ws, use_opt)
     character(len=*), intent(in) :: line
     character(len=:), allocatable, intent(out) :: reply
     logical, intent(in) :: has_model, use_par
     type(ft_model_t), intent(in), optional :: model
     type(ft_kv_cache_t), intent(inout), optional :: kv
     type(ft_workspace_t), intent(inout), optional :: ws
+    logical, intent(in), optional :: use_opt
 
-    character(len=:), allocatable :: s, method, tid, txt, skill
-    logical :: fm, ft, fx, fs, m_ok
+    character(len=:), allocatable :: s, method, tid, txt, skill, id_raw
+    logical :: fm, ft, fx, fs, fid, m_ok, do_opt
     type(ft_a2a_task_t) :: task
     type(ft_context_t) :: ctx
     type(ft_agent_result_t) :: ares
@@ -126,6 +190,8 @@ contains
     type(ft_status_t) :: st
     real(real64) :: cval
 
+    do_opt = .false.
+    if (present(use_opt)) do_opt = use_opt
     s = trim(adjustl(line))
     if (len(s) == 0) then
       reply = '{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}'
@@ -136,9 +202,10 @@ contains
       return
     end if
 
+    call extract_rpc_id(s, id_raw, fid)
     call extract_str(s, "method", method, fm)
     if (.not. fm) then
-      reply = '{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Missing method"}}'
+      reply = '{"jsonrpc":"2.0","id":' // id_raw // ',"error":{"code":-32600,"message":"Missing method"}}'
       return
     end if
 
@@ -146,20 +213,22 @@ contains
 
     select case (method)
     case ("agent/card")
+      if (.not. fid) id_raw = '"card"'
       if (m_ok) then
-        reply = '{"jsonrpc":"2.0","id":"card","result":' // &
+        reply = '{"jsonrpc":"2.0","id":' // id_raw // ',"result":' // &
                 ft_a2a_agent_card_json(model%hp%name, model%hp%arch) // '}'
       else
-        reply = '{"jsonrpc":"2.0","id":"card","result":' // ft_a2a_agent_card_json() // '}'
+        reply = '{"jsonrpc":"2.0","id":' // id_raw // ',"result":' // ft_a2a_agent_card_json() // '}'
       end if
 
     case ("tasks/send", "message/send")
       call extract_str(s, "taskId", tid, ft)
       if (.not. ft) tid = "ft-task-1"
+      if (.not. fid) id_raw = '"' // ft_json_escape(tid) // '"'
       call extract_str(s, "text", txt, fx)
       if (.not. fx) then
-        reply = '{"jsonrpc":"2.0","id":"' // ft_json_escape(tid) // &
-                '","error":{"code":-32602,"message":"Missing message text part"}}'
+        reply = '{"jsonrpc":"2.0","id":' // id_raw // &
+                ',"error":{"code":-32602,"message":"Missing message text part"}}'
         return
       end if
       call extract_str(s, "skill", skill, fs)
@@ -188,7 +257,7 @@ contains
         call ft_rng_seed(rng, 42_int64)
         if (skill == "blackboard_team") then
           call ft_team_run(model, kv, ws, txt, 2, 3, 128, sp, rng, tres, st, &
-                           no_think=.true., use_par=use_par)
+                           no_think=.true., use_opt=do_opt, use_par=use_par)
           if (ft_is_ok(st)) then
             task%state = "completed"
             task%message_text = "Team verdict: " // tres%verdict
@@ -202,7 +271,7 @@ contains
         else
           call ft_context_init(ctx)
           call ft_agent_run(model, kv, ws, ctx, txt, 4, 128, sp, rng, ares, st, &
-                            no_think=.true., use_par=use_par)
+                            no_think=.true., use_opt=do_opt, use_par=use_par)
           if (ft_is_ok(st)) then
             task%state = "completed"
             task%message_text = "Completed via Fortran ReAct agent."
@@ -221,31 +290,70 @@ contains
         task%artifact_text = task%message_text
       end if
 
-      reply = '{"jsonrpc":"2.0","id":"' // ft_json_escape(tid) // &
-              '","result":' // ft_a2a_task_json(task) // '}'
+      reply = '{"jsonrpc":"2.0","id":' // id_raw // &
+              ',"result":' // ft_a2a_task_json(task) // '}'
 
     case default
-      reply = '{"jsonrpc":"2.0","id":null,"error":{"code":-32601,"message":"Unknown A2A method"}}'
+      reply = '{"jsonrpc":"2.0","id":' // id_raw // ',"error":{"code":-32601,"message":"Unknown A2A method"}}'
     end select
   end subroutine ft_a2a_handle_line
 
-  subroutine ft_a2a_serve_stdio(has_model, use_par, model, kv, ws)
+  subroutine read_a2a_line(line, max_bytes, eof, too_long)
+    character(len=:), allocatable, intent(out) :: line
+    integer, intent(in) :: max_bytes
+    logical, intent(out) :: eof, too_long
+    character(len=4096) :: chunk
+    integer :: ios, sz
+
+    line = ""
+    eof = .false.
+    too_long = .false.
+    do
+      read (input_unit, '(a)', advance='no', size=sz, iostat=ios) chunk
+      if (sz > 0) then
+        if (len(line) + sz <= max_bytes) then
+          line = line // chunk(1:sz)
+        else
+          too_long = .true.
+        end if
+      end if
+      if (ios == iostat_eor) then
+        return
+      else if (ios == iostat_end) then
+        if (len(line) == 0) eof = .true.
+        return
+      else if (ios /= 0) then
+        eof = .true.
+        return
+      end if
+    end do
+  end subroutine read_a2a_line
+
+  subroutine ft_a2a_serve_stdio(has_model, use_par, model, kv, ws, use_opt)
     logical, intent(in) :: has_model, use_par
     type(ft_model_t), intent(in), optional :: model
     type(ft_kv_cache_t), intent(inout), optional :: kv
     type(ft_workspace_t), intent(inout), optional :: ws
-    character(len=8192) :: buf
-    character(len=:), allocatable :: reply
-    integer :: ios
+    logical, intent(in), optional :: use_opt
+    integer, parameter :: A2A_MAX_LINE_BYTES = 1048576
+    character(len=:), allocatable :: line, reply
+    logical :: eof, too_long, do_opt
 
+    do_opt = .false.
+    if (present(use_opt)) do_opt = use_opt
     do
-      read (input_unit, '(a)', iostat=ios) buf
-      if (ios == iostat_end .or. ios /= 0) exit
-      if (len_trim(buf) == 0) cycle
+      call read_a2a_line(line, A2A_MAX_LINE_BYTES, eof, too_long)
+      if (eof) exit
+      if (too_long) then
+        write (output_unit, '(a)') '{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Request exceeds 1 MiB limit"}}'
+        flush (output_unit)
+        cycle
+      end if
+      if (len_trim(line) == 0) cycle
       if (present(model) .and. present(kv) .and. present(ws)) then
-        call ft_a2a_handle_line(trim(buf), reply, has_model, use_par, model, kv, ws)
+        call ft_a2a_handle_line(line, reply, has_model, use_par, model, kv, ws, use_opt=do_opt)
       else
-        call ft_a2a_handle_line(trim(buf), reply, .false., use_par)
+        call ft_a2a_handle_line(line, reply, .false., use_par, use_opt=do_opt)
       end if
       write (output_unit, '(a)') reply
       flush (output_unit)

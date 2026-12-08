@@ -56,7 +56,8 @@ module fortransformer
                           ft_detok_stream_flush
   use ft_chat, only: FT_CHAT_AUTO, FT_CHAT_CHATML, FT_CHAT_LLAMA3, ft_chat_msg_t, &
                      ft_chat_detect_template, ft_chat_format_tokens
-  use ft_kv_cache, only: FT_KV_F32, FT_KV_F16, ft_kv_cache_t, ft_kv_cache_init, &
+  use ft_kv_cache, only: FT_KV_F32, FT_KV_F16, FT_KV_Q8_0, FT_KV_Q8_BLK, &
+                         ft_kv_cache_t, ft_kv_cache_init, &
                          ft_kv_cache_reset, ft_kv_cache_free, ft_kv_cache_store, &
                          ft_kv_cache_bytes, ft_kv_cache_save, ft_kv_cache_load, &
                          ft_kv_radix_key, ft_kv_radix_save, ft_kv_radix_load_longest
@@ -68,7 +69,8 @@ module fortransformer
                         ft_project_hidden_to_logits, &
                         ft_prefill_ref, ft_generate_greedy_ref, &
                         ft_generate_sampled_ref, ft_print_token_trace
-  use ft_speculative, only: ft_spec_stats_t, ft_generate_speculative
+  use ft_speculative, only: ft_spec_stats_t, ft_generate_speculative, &
+                            ft_generate_prompt_lookup
   use ft_agent, only: FT_AGENT_MAX_MEM, FT_AGENT_MAX_STEPS, &
                       ft_mem_entry_t, ft_context_t, ft_tool_call_t, &
                       ft_agent_step_t, ft_agent_result_t, &
@@ -117,15 +119,18 @@ module fortransformer
                       ft_bench_print_model_header, ft_compute_logit_drift, &
                       ft_bench_print_drift_table
   use ft_eval, only: ft_ppl_result_t, ft_topk_entry_t, ft_prob_summary_t, &
-                     ft_logit_lens_row_t, ft_diff_result_t, &
+                     ft_logit_lens_row_t, ft_diff_result_t, ft_imatrix_layer_t, &
                      ft_eval_perplexity, ft_eval_probs, ft_eval_logit_lens, &
                      ft_eval_embed, ft_cosine_sim_f32, ft_eval_diff_logits, &
-                     ft_eval_attn_map, ft_json_escape, ft_json_real64, &
+                     ft_eval_attn_map, ft_eval_imatrix, ft_json_escape, ft_json_real64, &
                      ft_json_format_run_object, &
                      ft_print_ppl_report, ft_print_probs_report, &
                      ft_print_logit_lens_report, ft_print_diff_report, &
-                     ft_print_attn_map_report, ft_print_doctor_report
-  use ft_kernels_par, only: ft_repack_w_gpu_f32, ft_matvec_f32_gpu_dc
+                     ft_print_attn_map_report, ft_print_imatrix_report, ft_print_doctor_report
+  use ft_kernels_ref, only: ft_rope_table_ref, ft_rope_table_yarn_ref, &
+                            ft_attention_gqa_q8kv_ref
+  use ft_kernels_par, only: ft_repack_w_gpu_f32, ft_matvec_f32_gpu_dc, &
+                            ft_attention_gqa_q8kv_dc
   implicit none
   private
 
@@ -180,7 +185,8 @@ module fortransformer
             ft_detok_stream_init, ft_detok_stream_push, ft_detok_stream_flush
   public :: FT_CHAT_AUTO, FT_CHAT_CHATML, FT_CHAT_LLAMA3, ft_chat_msg_t, &
             ft_chat_detect_template, ft_chat_format_tokens
-  public :: FT_KV_F32, FT_KV_F16, ft_kv_cache_t, ft_kv_cache_init, &
+  public :: FT_KV_F32, FT_KV_F16, FT_KV_Q8_0, FT_KV_Q8_BLK, &
+            ft_kv_cache_t, ft_kv_cache_init, &
             ft_kv_cache_reset, ft_kv_cache_free, ft_kv_cache_store, &
             ft_kv_cache_bytes, ft_kv_cache_save, ft_kv_cache_load, &
             ft_kv_radix_key, ft_kv_radix_save, ft_kv_radix_load_longest
@@ -191,7 +197,7 @@ module fortransformer
             ft_forward_token_ref, ft_forward_batch_logits, &
             ft_project_hidden_to_logits, ft_prefill_ref, &
             ft_generate_greedy_ref, ft_generate_sampled_ref, ft_print_token_trace
-  public :: ft_spec_stats_t, ft_generate_speculative
+  public :: ft_spec_stats_t, ft_generate_speculative, ft_generate_prompt_lookup
   public :: FT_AGENT_MAX_MEM, FT_AGENT_MAX_STEPS, &
             ft_mem_entry_t, ft_context_t, ft_tool_call_t, &
             ft_agent_step_t, ft_agent_result_t, &
@@ -240,17 +246,19 @@ module fortransformer
             ft_bench_print_model_header, ft_compute_logit_drift, &
             ft_bench_print_drift_table
   public :: ft_ppl_result_t, ft_topk_entry_t, ft_prob_summary_t, &
-            ft_logit_lens_row_t, ft_diff_result_t, &
+            ft_logit_lens_row_t, ft_diff_result_t, ft_imatrix_layer_t, &
             ft_eval_perplexity, ft_eval_probs, ft_eval_logit_lens, &
             ft_eval_embed, ft_cosine_sim_f32, ft_eval_diff_logits, &
-            ft_eval_attn_map, ft_json_escape, ft_json_real64, &
+            ft_eval_attn_map, ft_eval_imatrix, ft_json_escape, ft_json_real64, &
             ft_json_format_run_object, &
             ft_print_ppl_report, ft_print_probs_report, &
             ft_print_logit_lens_report, ft_print_diff_report, &
-            ft_print_attn_map_report, ft_print_doctor_report
-  public :: ft_repack_w_gpu_f32, ft_matvec_f32_gpu_dc
+            ft_print_attn_map_report, ft_print_imatrix_report, ft_print_doctor_report
+  public :: ft_repack_w_gpu_f32, ft_matvec_f32_gpu_dc, &
+            ft_rope_table_ref, ft_rope_table_yarn_ref, &
+            ft_attention_gqa_q8kv_ref, ft_attention_gqa_q8kv_dc
 
-  character(len=*), parameter :: version = "1.0.0-rc1"
+  character(len=*), parameter :: version = "1.0.0-rc2"
 
 contains
 

@@ -19,7 +19,7 @@ module ft_bench
   use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES, &
                           FT_QK5_0, FT_Q5_0_BYTES
   use ft_kquants_ref, only: FT_QK_K, FT_Q4_K_BYTES, FT_Q5_K_BYTES, FT_Q6_K_BYTES
-  use ft_kv_cache, only: FT_KV_F16
+  use ft_kv_cache, only: FT_KV_F16, FT_KV_Q8_0, FT_KV_Q8_BLK
   use ft_model, only: ft_model_t, ft_weight_2d_t
   implicit none
   private
@@ -236,12 +236,16 @@ contains
     end if
     acct%weights_read_bytes = b_weights
 
-    if (kv_dtype == FT_KV_F16) then
+    if (kv_dtype == FT_KV_Q8_0) then
+      acct%kv_bytes_per_pos = 2_int64 * n_l * n_kv * &
+        (d_h + 2_int64 * ((d_h + int(FT_KV_Q8_BLK, int64) - 1_int64) / int(FT_KV_Q8_BLK, int64)))
+    else if (kv_dtype == FT_KV_F16) then
       b_kv = 2
+      acct%kv_bytes_per_pos = 2_int64 * n_l * n_kv * d_h * int(b_kv, int64)
     else
       b_kv = 4
+      acct%kv_bytes_per_pos = 2_int64 * n_l * n_kv * d_h * int(b_kv, int64)
     end if
-    acct%kv_bytes_per_pos = 2_int64 * n_l * n_kv * d_h * int(b_kv, int64)
     acct%attn_flops_per_pos = 4_int64 * n_l * n_h * d_h
     if (acct%attn_flops_per_pos > 0_int64) then
       acct%crossover_pos = real(2_int64 * acct%n_matvec_elems, real64) / real(acct%attn_flops_per_pos, real64)
@@ -466,7 +470,9 @@ contains
     else
       comp_ratio = 1.0_real64
     end if
-    if (kv_dtype == FT_KV_F16) then
+    if (kv_dtype == FT_KV_Q8_0) then
+      kv_lbl = "Q8 "
+    else if (kv_dtype == FT_KV_F16) then
       kv_lbl = "F16"
     else
       kv_lbl = "F32"

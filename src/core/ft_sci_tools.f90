@@ -9,7 +9,7 @@
 !>   4. units:     SI / engineering dimensional unit converter
 module ft_sci_tools
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
-  use ft_kinds, only: int32, real64
+  use ft_kinds, only: int32, int64, real64
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
                        FT_ERR_INVALID_ARG, FT_ERR_FORMAT, FT_ERR_LIMIT
   implicit none
@@ -171,11 +171,22 @@ contains
         p = p + 1
         call parse_pow(s, p, x_val, depth + 1, expo, st)
         if (.not. ft_is_ok(st)) return
-        if (val < 0.0_real64 .and. abs(expo - anint(expo)) > 1.0e-12_real64) then
-          st = ft_status_err(FT_ERR_INVALID_ARG, "negative base with fractional exponent")
+        if (val < 0.0_real64) then
+          if (abs(expo - anint(expo)) > 1.0e-12_real64 .or. abs(expo) > 1.0e9_real64) then
+            st = ft_status_err(FT_ERR_INVALID_ARG, "negative base with non-integer or huge exponent")
+            return
+          end if
+          val = val ** int(anint(expo), int64)
+        else if (abs(val) <= 0.0_real64 .and. expo < 0.0_real64) then
+          st = ft_status_err(FT_ERR_INVALID_ARG, "zero raised to negative power")
+          return
+        else
+          val = val ** expo
+        end if
+        if (.not. ieee_is_finite(val)) then
+          st = ft_status_err(FT_ERR_INVALID_ARG, "exponentiation overflow")
           return
         end if
-        val = val ** expo
       end if
     end if
     st = ft_status_ok()
@@ -368,6 +379,10 @@ contains
     eps = 1.0e-10_real64
     if (present(tol)) eps = max(1.0e-14_real64, tol)
 
+    if (.not. (ieee_is_finite(a) .and. ieee_is_finite(b))) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "integration bounds must be finite")
+      return
+    end if
     if (abs(b - a) <= 0.0_real64) then
       status = ft_status_ok()
       return
@@ -465,7 +480,7 @@ contains
     type(ft_status_t), intent(out) :: status
     integer :: n, i, j, k, piv
     real(real64), allocatable :: a(:, :), b(:)
-    real(real64) :: max_v, factor, tmp, b_norm, r_norm, s
+    real(real64) :: max_v, factor, tmp, b_norm, r_norm, s, a_norm, piv_tol
 
     n = size(b_in)
     if (n <= 0 .or. n > SOLVE_MAX_N .or. size(a_in, 1) /= n .or. &
@@ -474,6 +489,29 @@ contains
       status = ft_status_err(FT_ERR_INVALID_ARG, "linear system must be square (1..64)")
       return
     end if
+
+    a_norm = 0.0_real64
+    do j = 1, n
+      if (.not. ieee_is_finite(b_in(j))) then
+        x_out = 0.0_real64; rel_res = 0.0_real64
+        status = ft_status_err(FT_ERR_INVALID_ARG, "non-finite RHS entry in linear system")
+        return
+      end if
+      do i = 1, n
+        if (.not. ieee_is_finite(a_in(i, j))) then
+          x_out = 0.0_real64; rel_res = 0.0_real64
+          status = ft_status_err(FT_ERR_INVALID_ARG, "non-finite matrix entry in linear system")
+          return
+        end if
+        if (abs(a_in(i, j)) > a_norm) a_norm = abs(a_in(i, j))
+      end do
+    end do
+    if (a_norm <= 0.0_real64) then
+      x_out = 0.0_real64; rel_res = 0.0_real64
+      status = ft_status_err(FT_ERR_INVALID_ARG, "zero matrix is singular")
+      return
+    end if
+    piv_tol = max(tiny(1.0_real64), 1.0e-14_real64 * a_norm)
 
     allocate (a(n, n), b(n))
     a = a_in
@@ -488,7 +526,7 @@ contains
           piv = i
         end if
       end do
-      if (max_v <= 1.0e-15_real64) then
+      if (.not. ieee_is_finite(max_v) .or. max_v <= piv_tol) then
         deallocate (a, b)
         x_out = 0.0_real64; rel_res = 0.0_real64
         status = ft_status_err(FT_ERR_INVALID_ARG, "matrix is singular or nearly singular")
@@ -717,14 +755,23 @@ contains
 
     peak_bin = 0
     peak_power = xr(1) * xr(1) + xi(1) * xi(1)
-    do k = 1, n / 2
-      pwr = xr(k + 1) * xr(k + 1) + xi(k + 1) * xi(k + 1)
-      if (k == 1 .or. pwr > peak_power) then
-        if (k == 1 .and. peak_power > 1.0e-12_real64 .and. pwr <= 1.0e-12_real64) cycle
-        peak_bin = k
-        peak_power = pwr
+    block
+      integer :: ac_bin
+      real(real64) :: ac_pwr
+      ac_bin = -1
+      ac_pwr = -1.0_real64
+      do k = 1, n / 2
+        pwr = xr(k + 1) * xr(k + 1) + xi(k + 1) * xi(k + 1)
+        if (pwr > ac_pwr) then
+          ac_bin = k
+          ac_pwr = pwr
+        end if
+      end do
+      if (ac_bin >= 1 .and. ac_pwr > 1.0e-12_real64) then
+        peak_bin = ac_bin
+        peak_power = ac_pwr
       end if
-    end do
+    end block
 
     deallocate (xr, xi)
     status = ft_status_ok()
@@ -855,23 +902,56 @@ contains
     end select
   end subroutine linear_unit_factor
 
-  !> String interface: "value from_unit to_unit" (e.g. "100 C K" or "1 atm psi").
+  !> String interface: "value from_unit to_unit" (e.g. "100 C K" or "10 m/s km/h").
+  !> Uses explicit whitespace tokenization so "/" in units like m/s or km/h is
+  !> never misread as a Fortran list-directed input terminator.
   subroutine ft_sci_units_str(spec, out_text, status)
     character(len=*), intent(in) :: spec
     character(len=:), allocatable, intent(out) :: out_text
     type(ft_status_t), intent(out) :: status
     real(real64) :: v_in, v_out
-    character(len=32) :: u_from, u_to
+    character(len=64) :: tok1, u_from, u_to
     character(len=128) :: buf
-    integer :: ios
+    integer :: ios, p, s0, slen, t_idx
+    character(len=1) :: ch
 
     out_text = ""
-    read (spec, *, iostat=ios) v_in, u_from, u_to
-    if (ios /= 0) then
+    tok1 = ""
+    u_from = ""
+    u_to = ""
+    slen = len_trim(spec)
+    p = 1
+    t_idx = 0
+    do while (p <= slen .and. t_idx < 3)
+      do while (p <= slen)
+        ch = spec(p:p)
+        if (ch /= ' ' .and. ch /= char(9)) exit
+        p = p + 1
+      end do
+      if (p > slen) exit
+      s0 = p
+      do while (p <= slen)
+        ch = spec(p:p)
+        if (ch == ' ' .or. ch == char(9)) exit
+        p = p + 1
+      end do
+      t_idx = t_idx + 1
+      select case (t_idx)
+      case (1); tok1   = spec(s0:p - 1)
+      case (2); u_from = spec(s0:p - 1)
+      case (3); u_to   = spec(s0:p - 1)
+      end select
+    end do
+    if (t_idx < 3) then
       status = ft_status_err(FT_ERR_FORMAT, "units expects '<value> <from_unit> <to_unit>'")
       return
     end if
-    call ft_sci_convert_units(v_in, u_from, u_to, v_out, status)
+    read (tok1, *, iostat=ios) v_in
+    if (ios /= 0 .or. .not. ieee_is_finite(v_in)) then
+      status = ft_status_err(FT_ERR_FORMAT, "units expects finite numeric '<value>'")
+      return
+    end if
+    call ft_sci_convert_units(v_in, trim(u_from), trim(u_to), v_out, status)
     if (.not. ft_is_ok(status)) return
     write (buf, '(g0.12,1x,a)') v_out, trim(u_to)
     out_text = trim(buf)

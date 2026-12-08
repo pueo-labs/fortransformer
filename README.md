@@ -2,7 +2,7 @@
 
 A transformer inference, interpretability, and local agent engine written in 100% standard Fortran 2018: a deeply crafted passion project built to honor seven decades of numerical Fortran with a modern take. Verified against pinned `llama.cpp`, run on every CPU and GPU its compilers can target, and kept clean enough to read end to end.
 
-**Status: `1.0.0-rc1` (CPU engine, Sparse MoE, Math/AI workbench, post-quantum hashing, and pure-Fortran agent/MCP/A2A/CSR-graph harness complete and CI-verified).** Runs real open-weight GGUF models from `260K` through `6.92B` Sparse MoE (`llama`, `qwen2`, `qwen3`, `smollm3`, `olmo2`, `olmoe`, `qwen3moe`) across 9 quantization formats with zero C, zero OpenMP pragmas in source, zero external dependencies, and zero network calls. Full status, parity receipts, compiler matrix, and open GPU/packaging items live in [ROADMAP.md](ROADMAP.md), [docs/parity.md](docs/parity.md), [docs/benchmarks.md](docs/benchmarks.md), and [docs/guide.md](docs/guide.md).
+**Status: `1.0.0-rc2` (CPU engine, Sparse MoE, modern sampling & KV suite, Math/AI workbench, FIPS 202/205 post-quantum integrity, pure-Fortran agent/MCP/A2A/CSR-graph harness, and RTX 4090 F32 GPU spike CI-verified across 30 offline test suites).** Runs real open-weight GGUF models from `260K` through `6.92B` Sparse MoE (`llama`, `qwen2`, `qwen3`, `smollm3`, `olmo2`, `olmoe`, `qwen3moe`) across 9 quantization formats with zero C, zero OpenMP pragmas in source, zero external dependencies, and zero network calls. Full status, parity receipts, compiler matrix, and open GPU/packaging items live in [ROADMAP.md](ROADMAP.md), [docs/parity.md](docs/parity.md), [docs/benchmarks.md](docs/benchmarks.md), and [docs/guide.md](docs/guide.md).
 
 ```
 > be FORTRAN
@@ -38,9 +38,9 @@ See [docs/architecture.md](docs/architecture.md) and [docs/math.md](docs/math.md
 | Layer | Capabilities | Reference |
 |---|---|---|
 | **Format & Crypto** | GGUF v3 LE/BE & multi-shard loader, zero-daemon `models` inventory, `SHA-256`, CNSA 2.0 `SHA-512`, FIPS 202 `SHA3`/`SHAKE256`, NIST FIPS 205 `SLH-DSA-SHAKE-128f` signatures (`sign`/`verify`) | [docs/gguf.md](docs/gguf.md) |
-| **Inference Engine** | Dense (`llama`, `qwen2`, `qwen3`, `smollm3`, `olmo2`) & Sparse MoE (`olmoe`, `qwen3moe`); 9 quant formats; `F32`/`F16` KV cache, `FTKV0001` & `SHA3-256` radix prefix cache (`--kv-dir`); speculative & constrained (`--choices`/`--json-object`/`--namelist`) decoding | [docs/math.md](docs/math.md) |
+| **Inference Engine** | Dense (`llama`, `qwen2`, `qwen3`, `smollm3`, `olmo2`) & Sparse MoE (`olmoe`, `qwen3moe`); 9 quant formats; `F32`/`F16`/`Q8_0` (`3.76x`) KV cache, `FTKV0001` & `SHA3-256` radix prefix cache (`--kv-dir`); YaRN RoPE; draft & draft-free `--lookup` speculative decoding; DRY, XTC, Top-N-Sigma, Typical-P, Mirostat v2, logit bias; constrained (`--choices`/`--json-object`/`--namelist`) decoding | [docs/math.md](docs/math.md) |
 | **Parallel & Repro** | T0/T2-verified `--opt` & multi-core `do concurrent` (`--par`) kernels, `xoshiro128**` RNG, `<= 1 ulp` portable `exp` (`--deterministic`), cross-compiler CPU bit-identity (`gfortran 16 == flang 23`) | [docs/parity.md](docs/parity.md) |
-| **Math/AI Workbench** | Perplexity (`ppl`), next-token probabilities & layer-by-layer `--logit-lens` (`probs`), attention heatmaps (`attn`), embeddings (`embed`), KL-divergence quantization drift (`diff`), K18 roofline (`bench --compare`), `doctor` | [docs/guide.md](docs/guide.md) |
+| **Math/AI Workbench** | Perplexity (`ppl`), next-token probabilities & layer-by-layer `--logit-lens` (`probs`), attention heatmaps (`attn`), `imatrix` activation outlier calibration, embeddings (`embed`), KL-divergence quantization drift (`diff`), K18 roofline (`bench --compare`), `doctor` | [docs/guide.md](docs/guide.md) |
 | **Agentic & Context** | ReAct `agent` (`real64` calc, `integrate`, `solve`, `fft`, `units`, epoch compaction), Planner/Executor/Verifier `team`, CSR Fortran ontology `graph`, `pi` DAG REPL, `stdio` JSON-RPC 2.0 `mcp` & `a2a` servers, `eval` harness | [docs/guide.md](docs/guide.md) |
 
 ## Support matrix

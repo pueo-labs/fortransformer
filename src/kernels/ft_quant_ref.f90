@@ -143,8 +143,9 @@ contains
         if (av > amax) amax = av
       end do
       d = amax / 127.0_real32
-      if (d > 0.0_real32 .and. ieee_is_finite(d)) then
+      if (d > tiny(1.0_real32) .and. ieee_is_finite(d)) then
         inv_d = 1.0_real32 / d
+        if (.not. ieee_is_finite(inv_d)) inv_d = 0.0_real32
       else
         inv_d = 0.0_real32
       end if
@@ -185,8 +186,9 @@ contains
         if (av > amax) amax = av
       end do
       d = amax / 127.0_real32
-      if (d > 0.0_real32 .and. ieee_is_finite(d)) then
+      if (d > tiny(1.0_real32) .and. ieee_is_finite(d)) then
         inv_d = 1.0_real32 / d
+        if (.not. ieee_is_finite(inv_d)) inv_d = 0.0_real32
       else
         inv_d = 0.0_real32
       end if
@@ -231,8 +233,9 @@ contains
         end if
       end do
       d = max_s / (-8.0_real32)
-      if (amax > 0.0_real32) then
+      if (amax > tiny(1.0_real32) * 8.0_real32 .and. ieee_is_finite(d) .and. abs(d) > tiny(1.0_real32)) then
         inv_d = 1.0_real32 / d
+        if (.not. ieee_is_finite(inv_d)) inv_d = 0.0_real32
       else
         inv_d = 0.0_real32
       end if

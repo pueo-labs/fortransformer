@@ -119,7 +119,7 @@ contains
     type(ft_status_t) :: st
     integer(int32), allocatable :: ids(:)
     logical :: compacted, ok
-    character(len=56) :: meter
+    character(len=64) :: meter
     integer :: su
 
     call ft_gen_synthetic_qwen2_gguf(Q_PATH, 1, 64, 4, 2, 128, 256, .true., st)

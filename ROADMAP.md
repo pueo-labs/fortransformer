@@ -202,6 +202,19 @@ Extended the 100% standard Fortran 2018 ecosystem with post-quantum cryptographi
 
 **Done:** All 29 offline test suites pass across `gfortran 16` (`default`, `strict`, `reference`, `release -Werror=array-temporaries`, ASan/UBSan + `-fcheck=all`) and `samples/maintenance_extract`.
 
+## Wave 17: Modern Sampling Suite, Q8_0 KV Cache, YaRN RoPE, Prompt-Lookup Speculation, Imatrix, and Security/UX Hardening (done)
+
+Brought modern `llama.cpp`-class decoding utilities and a deep adversarial security/bug-hunt/UX audit into 100% standard Fortran 2018:
+
+- **`Q8_0` quantized KV cache (`FT_KV_Q8_0`, `--kv-q8`):** Per-32-element block `int8` + F16 scale KV storage delivering exact `3.76x` memory reduction vs F32 (`1.88x` vs F16) with T0/T2 `ref == par` kernels (`ft_attention_gqa_q8kv_ref` / `ft_attention_gqa_q8kv_dc`), `FTKV0001` snapshots, and `SHA3-256` radix cache reuse. Live `Qwen3-0.6B-Q8_0` perplexity matched exact `43.48%` top-1 and `73.91%` top-5 accuracy with only `+0.8%` PPL delta (`17.9386 -> 18.0895`).
+- **Modern sampling pipeline (`src/engine/ft_sampler.f90`):** Added **DRY** (`--dry-multiplier`, `--dry-base`, `--dry-allowed-length`), **XTC** (`--xtc-prob`, `--xtc-threshold`), **Top-N-Sigma** (`--top-n-sigma`, temperature-invariant pre-softmax truncation), **Locally Typical Sampling** (`--typical-p`), **Mirostat v2** (`--mirostat-tau`, `--mirostat-eta`), and per-token **logit bias** (`--logit-bias`), all deterministic under `xoshiro128**`.
+- **YaRN RoPE long-context scaling (`ft_rope_table_yarn_ref`, `--yarn-scale`, `--yarn-orig-ctx`):** Peng et al. (2023) wavelength ramp + attention temperature mscale with GGUF metadata auto-detection and exact identity when `yarn_scale == 1.0`.
+- **Draft-free Prompt Lookup self-speculative decoding (`ft_generate_prompt_lookup`, `--lookup`):** N-gram context-matching speculative decoding with zero extra model RAM and exact byte-for-byte parity vs greedy baseline.
+- **Importance Matrix calibration (`imatrix` / `ft_eval_imatrix`):** Per-layer `real64` squared activation energy and peak-to-RMS outlier channel calibration (measured `31.76x` massive-activation outlier on `Qwen3-0.6B` channel #36 across layers 3-27).
+- **Adversarial security, bug-hunt, and CLI UX hardening:** Fixed Fortran non-short-circuit hazards in `chat`, `diff`, `ft_fixture_gen`, `ft_eval`, and `ft_constrained`; eliminated full KV deep-copy in `ft_kv_radix_save`; fixed list-directed `/` truncation in `units` (`m/s -> km/h`), negative-base exponentiation & `int64` `floor`/`ceil`, leading-`NaN` argmax, subnormal `1/d` overflow, leading-whitespace & Windows device-name path sandbox bypasses, iterated 10,000-round SHAKE256 passphrase KDF + `--passphrase-stdin` + mandatory `<expected_pk_hex>` in `verify`, chunked 1 MiB stdio readers & JSON-RPC `id` echo in `mcp`/`a2a`, `a2a --opt`, constrained-decoding leading-whitespace stalling, and synced `--help` across all 21 subcommands.
+
+**Done:** All 30 offline test suites pass (73 files audited by `test_language_rule`) across `gfortran 16.2.0` (`default`, `strict`, `reference`, `release -Werror=array-temporaries`, ASan+UBSan+`-fcheck=all`), LLVM `flang 23.1.7` 4T, `samples/maintenance_extract --profile strict`, and live real-model QA smoke checks.
+
 ## Open items
 
 - **Compiler floor for parallel work.** The scaffold builds with gfortran 14, but `do concurrent` locality specifiers need gfortran 15 or newer. Decide the minimum version when Wave 9 starts.
