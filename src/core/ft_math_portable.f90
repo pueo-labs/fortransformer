@@ -9,13 +9,15 @@
 !>   domain (normal and subnormal) while producing BIT-IDENTICAL results across
 !>   compilers, operating systems, libm versions, and thread counts.
 module ft_math_portable
-  use, intrinsic :: ieee_arithmetic, only: ieee_is_nan, ieee_value, ieee_positive_inf
-  use ft_kinds, only: real32, real64
+  use ft_kinds, only: int32, real32, real64
   implicit none
   private
 
   public :: ft_exp_portable, ft_silu_portable, ft_swiglu_portable
   public :: ft_softmax_portable, ft_attention_gqa_portable
+
+  integer(int32), parameter :: F32_POS_INF_BITS = 2139095040_int32 ! 0x7f800000
+  integer(int32), parameter :: F32_FRAC_MASK    =    8388607_int32 ! 0x007fffff
 
   ! High-precision binary64 Cody-Waite constants for ln(2) and 1/ln(2)
   real(real64), parameter :: INV_LN2_64 = 1.44269504088896340736_real64
@@ -37,17 +39,22 @@ module ft_math_portable
 contains
 
   !> Engine-owned portable binary32 exp(x) with <= 1 ulp error and zero libm calls.
+  !> Uses pure IEEE-754 bit patterns for NaN/+Inf so GPU offload never touches
+  !> read-only ieee_arithmetic module globals.
   pure real(real32) function ft_exp_portable(x) result(y)
     real(real32), intent(in) :: x
     real(real64) :: xd, r, p
+    integer(int32) :: xb
     integer :: k
 
-    if (ieee_is_nan(x)) then
+    xb = transfer(x, 0_int32)
+    if (iand(xb, F32_POS_INF_BITS) == F32_POS_INF_BITS .and. &
+        iand(xb, F32_FRAC_MASK) /= 0_int32) then
       y = x
       return
     end if
     if (x > EXP_HI_F32) then
-      y = ieee_value(0.0_real32, ieee_positive_inf)
+      y = transfer(F32_POS_INF_BITS, 0.0_real32)
       return
     end if
     if (x < EXP_LO_F32) then

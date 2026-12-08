@@ -13,7 +13,8 @@ program test_par_dc
                     ft_f16_encode_bytes, ft_bf16_encode_bytes, &
                     ft_f32_to_f16_bits
   use ft_gguf, only: GGML_TYPE_Q4_K, GGML_TYPE_Q6_K
-  use ft_kernels_ref, only: ft_attention_gqa_f32_ref, ft_attention_gqa_f16kv_ref
+  use ft_kernels_ref, only: ft_attention_gqa_f32_ref, ft_attention_gqa_f16kv_ref, &
+                            ft_attention_gqa_q8kv_ref
   use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES, &
                           FT_QK5_0, FT_Q5_0_BYTES, &
                           ft_quantize_q8_0_ref, ft_quantize_q8_0_bytes_ref, &
@@ -37,6 +38,8 @@ program test_par_dc
                             ft_matmul_q8_0_dc, ft_matmul_q4_0_dc, ft_matmul_q5_0_dc, &
                             ft_matmul_q4_k_dc, ft_matmul_q5_k_dc, ft_matmul_q6_k_dc, &
                             ft_attention_gqa_f32_dc, ft_attention_gqa_f16kv_dc, &
+                            ft_attention_gqa_batch_f32_dc, ft_attention_gqa_batch_f16kv_dc, &
+                            ft_attention_gqa_batch_q8kv_dc, &
                             ft_repack_w_gpu_f32, ft_matvec_f32_gpu_dc
   use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_init, ft_kv_cache_reset, ft_kv_cache_free
   use ft_model, only: ft_model_t, ft_workspace_t, ft_model_load, ft_model_free, &
@@ -362,6 +365,67 @@ contains
     call ft_attention_gqa_f16kv_ref(out_ref, q, k_f16, v_f16, NPOS, NH, NKV, DH, sc1, pr1)
     call ft_attention_gqa_f16kv_dc(out_dc, q, k_f16, v_f16, NPOS, NH, NKV, DH, sc2, pr2)
     call assert_bits_eq(out_ref, out_dc, "FAIL: head-parallel F16 KV GQA dc != ref")
+
+    ! Wave 22: verify batched causal GQA prefill (F32, F16KV, Q8KV) with and without SWA
+    block
+      integer, parameter :: NB_T = 5, POS0 = 7
+      real(real32) :: q_blk(NH * DH, NB_T), out_blk(NH * DH, NB_T), work_3d(NCTX, NH, NB_T)
+      integer(int8) :: k_q8(DH, NKV, NCTX), v_q8(DH, NKV, NCTX)
+      integer(int16) :: k_sc(1, NKV, NCTX), v_sc(1, NKV, NCTX)
+      integer :: tb, np, swa, ws0
+
+      do tb = 1, NB_T
+        do i = 1, NH * DH
+          q_blk(i, tb) = sin(real(i * 7 + tb * 19, real32)) * 0.6_real32
+        end do
+      end do
+      do t = 1, NPOS
+        do h = 1, NKV
+          bits16 = ft_f32_to_f16_bits(0.01_real32)
+          k_sc(1, h, t) = int(bits16, int16)
+          v_sc(1, h, t) = int(bits16, int16)
+          do i = 1, DH
+            k_q8(i, h, t) = int(max(-127, min(127, nint(k_lay(i, h, t) * 100.0_real32))), int8)
+            v_q8(i, h, t) = int(max(-127, min(127, nint(v_lay(i, h, t) * 100.0_real32))), int8)
+          end do
+        end do
+      end do
+
+      do swa = 0, 5, 5
+        call ft_attention_gqa_batch_f32_dc(out_blk, q_blk, k_lay, v_lay, POS0, NB_T, &
+                                           NH, NKV, DH, work_3d, swa)
+        do tb = 1, NB_T
+          np = POS0 + tb - 1
+          ws0 = 1
+          if (swa > 0) ws0 = max(1, np - swa + 1)
+          call ft_attention_gqa_f32_ref(out_ref, q_blk(:, tb), k_lay, v_lay, &
+                                        np, NH, NKV, DH, sc1, pr1, ws0)
+          call assert_bits_eq(out_ref, out_blk(:, tb), "FAIL: batch F32 GQA dc != ref")
+        end do
+
+        call ft_attention_gqa_batch_f16kv_dc(out_blk, q_blk, k_f16, v_f16, POS0, NB_T, &
+                                             NH, NKV, DH, work_3d, swa)
+        do tb = 1, NB_T
+          np = POS0 + tb - 1
+          ws0 = 1
+          if (swa > 0) ws0 = max(1, np - swa + 1)
+          call ft_attention_gqa_f16kv_ref(out_ref, q_blk(:, tb), k_f16, v_f16, &
+                                          np, NH, NKV, DH, sc1, pr1, ws0)
+          call assert_bits_eq(out_ref, out_blk(:, tb), "FAIL: batch F16KV GQA dc != ref")
+        end do
+
+        call ft_attention_gqa_batch_q8kv_dc(out_blk, q_blk, k_q8, k_sc, v_q8, v_sc, &
+                                            POS0, NB_T, NH, NKV, DH, work_3d, swa)
+        do tb = 1, NB_T
+          np = POS0 + tb - 1
+          ws0 = 1
+          if (swa > 0) ws0 = max(1, np - swa + 1)
+          call ft_attention_gqa_q8kv_ref(out_ref, q_blk(:, tb), k_q8, k_sc, v_q8, v_sc, &
+                                         np, NH, NKV, DH, sc1, pr1, ws0)
+          call assert_bits_eq(out_ref, out_blk(:, tb), "FAIL: batch Q8KV GQA dc != ref")
+        end do
+      end do
+    end block
   end subroutine test_dc_head_parallel_gqa_bit_identical
 
   subroutine test_dc_end_to_end_models()
@@ -452,15 +516,39 @@ contains
       call assert_bits_eq(y_ref, y_gpu, "FAIL: ft_matvec_f32_gpu_dc tail mismatch")
       deallocate (w, wg, x, y_ref, y_gpu)
     end do
+
+    ! Wave 22: non-multiple-of-8 F32 batched matmul tail regression (e.g. stories260K d_ff=172)
+    block
+      integer, parameter :: NIN_T = 172, NOUT_T = 11, NB_T = 5
+      real(real32) :: wt(NIN_T, NOUT_T), xt(NIN_T, NB_T), yt_dc(NOUT_T, NB_T), yt_ref(NOUT_T)
+      integer :: tb
+
+      do j = 1, NOUT_T
+        do i = 1, NIN_T
+          wt(i, j) = cos(real(i * 5 + j * 17, real32)) * 0.4_real32
+        end do
+      end do
+      do tb = 1, NB_T
+        do i = 1, NIN_T
+          xt(i, tb) = sin(real(i * 3 + tb * 13, real32)) * 0.6_real32
+        end do
+      end do
+      call ft_matmul_f32_dc(yt_dc, wt, xt, NB_T)
+      do tb = 1, NB_T
+        call ft_matvec_f32_opt(yt_ref, wt, xt(:, tb))
+        call assert_bits_eq(yt_ref, yt_dc(:, tb), "FAIL: ft_matmul_f32_dc non-mult-8 tail mismatch")
+      end do
+    end block
   end subroutine test_dc_f16_bits_exhaustive
 
-  !> Wave 20 static regression gate (Issues #13, #14, #15):
-  !> verifies that every do concurrent construct in ft_kernels_par.f90 and
-  !> ft_deltanet.f90 has default(none), zero cross-module calls, and zero
-  !> int(..., int8) narrowing conversions (eliminating nvfortran S-1074 / S-1058).
+  !> Wave 20/22 static regression gate (Issues #13, #14, #15):
+  !> verifies that every do concurrent construct in ft_kernels_par.f90,
+  !> ft_deltanet.f90, and ft_math_portable.f90 has default(none), zero cross-module
+  !> calls, zero ieee_arithmetic global constants, and zero int(..., int8) narrowing.
   subroutine test_gpu_offload_purity_gate()
-    call check_dc_purity_file("src/kernels/ft_kernels_par.f90", 23)
+    call check_dc_purity_file("src/kernels/ft_kernels_par.f90", 26)
     call check_dc_purity_file("src/kernels/ft_deltanet.f90", 1)
+    call check_dc_purity_file("src/core/ft_math_portable.f90", 2)
   end subroutine test_gpu_offload_purity_gate
 
   subroutine check_dc_purity_file(path, min_dc_loops)
@@ -494,8 +582,10 @@ contains
       end if
       if (len_trim(code) == 0) cycle
 
-      if (index(code, "function row_dot_quant_any(") > 0) in_helper = .true.
-      if (index(code, "end function row_dot_quant_any") > 0) in_helper = .false.
+      if (index(code, "function row_dot_quant_any(") > 0 .or. &
+          index(code, "function ft_exp_portable(") > 0) in_helper = .true.
+      if (index(code, "end function row_dot_quant_any") > 0 .or. &
+          index(code, "end function ft_exp_portable") > 0) in_helper = .false.
 
       if (index(code, "do concurrent") == 1) then
         if (index(code, "default(none)") == 0) then
@@ -531,6 +621,9 @@ contains
             index(code, "ft_decode_u32(") > 0 .or. &
             index(code, "ft_v_expf_sse2_ref(") > 0 .or. &
             index(code, "ieee_is_finite(") > 0 .or. &
+            index(code, "ieee_is_nan(") > 0 .or. &
+            index(code, "ieee_positive_inf") > 0 .or. &
+            index(code, "ieee_value(") > 0 .or. &
             index(code, "ieee_rint(") > 0) then
           close (u)
           error stop "FAIL: cross-module or host-runtime call inside do concurrent in " // path

@@ -28,7 +28,7 @@ program test_wave17_llama_utils
                             ft_sampler_params_t, ft_sampler_default, ft_sample_next_token, &
                             ft_sci_units_str, ft_sci_eval_expr_x, ft_sci_fft_power, &
                             ft_calc_eval, ft_context_t, ft_tool_call_t, ft_context_init, &
-                            ft_agent_exec_tool, ft_kg_t, ft_kg_init, ft_kg_free, &
+                            ft_agent_exec_tool, ft_tokenizer_t, ft_kg_t, ft_kg_init, ft_kg_free, &
                             ft_kg_add_node, ft_kg_build_csr, ft_kg_query_context, &
                             ft_a2a_handle_line
   use ft_kernels_ref, only: ft_argmax_f32_ref
@@ -405,7 +405,6 @@ contains
     call ft_context_init(ctx)
     tc%valid = .true.; tc%name = "read_file"; tc%arg_path = " /etc/passwd"
     block
-      use fortransformer, only: ft_tokenizer_t
       type(ft_tokenizer_t) :: dummy_tok
       call ft_agent_exec_tool(tc, ctx, dummy_tok, out_s, ok_t)
       call assert_true(.not. ok_t, "sandbox rejects leading-whitespace absolute path")
