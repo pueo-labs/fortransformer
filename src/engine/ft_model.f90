@@ -8,7 +8,7 @@ module ft_model
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
                        FT_ERR_FORMAT, FT_ERR_UNSUPPORTED, FT_ERR_INVALID_ARG, &
                        FT_ERR_LIMIT
-  use ft_bytes, only: ft_decode_f32
+  use ft_bytes, only: ft_decode_f32, ft_stream_t, ft_stream_open, ft_stream_close
   use ft_gguf, only: ft_gguf_info_t, ft_gguf_split_t, &
                      GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16, &
                      GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q5_0, &
@@ -17,8 +17,8 @@ module ft_model
                      ft_gguf_inspect_split, ft_gguf_split_free, &
                      ft_gguf_get_string, ft_gguf_get_int64, ft_gguf_get_real64, &
                      ft_gguf_get_bool, ft_gguf_find_tensor, &
-                     ft_gguf_read_tensor_f32, ft_gguf_read_tensor_bytes, &
-                     ft_gguf_read_tensor_range_bytes
+                     ft_gguf_read_tensor_f32_stream, ft_gguf_read_tensor_bytes_stream, &
+                     ft_gguf_read_tensor_range_stream
   use ft_f16, only: ft_f16_init_lut
   use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES, &
                           FT_QK5_0, FT_Q5_0_BYTES
@@ -65,7 +65,8 @@ module ft_model
   end type ft_hparams_t
 
   !> 2D weight matrix stored in GGUF column-contiguous order (n_in, n_out):
-  !> F32 tensors occupy f32(n_in, n_out); Q8_0 and Q4_0 stay packed in raw(:).
+  !> F32 tensors occupy f32(n_in, n_out); quantized tensors stay packed in
+  !> single-stream AoS raw(:) for optimal hardware prefetching and zero extra RAM.
   type :: ft_weight_2d_t
     integer(int32) :: ggml_type = -1_int32
     integer :: n_in = 0
@@ -162,13 +163,14 @@ contains
     type(ft_gguf_info_t) :: info0
     type(ft_gguf_split_t) :: split_info
     type(ft_gguf_info_t), allocatable :: shards(:)
+    type(ft_stream_t), allocatable :: streams(:)
     character(len=:), allocatable :: arch, mname, prefix, scale_type
     character(len=32) :: lnum
     integer(int64) :: v_ctx, v_embd, v_layers, v_ff, v_heads, v_kv, v_dhead, v_rot
     integer(int64) :: v_swa, v_norope, v_exp, v_exp_used, v_ff_exp, s_idx, t_idx
     real(real64) :: r_eps, r_base, r_scale, r_wscale
     logical :: found, is_split_load, b_norm
-    integer :: l, q_dim, kv_dim, n_sh, qn_dim, kn_dim
+    integer :: l, q_dim, kv_dim, n_sh, qn_dim, kn_dim, s
 
     call ft_f16_init_lut()
     is_split_load = .false.
@@ -193,6 +195,14 @@ contains
 
     call ft_tokenizer_load_gguf(shards(1), model%tok, status)
     if (.not. ft_is_ok(status)) goto 900
+
+    ! Open one persistent stream handle per shard AFTER tokenizer load so the
+    ! same file is never connected to two Fortran units simultaneously (F2018 12.5.6.10).
+    allocate (streams(n_sh))
+    do s = 1, n_sh
+      call ft_stream_open(streams(s), shards(s)%path, status)
+      if (.not. ft_is_ok(status)) goto 900
+    end do
 
     call ft_gguf_get_string(shards(1), "general.architecture", arch, found)
     if (.not. found .or. len(arch) == 0) then
@@ -375,17 +385,17 @@ contains
       kn_dim = model%hp%d_head
     end if
 
-    call load_weight_2d_shards(shards, "token_embd.weight", model%hp%n_embd, model%hp%n_vocab, &
+    call load_weight_2d_shards(shards, streams, "token_embd.weight", model%hp%n_embd, model%hp%n_vocab, &
                                model%token_embd, status)
     if (.not. ft_is_ok(status)) goto 900
 
-    call load_f32_1d_shards(shards, "output_norm.weight", model%hp%n_embd, model%output_norm, status)
+    call load_f32_1d_shards(shards, streams, "output_norm.weight", model%hp%n_embd, model%output_norm, status)
     if (.not. ft_is_ok(status)) goto 900
 
     call find_tensor_in_shards(shards, "output.weight", s_idx, t_idx)
     if (t_idx > 0_int64) then
       model%hp%tied_embeddings = .false.
-      call load_weight_2d_shards(shards, "output.weight", model%hp%n_embd, model%hp%n_vocab, &
+      call load_weight_2d_shards(shards, streams, "output.weight", model%hp%n_embd, model%hp%n_vocab, &
                                  model%output_weight, status)
       if (.not. ft_is_ok(status)) goto 900
     else
@@ -418,77 +428,77 @@ contains
       end if
 
       if (model%hp%is_post_norm) then
-        call load_optional_f32_1d_shards(shards, prefix // "attn_norm.weight", model%hp%n_embd, &
+        call load_optional_f32_1d_shards(shards, streams, prefix // "attn_norm.weight", model%hp%n_embd, &
                                          model%layers(l)%attn_norm, status)
         if (.not. ft_is_ok(status)) goto 900
         call find_tensor_in_shards(shards, prefix // "post_attention_norm.weight", s_idx, t_idx)
         if (t_idx > 0_int64) then
-          call load_f32_1d_shards(shards, prefix // "post_attention_norm.weight", model%hp%n_embd, &
+          call load_f32_1d_shards(shards, streams, prefix // "post_attention_norm.weight", model%hp%n_embd, &
                                   model%layers(l)%attn_post_norm, status)
         else
-          call load_f32_1d_shards(shards, prefix // "attn_post_norm.weight", model%hp%n_embd, &
+          call load_f32_1d_shards(shards, streams, prefix // "attn_post_norm.weight", model%hp%n_embd, &
                                   model%layers(l)%attn_post_norm, status)
         end if
         if (.not. ft_is_ok(status)) goto 900
       else
-        call load_f32_1d_shards(shards, prefix // "attn_norm.weight", model%hp%n_embd, &
+        call load_f32_1d_shards(shards, streams, prefix // "attn_norm.weight", model%hp%n_embd, &
                                 model%layers(l)%attn_norm, status)
         if (.not. ft_is_ok(status)) goto 900
-        call load_optional_f32_1d_shards(shards, prefix // "post_attention_norm.weight", model%hp%n_embd, &
+        call load_optional_f32_1d_shards(shards, streams, prefix // "post_attention_norm.weight", model%hp%n_embd, &
                                          model%layers(l)%attn_post_norm, status)
         if (.not. ft_is_ok(status)) goto 900
       end if
 
-      call load_weight_2d_shards(shards, prefix // "attn_q.weight", model%hp%n_embd, q_dim, &
+      call load_weight_2d_shards(shards, streams, prefix // "attn_q.weight", model%hp%n_embd, q_dim, &
                                  model%layers(l)%wq, status)
       if (.not. ft_is_ok(status)) goto 900
 
-      call load_weight_2d_shards(shards, prefix // "attn_k.weight", model%hp%n_embd, kv_dim, &
+      call load_weight_2d_shards(shards, streams, prefix // "attn_k.weight", model%hp%n_embd, kv_dim, &
                                  model%layers(l)%wk, status)
       if (.not. ft_is_ok(status)) goto 900
 
-      call load_weight_2d_shards(shards, prefix // "attn_v.weight", model%hp%n_embd, kv_dim, &
+      call load_weight_2d_shards(shards, streams, prefix // "attn_v.weight", model%hp%n_embd, kv_dim, &
                                  model%layers(l)%wv, status)
       if (.not. ft_is_ok(status)) goto 900
 
-      call load_weight_2d_shards(shards, prefix // "attn_output.weight", q_dim, model%hp%n_embd, &
+      call load_weight_2d_shards(shards, streams, prefix // "attn_output.weight", q_dim, model%hp%n_embd, &
                                  model%layers(l)%wo, status)
       if (.not. ft_is_ok(status)) goto 900
 
-      call load_optional_f32_1d_shards(shards, prefix // "attn_q.bias", q_dim, model%layers(l)%bq, status)
+      call load_optional_f32_1d_shards(shards, streams, prefix // "attn_q.bias", q_dim, model%layers(l)%bq, status)
       if (.not. ft_is_ok(status)) goto 900
-      call load_optional_f32_1d_shards(shards, prefix // "attn_k.bias", kv_dim, model%layers(l)%bk, status)
+      call load_optional_f32_1d_shards(shards, streams, prefix // "attn_k.bias", kv_dim, model%layers(l)%bk, status)
       if (.not. ft_is_ok(status)) goto 900
-      call load_optional_f32_1d_shards(shards, prefix // "attn_v.bias", kv_dim, model%layers(l)%bv, status)
+      call load_optional_f32_1d_shards(shards, streams, prefix // "attn_v.bias", kv_dim, model%layers(l)%bv, status)
       if (.not. ft_is_ok(status)) goto 900
-      call load_optional_f32_1d_shards(shards, prefix // "attn_output.bias", model%hp%n_embd, &
+      call load_optional_f32_1d_shards(shards, streams, prefix // "attn_output.bias", model%hp%n_embd, &
                                        model%layers(l)%bo, status)
       if (.not. ft_is_ok(status)) goto 900
-      call load_optional_f32_1d_shards(shards, prefix // "attn_q_norm.weight", qn_dim, &
+      call load_optional_f32_1d_shards(shards, streams, prefix // "attn_q_norm.weight", qn_dim, &
                                        model%layers(l)%attn_q_norm, status)
       if (.not. ft_is_ok(status)) goto 900
-      call load_optional_f32_1d_shards(shards, prefix // "attn_k_norm.weight", kn_dim, &
+      call load_optional_f32_1d_shards(shards, streams, prefix // "attn_k_norm.weight", kn_dim, &
                                        model%layers(l)%attn_k_norm, status)
       if (.not. ft_is_ok(status)) goto 900
 
       if (model%hp%is_post_norm) then
-        call load_optional_f32_1d_shards(shards, prefix // "ffn_norm.weight", model%hp%n_embd, &
+        call load_optional_f32_1d_shards(shards, streams, prefix // "ffn_norm.weight", model%hp%n_embd, &
                                          model%layers(l)%ffn_norm, status)
         if (.not. ft_is_ok(status)) goto 900
         call find_tensor_in_shards(shards, prefix // "post_ffw_norm.weight", s_idx, t_idx)
         if (t_idx > 0_int64) then
-          call load_f32_1d_shards(shards, prefix // "post_ffw_norm.weight", model%hp%n_embd, &
+          call load_f32_1d_shards(shards, streams, prefix // "post_ffw_norm.weight", model%hp%n_embd, &
                                   model%layers(l)%ffn_post_norm, status)
         else
-          call load_f32_1d_shards(shards, prefix // "ffn_post_norm.weight", model%hp%n_embd, &
+          call load_f32_1d_shards(shards, streams, prefix // "ffn_post_norm.weight", model%hp%n_embd, &
                                   model%layers(l)%ffn_post_norm, status)
         end if
         if (.not. ft_is_ok(status)) goto 900
       else
-        call load_f32_1d_shards(shards, prefix // "ffn_norm.weight", model%hp%n_embd, &
+        call load_f32_1d_shards(shards, streams, prefix // "ffn_norm.weight", model%hp%n_embd, &
                                 model%layers(l)%ffn_norm, status)
         if (.not. ft_is_ok(status)) goto 900
-        call load_optional_f32_1d_shards(shards, prefix // "post_ffw_norm.weight", model%hp%n_embd, &
+        call load_optional_f32_1d_shards(shards, streams, prefix // "post_ffw_norm.weight", model%hp%n_embd, &
                                          model%layers(l)%ffn_post_norm, status)
         if (.not. ft_is_ok(status)) goto 900
       end if
@@ -496,48 +506,49 @@ contains
       call find_tensor_in_shards(shards, prefix // "ffn_gate_inp.weight", s_idx, t_idx)
       if (t_idx > 0_int64 .and. model%hp%n_experts > 0) then
         model%layers(l)%is_moe = .true.
-        call load_weight_2d_shards(shards, prefix // "ffn_gate_inp.weight", &
+        call load_weight_2d_shards(shards, streams, prefix // "ffn_gate_inp.weight", &
                                    model%hp%n_embd, model%hp%n_experts, &
                                    model%layers(l)%wmoe_gate, status)
         if (.not. ft_is_ok(status)) goto 900
-        call load_weight_3d_shards(shards, prefix // "ffn_gate_exps.weight", &
+        call load_weight_3d_shards(shards, streams, prefix // "ffn_gate_exps.weight", &
                                    model%hp%n_embd, model%hp%n_ff_exp, model%hp%n_experts, &
                                    model%layers(l)%wgate_exps, status)
         if (.not. ft_is_ok(status)) goto 900
-        call load_weight_3d_shards(shards, prefix // "ffn_up_exps.weight", &
+        call load_weight_3d_shards(shards, streams, prefix // "ffn_up_exps.weight", &
                                    model%hp%n_embd, model%hp%n_ff_exp, model%hp%n_experts, &
                                    model%layers(l)%wup_exps, status)
         if (.not. ft_is_ok(status)) goto 900
-        call load_weight_3d_shards(shards, prefix // "ffn_down_exps.weight", &
+        call load_weight_3d_shards(shards, streams, prefix // "ffn_down_exps.weight", &
                                    model%hp%n_ff_exp, model%hp%n_embd, model%hp%n_experts, &
                                    model%layers(l)%wdown_exps, status)
         if (.not. ft_is_ok(status)) goto 900
       else
         model%layers(l)%is_moe = .false.
-        call load_weight_2d_shards(shards, prefix // "ffn_gate.weight", model%hp%n_embd, model%hp%n_ff, &
+        call load_weight_2d_shards(shards, streams, prefix // "ffn_gate.weight", model%hp%n_embd, model%hp%n_ff, &
                                    model%layers(l)%wgate, status)
         if (.not. ft_is_ok(status)) goto 900
 
-        call load_weight_2d_shards(shards, prefix // "ffn_up.weight", model%hp%n_embd, model%hp%n_ff, &
+        call load_weight_2d_shards(shards, streams, prefix // "ffn_up.weight", model%hp%n_embd, model%hp%n_ff, &
                                    model%layers(l)%wup, status)
         if (.not. ft_is_ok(status)) goto 900
 
-        call load_weight_2d_shards(shards, prefix // "ffn_down.weight", model%hp%n_ff, model%hp%n_embd, &
+        call load_weight_2d_shards(shards, streams, prefix // "ffn_down.weight", model%hp%n_ff, model%hp%n_embd, &
                                    model%layers(l)%wdown, status)
         if (.not. ft_is_ok(status)) goto 900
 
-        call load_optional_f32_1d_shards(shards, prefix // "ffn_gate.bias", model%hp%n_ff, &
+        call load_optional_f32_1d_shards(shards, streams, prefix // "ffn_gate.bias", model%hp%n_ff, &
                                          model%layers(l)%bgate, status)
         if (.not. ft_is_ok(status)) goto 900
-        call load_optional_f32_1d_shards(shards, prefix // "ffn_up.bias", model%hp%n_ff, &
+        call load_optional_f32_1d_shards(shards, streams, prefix // "ffn_up.bias", model%hp%n_ff, &
                                          model%layers(l)%bup, status)
         if (.not. ft_is_ok(status)) goto 900
-        call load_optional_f32_1d_shards(shards, prefix // "ffn_down.bias", model%hp%n_embd, &
+        call load_optional_f32_1d_shards(shards, streams, prefix // "ffn_down.bias", model%hp%n_embd, &
                                          model%layers(l)%bdown, status)
         if (.not. ft_is_ok(status)) goto 900
       end if
     end do
 
+    call close_streams(streams)
     call free_shards(shards)
     if (is_split_load) call ft_gguf_split_free(split_info)
     model%loaded = .true.
@@ -545,6 +556,7 @@ contains
     return
 
 900 continue
+    call close_streams(streams)
     call free_shards(shards)
     if (is_split_load) call ft_gguf_split_free(split_info)
     call ft_model_free(model)
@@ -749,6 +761,18 @@ contains
     status = ft_status_ok()
   end subroutine read_required_pos_i64
 
+  subroutine close_streams(streams)
+    type(ft_stream_t), allocatable, intent(inout) :: streams(:)
+    integer :: i
+
+    if (allocated(streams)) then
+      do i = 1, size(streams)
+        call ft_stream_close(streams(i))
+      end do
+      deallocate (streams)
+    end if
+  end subroutine close_streams
+
   subroutine free_shards(shards)
     type(ft_gguf_info_t), allocatable, intent(inout) :: shards(:)
     integer :: i
@@ -778,8 +802,9 @@ contains
     end do
   end subroutine find_tensor_in_shards
 
-  subroutine load_f32_1d_shards(shards, name, n0, vec, status)
+  subroutine load_f32_1d_shards(shards, streams, name, n0, vec, status)
     type(ft_gguf_info_t), intent(in) :: shards(:)
+    type(ft_stream_t), intent(inout) :: streams(:)
     character(len=*), intent(in) :: name
     integer, intent(in) :: n0
     real(real32), allocatable, intent(out) :: vec(:)
@@ -791,11 +816,12 @@ contains
       status = ft_status_err(FT_ERR_FORMAT, "missing required tensor: " // name)
       return
     end if
-    call load_f32_1d(shards(s_idx), name, n0, vec, status)
+    call load_f32_1d(shards(s_idx), streams(s_idx), name, n0, vec, status)
   end subroutine load_f32_1d_shards
 
-  subroutine load_optional_f32_1d_shards(shards, name, n0, vec, status)
+  subroutine load_optional_f32_1d_shards(shards, streams, name, n0, vec, status)
     type(ft_gguf_info_t), intent(in) :: shards(:)
+    type(ft_stream_t), intent(inout) :: streams(:)
     character(len=*), intent(in) :: name
     integer, intent(in) :: n0
     real(real32), allocatable, intent(out) :: vec(:)
@@ -807,11 +833,12 @@ contains
       status = ft_status_ok()
       return
     end if
-    call load_f32_1d(shards(s_idx), name, n0, vec, status)
+    call load_f32_1d(shards(s_idx), streams(s_idx), name, n0, vec, status)
   end subroutine load_optional_f32_1d_shards
 
-  subroutine load_weight_2d_shards(shards, name, n0, n1, w, status)
+  subroutine load_weight_2d_shards(shards, streams, name, n0, n1, w, status)
     type(ft_gguf_info_t), intent(in) :: shards(:)
+    type(ft_stream_t), intent(inout) :: streams(:)
     character(len=*), intent(in) :: name
     integer, intent(in) :: n0, n1
     type(ft_weight_2d_t), intent(out) :: w
@@ -823,11 +850,12 @@ contains
       status = ft_status_err(FT_ERR_FORMAT, "missing required tensor: " // name)
       return
     end if
-    call load_weight_2d(shards(s_idx), name, n0, n1, w, status)
+    call load_weight_2d(shards(s_idx), streams(s_idx), name, n0, n1, w, status)
   end subroutine load_weight_2d_shards
 
-  subroutine load_weight_3d_shards(shards, name, n0, n1, n_exp, w_exps, status)
+  subroutine load_weight_3d_shards(shards, streams, name, n0, n1, n_exp, w_exps, status)
     type(ft_gguf_info_t), intent(in) :: shards(:)
+    type(ft_stream_t), intent(inout) :: streams(:)
     character(len=*), intent(in) :: name
     integer, intent(in) :: n0, n1, n_exp
     type(ft_weight_2d_t), allocatable, intent(out) :: w_exps(:)
@@ -839,11 +867,12 @@ contains
       status = ft_status_err(FT_ERR_FORMAT, "missing required 3D MoE tensor: " // name)
       return
     end if
-    call load_weight_3d(shards(s_idx), name, n0, n1, n_exp, w_exps, status)
+    call load_weight_3d(shards(s_idx), streams(s_idx), name, n0, n1, n_exp, w_exps, status)
   end subroutine load_weight_3d_shards
 
-  subroutine load_f32_1d(info, name, n0, vec, status)
+  subroutine load_f32_1d(info, stream, name, n0, vec, status)
     type(ft_gguf_info_t), intent(in) :: info
+    type(ft_stream_t), intent(inout) :: stream
     character(len=*), intent(in) :: name
     integer, intent(in) :: n0
     real(real32), allocatable, intent(out) :: vec(:)
@@ -864,11 +893,12 @@ contains
       status = ft_status_err(FT_ERR_FORMAT, "unexpected 1D shape for tensor: " // name)
       return
     end if
-    call ft_gguf_read_tensor_f32(info, tidx, vec, status)
+    call ft_gguf_read_tensor_f32_stream(info, stream, tidx, vec, status)
   end subroutine load_f32_1d
 
-  subroutine load_weight_2d(info, name, n0, n1, w, status)
+  subroutine load_weight_2d(info, stream, name, n0, n1, w, status)
     type(ft_gguf_info_t), intent(in) :: info
+    type(ft_stream_t), intent(inout) :: stream
     character(len=*), intent(in) :: name
     integer, intent(in) :: n0, n1
     type(ft_weight_2d_t), intent(out) :: w
@@ -898,7 +928,7 @@ contains
 
     select case (gtype)
     case (GGML_TYPE_F32)
-      call ft_gguf_read_tensor_f32(info, tidx, flat, status)
+      call ft_gguf_read_tensor_f32_stream(info, stream, tidx, flat, status)
       if (.not. ft_is_ok(status)) return
       allocate (w%f32(n0, n1))
       do j = 1, n1
@@ -915,7 +945,7 @@ contains
         status = ft_status_err(FT_ERR_FORMAT, "unexpected byte size for 16-bit weight tensor: " // name)
         return
       end if
-      call ft_gguf_read_tensor_bytes(info, tidx, w%raw, status)
+      call ft_gguf_read_tensor_bytes_stream(info, stream, tidx, w%raw, status)
     case (GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q5_0)
       if (mod(n0, FT_QK8_0) /= 0) then
         status = ft_status_err(FT_ERR_FORMAT, &
@@ -935,7 +965,7 @@ contains
         status = ft_status_err(FT_ERR_FORMAT, "unexpected byte size for quantized tensor: " // name)
         return
       end if
-      call ft_gguf_read_tensor_bytes(info, tidx, w%raw, status)
+      call ft_gguf_read_tensor_bytes_stream(info, stream, tidx, w%raw, status)
     case (GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K)
       if (mod(n0, FT_QK_K) /= 0) then
         status = ft_status_err(FT_ERR_FORMAT, &
@@ -955,7 +985,7 @@ contains
         status = ft_status_err(FT_ERR_FORMAT, "unexpected byte size for K-quant tensor: " // name)
         return
       end if
-      call ft_gguf_read_tensor_bytes(info, tidx, w%raw, status)
+      call ft_gguf_read_tensor_bytes_stream(info, stream, tidx, w%raw, status)
     case default
       status = ft_status_err(FT_ERR_UNSUPPORTED, &
         "unsupported weight type " // ft_ggml_type_name(gtype) // " for tensor: " // name)
@@ -963,9 +993,10 @@ contains
   end subroutine load_weight_2d
 
   !> Load a 3D stacked MoE expert tensor [n0, n1, n_exp] directly slice-by-slice
-  !> into n_exp independent ft_weight_2d_t entries with zero extra peak RAM copy.
-  subroutine load_weight_3d(info, name, n0, n1, n_exp, w_exps, status)
+  !> via the persistent shard stream with zero extra peak RAM copy.
+  subroutine load_weight_3d(info, stream, name, n0, n1, n_exp, w_exps, status)
     type(ft_gguf_info_t), intent(in) :: info
+    type(ft_stream_t), intent(inout) :: stream
     character(len=*), intent(in) :: name
     integer, intent(in) :: n0, n1, n_exp
     type(ft_weight_2d_t), allocatable, intent(out) :: w_exps(:)
@@ -1042,7 +1073,7 @@ contains
       rel_off = int(e - 1, int64) * slice_bytes
 
       if (gtype == GGML_TYPE_F32) then
-        call ft_gguf_read_tensor_range_bytes(info, tidx, rel_off, slice_bytes, raw_slice, status)
+        call ft_gguf_read_tensor_range_stream(info, stream, tidx, rel_off, slice_bytes, raw_slice, status)
         if (.not. ft_is_ok(status)) return
         allocate (w_exps(e)%f32(n0, n1))
         do j = 1, n1
@@ -1054,7 +1085,7 @@ contains
         end do
         deallocate (raw_slice)
       else
-        call ft_gguf_read_tensor_range_bytes(info, tidx, rel_off, slice_bytes, w_exps(e)%raw, status)
+        call ft_gguf_read_tensor_range_stream(info, stream, tidx, rel_off, slice_bytes, w_exps(e)%raw, status)
         if (.not. ft_is_ok(status)) return
       end if
     end do

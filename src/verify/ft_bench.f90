@@ -589,9 +589,9 @@ contains
     character(len=5) :: tag
 
     write (unit, '(a)') "NUMERICAL PARITY & DISTRIBUTION DRIFT MATRIX (vs ref-f32kv, full vocab)"
-    write (unit, '(a)') "------------------------------------------------------------------------------"
-    write (unit, '(a)') "  path          max|dlogit|  RMS(dlogit)  1-cos      KL(p||q)   top1   margin"
-    write (unit, '(a)') "------------------------------------------------------------------------------"
+    write (unit, '(a)') "--------------------------------------------------------------------------------"
+    write (unit, '(a)') "  path          max|dlogit|  RMS(dlogit)  1-cos      KL(p||q)   top1   margin  speedup"
+    write (unit, '(a)') "--------------------------------------------------------------------------------"
     do i = 1, n_rows
       lbl = drifts(i)%label
       if (drifts(i)%top1_match) then
@@ -599,11 +599,11 @@ contains
       else
         tag = "DIFF "
       end if
-      write (unit, '(2x,a12,2x,es10.3,3x,es10.3,3x,es9.2,2x,es9.2,1x,a5,1x,f6.3,1x,f4.2,a)') &
+      write (unit, '(2x,a12,2x,es10.3,3x,es10.3,3x,es9.2,2x,es9.2,1x,a5,1x,f6.3,1x,f6.2,a)') &
         lbl, drifts(i)%max_abs, drifts(i)%rms, drifts(i)%one_minus_cos, &
         drifts(i)%kl_div, tag, drifts(i)%margin, drifts(i)%speedup, "x"
     end do
-    write (unit, '(a)') "=============================================================================="
+    write (unit, '(a)') "================================================================================"
   end subroutine ft_bench_print_drift_table
 
 end module ft_bench
