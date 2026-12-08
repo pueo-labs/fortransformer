@@ -53,3 +53,5 @@ Verified terminal output cards captured directly from CI runs on GCC 16.2.0 and 
 ## Pure-Fortran Sparse MoE, MCP/A2A, CSR Ontology Graph, Post-Quantum Hashing & ASan/UBSan Audit
 
 ![fortransformer pure-Fortran Sparse MoE, MCP/A2A, CSR ontology graph, CNSA 2.0 SHA-512, FIPS 202 SHA3-512 and 27-suite ASan/UBSan audit](screenshots/phase-e-f-ecosystem.svg)
+
+*(Waves 15 through 17 expanded the offline test suite to 30 test suites across 73 audited files and added L1-tiled K-quant benchmarks, FIPS 205 `SLH-DSA` signatures, scientific tools, `Q8_0` KV cache, YaRN RoPE, and live RTX 4090 GPU spike tables in [docs/benchmarks.md](benchmarks.md).)*

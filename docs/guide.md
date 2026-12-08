@@ -110,7 +110,7 @@ fortransformer run --par --json-object --max-tokens 64 /path/to/model.gguf "Retu
 fortransformer run --par --namelist --max-tokens 64 /path/to/model.gguf "Return Fortran namelist: "
 
 # Isolated-context Planner -> Executor -> Verifier blackboard bot team (+ Markdown trace):
-fortransformer team --par --no-think --max-rounds 2 --trace-md trace.md /path/to/model.gguf \
+fortransformer team --par --no-think --max-rounds 2 --save-trace trace.md /path/to/model.gguf \
   "Compute and verify sqrt(1957^2 + 2026^2)."
 
 # Pure-Fortran CSR Ontology & Knowledge Graph engine (auto-indexes .f90 modules/types/procs):
@@ -128,15 +128,15 @@ fortransformer a2a --serve [/path/to/model.gguf]
 ### Complete CLI Flag Reference
 
 - `info [--split] [--sha256] [--sha512] [--sha3-512] [--json] <model.gguf>`
-- `sign [--passphrase S|--passphrase-stdin] <file> <sig.ftsig>` / `verify [--trust-embedded-key] <file> <sig.ftsig> <expected_pk_hex>`
+- `sign [--passphrase S|--passphrase-stdin] <file> <sig.ftsig>` / `verify <file> <sig.ftsig> <expected_pk_hex>` (or `verify --trust-embedded-key <file> <sig.ftsig>`)
 - `models [--sha256|--sha512|--sha3-512] <model1.gguf> [model2.gguf ...]`
 - `tokenize [--bos|--no-bos] [--special] [--ids|--count] [--file] <model.gguf> <text|file>`
 - `tokenize --decode [--special] <model.gguf> <id1,id2,...>` / `tokenize --vocab <model.gguf> <id|substring>`
 - `run [--max-tokens N] [--ctx C] [--temp T] [--top-k K] [--top-p P] [--min-p M] [--repeat-penalty R] [--presence-penalty P] [--frequency-penalty F] [--dry-multiplier M] [--dry-base B] [--dry-allowed-length L] [--xtc-prob P] [--xtc-threshold T] [--top-n-sigma N] [--typical-p P] [--mirostat-tau T] [--mirostat-eta E] [--logit-bias ID:VAL,...] [--yarn-scale S] [--yarn-orig-ctx N] [--seed S] [--gumbel] [--draft M] [--draft-k K] [--lookup] [--lookup-n N] [--lookup-k K] [--choices A,B,C] [--json-object] [--namelist] [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--stop S] [--save-kv F] [--load-kv F] [--kv-dir DIR] [--kv-f16|--kv-q8] [--opt|--par] [--deterministic] [--stream] [--plain|--json] <model.gguf> <prompt>`
-- `chat [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--ctx C] [--temp T] [--dry-multiplier M] [--xtc-prob P] [--seed S] [--kv-f16|--kv-q8] [--opt|--par] [--deterministic] [--plain] <model.gguf>`
+- `chat [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--ctx C] [--temp T] [--dry-multiplier M] [--xtc-prob P] [--yarn-scale S] [--seed S] [--kv-f16|--kv-q8] [--opt|--par] [--deterministic] [--plain] <model.gguf>`
 - `bench [--pp N] [--tg M] [--reps R] [--kv-f16|--kv-q8] [--opt|--par|--compare] <model.gguf>`
 - `ppl [--file PATH] [--stride N] [--ctx C] [--kv-f16|--kv-q8]`, `probs [--top-k K] [--logit-lens]`, `embed [--pooling last|mean]`, `diff`, `attn [--layer L] [--head H]`, `imatrix [--file PATH] [--ctx C]`, `eval [--suite FILE]`, `doctor`
-- `agent [--json]`, `team [--max-rounds R] [--trace-md FILE] [--json]`, `pi`, `graph [--tsv F] [--hops K] [--query Q] [--json]`, `mcp`, `a2a [--card|--serve]`
+- `agent [--json]`, `team [--max-rounds R] [--save-trace FILE] [--json]`, `pi`, `graph [--hops H] [--query Q] [--json] <file1.f90|triples.tsv> [...]`, `mcp`, `a2a [--card|--serve] [--opt|--par]`
 
 ## 3. Using `fortransformer` as an `fpm` Fortran library
 
@@ -167,13 +167,13 @@ Every numerical step in the forward pass has a readable reference implementation
 | **K0** Wire bytes & GGUF | Stream LE/BE decode, alignment, bounds checks | [src/core/ft_bytes.f90](../src/core/ft_bytes.f90), [src/format/ft_gguf.f90](../src/format/ft_gguf.f90) | Single-pass stream loader in [src/engine/ft_model.f90](../src/engine/ft_model.f90) |
 | **K1** Binary16 / BF16 | IEEE 754 `f16` / `bf16` exact bit conversion | [src/core/ft_f16.f90](../src/core/ft_f16.f90) (`ft_f16_bits_to_f32`) | 65,536-entry L2-resident `ft_f16_lut` (`ft_f16_bits_to_f32_fast`) |
 | **K3** Token embedding | `x = W_embd(:, id)` (dequantized if quantized) | [src/kernels/ft_kernels_ref.f90](../src/kernels/ft_kernels_ref.f90) (`ft_embed_f32_ref`) | Dispatched in [src/engine/ft_forward.f90](../src/engine/ft_forward.f90) |
-| **K4/K6** Dense & quantized `y = W^T x` | `y_j = sum_i W(i,j) x(i)` in `F32/F16/BF16/Q8_0/Q4_0/Q5_0/Q4_K/Q5_K/Q6_K` | [src/kernels/ft_quant_ref.f90](../src/kernels/ft_quant_ref.f90), [src/kernels/ft_kquants_ref.f90](../src/kernels/ft_kquants_ref.f90) | Contiguous 8-lane SIMD loops in [src/kernels/ft_kernels_opt.f90](../src/kernels/ft_kernels_opt.f90); fused QKV, Gate+Up, and 8-token batched `do concurrent` in [src/kernels/ft_kernels_par.f90](../src/kernels/ft_kernels_par.f90) |
-| **K7** RMSNorm | `y_i = w_i * x_i / sqrt(mean(x^2) + eps)` | [src/kernels/ft_kernels_ref.f90](../src/kernels/ft_kernels_ref.f90) (`ft_rmsnorm_f32_ref`) | Used for pre-norm, QK-Norm (Qwen3/OLMo-2), post-norm, and final norm |
-| **K8** RoPE (Normal, NeoX, NoPE, linear scale) | `(x_a, x_b) -> (x_a cos - x_b sin, x_a sin + x_b cos)` | [src/kernels/ft_kernels_ref.f90](../src/kernels/ft_kernels_ref.f90) (`ft_rope_table_ref`, `ft_rope_apply_*`) | Skipped on NoPE layers (`smollm3`); scaled by `rope_freq_scale` |
-| **K9/K10** Causal GQA & SWA | `o_h = sum_{t=win}^{pos} softmax(q_h . k_{g(h),t} / sqrt(d_h)) v_{g(h),t}` | [src/kernels/ft_kernels_ref.f90](../src/kernels/ft_kernels_ref.f90) (`ft_attention_gqa_*_ref`) | Head-parallel `do concurrent` F32 & F16-KV in [src/kernels/ft_kernels_par.f90](../src/kernels/ft_kernels_par.f90); `<= 1 ulp` portable `exp` in [src/core/ft_math_portable.f90](../src/core/ft_math_portable.f90) |
+| **K4/K6** Dense & quantized `y = W^T x` | `y_j = sum_i W(i,j) x(i)` in `F32/F16/BF16/Q8_0/Q4_0/Q5_0/Q4_K/Q5_K/Q6_K` | [src/kernels/ft_quant_ref.f90](../src/kernels/ft_quant_ref.f90), [src/kernels/ft_kquants_ref.f90](../src/kernels/ft_kquants_ref.f90) | L1-resident `int8` nibble tiles in [src/kernels/ft_kernels_opt.f90](../src/kernels/ft_kernels_opt.f90); fused QKV, Gate+Up, and 8-token batched `do concurrent` in [src/kernels/ft_kernels_par.f90](../src/kernels/ft_kernels_par.f90) |
+| **K7** RMSNorm | `y_i = w_i * x_i / sqrt(mean(x^2) + eps)` | [src/kernels/ft_kernels_ref.f90](../src/kernels/ft_kernels_ref.f90) (`ft_rmsnorm_f32_ref`) | Fused `RMSNorm+Q8_0/Q8_K` quantization (`ft_rmsnorm_quant_*`) plus QK-Norm and post-norm |
+| **K8** RoPE (Normal, NeoX, NoPE, linear & YaRN) | `(x_a, x_b) -> (x_a cos - x_b sin, x_a sin + x_b cos)` | [src/kernels/ft_kernels_ref.f90](../src/kernels/ft_kernels_ref.f90) (`ft_rope_table_ref`, `ft_rope_table_yarn_ref`, `ft_rope_apply_*`) | Skipped on NoPE layers (`smollm3`); YaRN wavelength ramp + mscale; fused `RoPE+KV-store` (`ft_rope_kv_store_*`) |
+| **K9/K10** Causal GQA, SWA & KV Cache | `o_h = sum_{t=win}^{pos} softmax(q_h . k_{g(h),t} / sqrt(d_h)) v_{g(h),t}` | [src/kernels/ft_kernels_ref.f90](../src/kernels/ft_kernels_ref.f90) (`ft_attention_gqa_*_ref`) | Head-parallel `do concurrent` F32, F16, and `Q8_0` (`3.76x`) KV in [src/kernels/ft_kernels_par.f90](../src/kernels/ft_kernels_par.f90); `<= 1 ulp` portable `exp` in [src/core/ft_math_portable.f90](../src/core/ft_math_portable.f90) |
 | **K11** SwiGLU FFN | `h = (g / (1 + exp(-g))) * u` | [src/kernels/ft_kernels_ref.f90](../src/kernels/ft_kernels_ref.f90) (`ft_swiglu_f32_ref`) | Portable deterministic variant in [src/core/ft_math_portable.f90](../src/core/ft_math_portable.f90) |
-| **K14/K15** Sampling & RNG | `xoshiro128**`, repeat/presence/frequency penalties, temp, top-k, top-p, min-p, Gumbel-max | [src/engine/ft_rng.f90](../src/engine/ft_rng.f90), [src/engine/ft_sampler.f90](../src/engine/ft_sampler.f90) | Bit-identical cross-compiler streams for any seed |
-| **K18** Roofline, Parity & Eval | FLOPs/byte roofline, STREAM probe, KL/JS divergence, perplexity, logit lens, SHA-256 | [src/verify/ft_parity.f90](../src/verify/ft_parity.f90), [src/verify/ft_bench.f90](../src/verify/ft_bench.f90), [src/verify/ft_eval.f90](../src/verify/ft_eval.f90), [src/core/ft_sha256.f90](../src/core/ft_sha256.f90) | 100% pure Fortran 2018; zero external scripts |
+| **K14/K15** Sampling & RNG | `xoshiro128**`, penalties, DRY, XTC, Top-N-Sigma, Typical-P, Mirostat v2, logit bias, top-k/p/min-p, Gumbel-max | [src/engine/ft_rng.f90](../src/engine/ft_rng.f90), [src/engine/ft_sampler.f90](../src/engine/ft_sampler.f90) | Bit-identical cross-compiler streams for any seed |
+| **K18** Roofline, Parity, Eval & PQC | FLOPs/byte roofline, STREAM probe, KL/JS divergence, `ppl`, `logit-lens`, `imatrix`, `SHA-256`/`SHA-512`/`SHA-3`, FIPS 205 `SLH-DSA` | [src/verify/ft_parity.f90](../src/verify/ft_parity.f90), [src/verify/ft_bench.f90](../src/verify/ft_bench.f90), [src/verify/ft_eval.f90](../src/verify/ft_eval.f90), [src/core/ft_pqc_hash.f90](../src/core/ft_pqc_hash.f90), [src/core/ft_slh_dsa.f90](../src/core/ft_slh_dsa.f90) | 100% pure Fortran 2018; zero external scripts |
 
 ## 5. How `fortransformer` is tested
 

@@ -95,7 +95,7 @@ end function
 
 **Checked against the authors' C reference** ([`check_rng.f90`](checks/check_rng.f90); the C file compiled on the box): for state $`(1,2,3,4)`$ both give $`11520,\ 0,\ 5927040,\ 70819200,\ 2031721883`$, and the XOR and the sum of the first $`10^6`$ outputs are identical ($`6769285`$ and $`2148380728420541`$).
 
-**Seeding.** The state must not be all zero. A 32-bit seed is expanded to four words by xorshift32 steps (shifts and exclusive-or only, Marsaglia, "Xorshift RNGs", *J. Stat. Softw.* 8(14), 2003), with seed 0 replaced by a fixed non-zero constant. **To be checked in the Wave 11 tests:** the four expanded words are never all zero and distinct seeds give distinct states.
+**Seeding.** The state must not be all zero. A 32-bit seed is expanded to four words by xorshift32 steps (shifts and exclusive-or only, Marsaglia, "Xorshift RNGs", *J. Stat. Softw.* 8(14), 2003), with seed 0 replaced by a fixed non-zero constant. **Verified in `test/test_rng_sampler.f90`:** the four expanded words are never all zero and distinct seeds produce distinct states.
 
 **Floats.** For inverse-CDF draws on $`[0, 1)`$, take the top 24 bits of an output and scale: `u = scale(real(ishft(r, -8), real32), -24)`, exactly $`k\,2^{-24}`$, $`k\in[0,2^{24})`$, and $`u<1`$ (includes `0.0`, which is safe for inverse-CDF). For Gumbel-max draws that require $`U \in (0, 1)`$ strictly, take the top 23 bits `k = ishft(r, -9)` and compute `u = scale(real(2_int64*k + 1_int64, real32), -24)` in `[2**-24, 1 - 2**-24]` (or evaluate in `real64`). Never divide by a huge integer.
 

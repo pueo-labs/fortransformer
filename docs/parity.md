@@ -1,6 +1,6 @@
 # Parity protocol, reference oracle and fixture registry
 
-This document defines how `fortransformer` proves numerical and behavioral correctness from Wave 1 through Wave 13 (Issue [#7](https://github.com/pueo-labs/fortransformer/issues/7)). No speed number is published without its parity status measured under this protocol.
+This document defines how `fortransformer` proves numerical and behavioral correctness from Wave 1 through Wave 17 (Issue [#7](https://github.com/pueo-labs/fortransformer/issues/7)). No speed number is published without its parity status measured under this protocol.
 
 `llama.cpp` is a **development-time reference oracle only**. It is never a dependency, never linked, never invoked by the shipped program, and never required to build or run `fpm test`.
 
@@ -14,7 +14,7 @@ This document defines how `fortransformer` proves numerical and behavioral corre
   - `llama-eval-callback` (per-op tensor dumps for Ladder Step 2)
   - `llama-perplexity` with `--kl-divergence-base` and `--kl-divergence` (summary KL for Ladder Step 3)
 
-### Reference build configuration (Decision R2, x86-64 only, to be confirmed in Issue #7)
+### Reference build configuration (Decision R2, x86-64 only, verified in section 7)
 
 To establish a clean bit-exact baseline for the slow Fortran reference path (`ft_kernels_ref`) on x86-64, llama.cpp's post-SSE2 SIMD, BMI2, llamafile, repack and BLAS fast paths are switched off and the compiler target is pinned to `-march=x86-64` so its CPU backend runs the sequential `ggml_float` (binary64) F32 dot product and generic integer quantized dots ([docs/math.md](math.md)):
 
@@ -38,7 +38,7 @@ cmake --build build-ref --target llama-eval-callback llama-tokenize llama-perple
 
 **Architecture scope and SSE2 behavior:** Decision R2 is defined for **x86-64 only**; on ARM/AArch64, NEON and `vcvtnq_s32_f32` are enabled by default and the bit-exact claim does not apply (consistent with [ROADMAP.md](../ROADMAP.md), "Bit-exact parity is only defined per CPU instruction set"). Because `__SSE2__` is part of the x86-64 baseline, even this generic R2 build takes the non-FMA SSE2 `ggml_v_expf` branch on blocks of 4 in `silu`, `swiglu` and `softmax` (with 4-lane binary32 reduction before the `double` add in softmax, and libm `expf` on the `n mod 4` tail); `ft_kernels_ref` implements that non-FMA SSE2 `ggml_v_expf` in standard Fortran so those ops stay T0 against R2.
 
-**Status: unverified until executed on the Linux x86-64 measurement machine in Issue #7.** When Issue #7 runs this build, record the exact CMake configure output, C/C++ compiler version, predefined compiler macros (`echo | gcc -march=x86-64 -dM -E -`, confirming `__SSE2__` is set and `__SSE3__`/`__FMA__` are absent), `libm` version, and CPU ISA in the golden manifest.
+**Status: verified on Linux x86-64 (see section 7 below).** `llama.cpp` `b13043` (`6606b17d`) was built with the exact R2 flags above (`g++-12 -march=x86-64 -ffp-contract=off`, confirming `__SSE2__` set and `__SSE3__`/`__AVX__`/`__FMA__` absent) and used to validate tokenizer conformance, per-op dumps, logits, KL divergence, and greedy continuations across real GGUF fixtures.
 
 ### Reference runtime flags
 

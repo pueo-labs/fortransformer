@@ -1250,8 +1250,10 @@ contains
   subroutine run_chat_cmd(total_args)
     integer, intent(in) :: total_args
     integer :: idx, max_new, ios, chat_fmt, n_msgs, i, ctx_cap, run_ctx, n_match, n_prev
+    integer :: yarn_orig_override
     integer(int32) :: kv_mode
     integer(int64) :: seed
+    real(real32) :: yarn_scale_override
     logical :: use_opt, use_par, plain_mode, has_sys, det_mode, no_think
     character(len=:), allocatable :: a, val_s, model_path, sys_msg, detok_gen, stop_seq
     character(len=2048) :: line_buf
@@ -1277,6 +1279,8 @@ contains
     has_sys = .false.
     det_mode = .false.
     no_think = .false.
+    yarn_scale_override = 0.0_real32
+    yarn_orig_override = 0
     allocate (character(len=0) :: stop_seq)
     sp = ft_sampler_default()
     idx = 2
@@ -1333,13 +1337,26 @@ contains
         if (idx + 1 > total_args) call print_usage_and_fail()
         call get_arg_alloc(idx + 1, val_s)
         read (val_s, *, iostat=ios) sp%presence_penalty
-        if (ios /= 0) call print_usage_and_fail()
+        if (ios /= 0 .or. .not. ieee_is_finite(sp%presence_penalty)) call print_usage_and_fail()
         idx = idx + 2
       else if (a == "--frequency-penalty") then
         if (idx + 1 > total_args) call print_usage_and_fail()
         call get_arg_alloc(idx + 1, val_s)
         read (val_s, *, iostat=ios) sp%frequency_penalty
-        if (ios /= 0) call print_usage_and_fail()
+        if (ios /= 0 .or. .not. ieee_is_finite(sp%frequency_penalty)) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--yarn-scale") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) yarn_scale_override
+        if (ios /= 0 .or. .not. ieee_is_finite(yarn_scale_override) .or. &
+            yarn_scale_override < 1.0_real32 .or. yarn_scale_override > 1024.0_real32) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--yarn-orig-ctx") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) yarn_orig_override
+        if (ios /= 0 .or. yarn_orig_override < 1) call print_usage_and_fail()
         idx = idx + 2
       else if (a == "--stop") then
         if (idx + 1 > total_args) call print_usage_and_fail()
@@ -1379,6 +1396,8 @@ contains
 
     call ft_model_load(model_path, model, st)
     if (.not. ft_is_ok(st)) call fail_status(st)
+    if (yarn_scale_override > 1.0_real32) model%hp%yarn_scale = yarn_scale_override
+    if (yarn_orig_override > 0) model%hp%yarn_orig_ctx = yarn_orig_override
     if (chat_fmt == FT_CHAT_AUTO) then
       chat_fmt = ft_chat_detect_template(model%tok)
       if (chat_fmt == 0) chat_fmt = FT_CHAT_CHATML

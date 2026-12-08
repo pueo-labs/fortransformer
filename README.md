@@ -99,7 +99,7 @@ Common workflows (all 100% offline; full CLI reference and flag catalog in [docs
 fortransformer info --sha256 --sha512 --sha3-512 model.gguf
 fortransformer models --sha3-512 /path/to/models/*.gguf
 
-# Generate, chat, or decode with logit-level schema constraints (--choices / --json-object)
+# Generate, chat, or decode with logit-level schema constraints (--choices / --json-object / --namelist)
 fortransformer run --par --chat auto --no-think model.gguf "Explain RMSNorm concisely."
 fortransformer run --par --choices "Paris,London,Berlin,Tokyo" --json model.gguf "Capital of France: "
 fortransformer chat --par --chat auto model.gguf

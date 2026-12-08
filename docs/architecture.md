@@ -23,10 +23,12 @@ fortransformer/
     core/
       ft_kinds.f90             # Named iso_fortran_env kinds and numeric constants
       ft_status.f90            # Structured error codes and status_t helpers
-      ft_bytes.f90             # K0: unsigned-safe byte/word/endian/stream primitives
+      ft_bytes.f90             # K0: unsigned-safe byte/word/endian/stream + async I/O primitives
       ft_f16.f90               # K1: binary16/bfloat16 codecs and 65,536-entry LUT
       ft_sha256.f90            # FIPS 180-4 SHA-256 and compiler provenance helpers
       ft_pqc_hash.f90          # CNSA 2.0 SHA-512 and NIST FIPS 202 SHA-3 / SHAKE256
+      ft_slh_dsa.f90           # NIST FIPS 205 SLH-DSA-SHAKE-128f post-quantum signatures
+      ft_sci_tools.f90         # Real64 scientific tool pack (integrate, solve, fft, units)
       ft_math_portable.f90     # <= 1 ulp portable exp / SiLU / SwiGLU / softmax
     format/
       ft_gguf.f90              # GGUF v3 header, metadata, tensor table, split & 3D MoE loader
@@ -35,41 +37,47 @@ fortransformer/
       ft_tokenizer.f90         # K16: SentencePiece & BPE tokenizers + UTF-8 streaming detok
       ft_chat.f90              # K17: auto-detected ChatML and Llama-3 chat templates
     kernels/
-      ft_kernels_ref.f90       # K3, K4, K7-K13: slow exact reference path (zero intrinsics)
+      ft_kernels_ref.f90       # K3, K4, K7-K13: exact reference path, YaRN RoPE, Q8_0 KV (zero intrinsics)
       ft_quant_ref.f90         # K2, K5: Q8_0, Q4_0, Q5_0 block decoders & fused dots
       ft_kquants_ref.f90       # K6: Q4_K, Q5_K, Q6_K, Q8_K super-block kernels
-      ft_kernels_opt.f90       # Optimized CPU kernels (SIMD-friendly K-quants, blocked prefill)
-      ft_kernels_par.f90       # Multi-core do concurrent drivers (zero OpenMP pragmas)
+      ft_kernels_opt.f90       # Optimized CPU kernels (L1-tiled int8 K-quants, blocked matvec)
+      ft_kernels_par.f90       # Multi-core do concurrent drivers, operator fusion, Q8_0 KV (zero pragmas)
     engine/
-      ft_kv_cache.f90          # K10: F32 / F16 KV cache + FTKV0001 binary snapshots
-      ft_model.f90             # Dense & Sparse MoE model weights, config, workspace ownership
+      ft_kv_cache.f90          # K10: F32 / F16 / Q8_0 KV cache, FTKV0001 snapshots, SHA3-256 radix cache
+      ft_model.f90             # Dense & Sparse MoE model weights, YaRN config, persistent stream loader
       ft_rng.f90               # K15: cross-compiler deterministic xoshiro128** RNG
-      ft_sampler.f90           # K14: top-k/top-p/min-p, penalties, Gumbel-max sampling
+      ft_sampler.f90           # K14: DRY, XTC, Top-N-Sigma, Typical-P, Mirostat v2, logit bias, top-k/p/min-p
       ft_forward.f90           # Dense & Sparse MoE prefill/decode forward pass + trace hooks
-      ft_speculative.f90       # Exact lossless draft+target speculative decoding
-      ft_constrained.f90       # Logit-level closed-set --choices & JSON-object FSM decoding
-      ft_agent.f90             # ReAct agent harness, real64 calculator, epoch compaction, eval
+      ft_speculative.f90       # Exact lossless draft+target & draft-free --lookup n-gram speculative decoding
+      ft_constrained.f90       # Logit-level --choices, --json-object, and Fortran --namelist FSM decoding
+      ft_agent.f90             # ReAct agent harness, real64 calculator, scientific tools, epoch compaction, eval
       ft_team.f90              # Blackboard Planner -> Executor -> Verifier bot team
       ft_graph.f90             # Compressed Sparse Row (CSR) Fortran ontology/knowledge graph
       ft_pi.f90                # Minimal pi-style DAG session-tree REPL (/tree, /fork, /checkout)
-      ft_mcp.f90               # Zero-socket stdio JSON-RPC 2.0 MCP server
+      ft_mcp.f90               # Zero-socket stdio JSON-RPC 2.0 MCP server (1 MiB chunked reader)
       ft_a2a.f90               # Linux Foundation A2A agent-card & stdio JSON-RPC 2.0 task server
     verify/
       ft_parity.f90            # T0-T3 metrics, flip-lemma tie classifier, parity summary
       ft_bench.f90             # K18: system_clock harness, STREAM probe, roofline, MoE active accounting
-      ft_eval.f90              # ppl, probs --logit-lens, embed, diff, attn, RFC 8259 JSON formatters
+      ft_eval.f90              # ppl, probs --logit-lens, embed, diff, attn, imatrix, doctor, RFC 8259 JSON
       ft_fixture_gen.f90       # 100% Fortran synthetic dense & MoE GGUF fixture builder
       ft_terminal_svg.f90      # Pure-Fortran vector SVG renderer for validation screenshots
   app/
-    main.f90                   # Thin CLI wrapper over the public library
+    main.f90                   # Thin CLI wrapper over the public library (22 subcommands)
+  example/
+    minimal_generate.f90       # Minimal fpm library embedding example
+    stream_and_probs.f90       # Streaming token callback and next-token probability example
   samples/
     maintenance_extract/       # Standalone external fpm consumer package (Issue #42)
+  scripts/
+    verify_oracle.sh           # Development-time Linux llama.cpp R2 oracle verifier
   test/
     check.f90                  # Offline smoke and unit test driver (zero dependencies)
-    test_language_rule.f90     # 100% Fortran static checker enforcing the language rule
-    test_*.f90                 # 27 offline unit, parity, PQC, MoE, agent, and security/fuzz suites
-  bench/                       # Standalone spikes (Wave 9 CPU parallel, Wave 10 GPU)
-  docs/                        # Design, math, research, parity, heritage, benchmarks
+    test_language_rule.f90     # 100% Fortran static checker enforcing the language rule (73 files)
+    test_*.f90                 # 28 additional offline test suites (30 total: parity, PQC, MoE, Wave 15-17, fuzz)
+  docs/
+    spikes/                    # Standalone Fortran 2018 spikes (coarray_tp_spike.f90, gpu_offload_spike.f90)
+    *.md                       # Design, math, research, parity, guide, heritage, benchmarks, screenshots
 ```
 
 Modules are introduced only in the wave that needs them; no empty stub modules are committed ahead of their wave.
@@ -81,43 +89,49 @@ Dependencies flow strictly downward from Layer 5 to Layer 0. No circular depende
 ```mermaid
 flowchart TD
   CLI["app/main.f90 (CLI)"] --> FACADE["fortransformer (Public API)"]
-  FACADE --> ENGINE["Layer 3: ft_model, ft_kv_cache, ft_forward, ft_sampler"]
-  FACADE --> FORMAT["Layer 1: ft_gguf, ft_tokenizer, ft_chat"]
-  FACADE --> VERIFY["Layer 4: ft_parity, ft_bench, ft_fixture_gen"]
-  ENGINE --> KERNELS["Layer 2: ft_kernels_ref, ft_kernels_opt, ft_quant"]
+  FACADE --> ENGINE["Layer 3: ft_model, ft_kv_cache, ft_forward, ft_sampler, ft_speculative, ft_constrained, ft_agent, ft_team, ft_graph, ft_pi, ft_mcp, ft_a2a"]
+  FACADE --> FORMAT["Layer 1: ft_gguf, ft_utf8, ft_bpe, ft_tokenizer, ft_chat"]
+  FACADE --> VERIFY["Layer 4: ft_parity, ft_bench, ft_eval, ft_fixture_gen, ft_terminal_svg"]
+  ENGINE --> KERNELS["Layer 2: ft_kernels_ref, ft_quant_ref, ft_kquants_ref, ft_kernels_opt, ft_kernels_par"]
   ENGINE --> FORMAT
   VERIFY --> FORMAT
   VERIFY --> ENGINE
-  KERNELS --> CORE["Layer 0: ft_kinds, ft_status, ft_bytes, ft_f16"]
+  KERNELS --> CORE["Layer 0: ft_kinds, ft_status, ft_bytes, ft_f16, ft_sha256, ft_pqc_hash, ft_slh_dsa, ft_sci_tools, ft_math_portable"]
   FORMAT --> CORE
 ```
 
 ### Resolving the small-module vs. GPU-offload tension
 
-`ROADMAP.md` calls for small, readable kernel contracts while Wave 10 requires `do concurrent` loops to call only `pure` procedures visible in the same module (avoiding `!$omp declare target`). Both constraints are satisfied together by organizing Layer 2 as follows:
+`ROADMAP.md` calls for small, readable kernel contracts while Wave 10 targets directive-free `do concurrent` offload. Layer 2 separates reference, single-core optimized, and parallel kernels explicitly:
 
-- `ft_kernels_ref` holds the complete slow, sequential reference kernels (K3, K4, K7 through K13) with zero calls to `matmul`, `dot_product` or `sum`. Each kernel is a self-contained `pure` procedure with its equation and llama.cpp reference line in its header comment.
-- `ft_kernels_opt` holds the `do concurrent` and blocked kernel drivers together with any `pure` helper routines they invoke, all in the same module (or separated into Fortran 2008/2018 `submodule` files only if verified not to break offload compilers in Wave 10 spikes; default is a single cohesive module so every compiler sees the full body without directives).
-- `ft_quant` similarly places each quantized block unpacker (`pure`) in the same module as its fused `do concurrent` quantized matvec driver.
-- `ft_forward` selects the reference path or optimized path explicitly via a configuration flag, never by silent compile-time substitution.
+- `ft_kernels_ref` holds the slow, sequential reference kernels (K3, K4, K7 through K13, YaRN RoPE, and `Q8_0` KV attention) with zero calls to `matmul`, `dot_product`, or `sum`. `ft_quant_ref` and `ft_kquants_ref` hold the exact reference quantized block decoders and fused dots.
+- `ft_kernels_opt` holds single-core SIMD-friendly CPU kernels (including L1-resident `int8` nibble tiles for `Q4_K`/`Q5_K`/`Q6_K`).
+- `ft_kernels_par` holds all standard Fortran 2018 `do concurrent` parallel drivers (matvec, fused QKV/Gate+Up, batched prefill matmul, head-parallel GQA attention for F32/F16/Q8_0 KV, fused `RMSNorm+quant`, fused `RoPE+KV-store`, and coalesced `W_gpu(n_out, n_in)` kernels) with zero OpenMP/OpenACC pragmas.
+- `ft_forward` selects `ref`, `opt`, `par`, or `deterministic` explicitly via logical flags, never by silent compile-time substitution.
 
 ## 4. Public fpm library API contract
 
-To satisfy Issue [#12](https://github.com/pueo-labs/fortransformer/issues/12) (an embeddable Fortran library tested by an out-of-tree `fpm` consumer), `src/fortransformer.f90` exports a compact, stable public surface:
+To satisfy Issue [#12](https://github.com/pueo-labs/fortransformer/issues/12) (an embeddable Fortran library tested by an out-of-tree `fpm` consumer and [samples/maintenance_extract](../samples/maintenance_extract/README.md)), `src/fortransformer.f90` exports a cohesive, dependency-free public API:
 
-- **Lifecycle:**
-  - `ft_model_load(path, model, status, max_bytes)`: bounded stream-I/O load of a local GGUF (or split sequence); rejects unsupported architectures, tensor types or oversized allocations cleanly.
-  - `ft_model_free(model)`: deterministic release of all allocatable buffers.
-  - `ft_session_init(model, max_context, session, status)` and `ft_session_free(session)`: allocates KV cache and scratch workspace once for a declared context cap.
-- **Inspection and tokenization:**
-  - `ft_gguf_inspect(path, summary, status)`: parses header, metadata and tensor table without loading tensor weights.
-  - `ft_tokenize(model, text, add_bos, parse_special, token_ids, status)`
-  - `ft_detokenize(model, token_ids, text, status)`
-- **Execution and generation:**
-  - `ft_forward_step(model, session, token_id, pos, logits, status, trace)`
-  - `ft_generate(model, session, prompt_ids, opts, on_token, stats, status)`: explicit `max_new_tokens`, `max_context`, `seed`, optional per-token callback `on_token(token_id, piece, cancel)` supporting clean cancellation between steps without aborting.
-- **Diagnostics (opt-in):**
-  - Default runs emit no per-op dumps. Passing an opt-in trace/callback structure enables `--dump-ops` (per-op tensor summaries for llama.cpp parity) or the one-token inspector (token IDs, one chosen intermediate checkpoint, winning vs. runner-up logits).
+- **Lifecycle and KV cache:**
+  - `ft_model_load(path, model, status)` and `ft_model_free(model)`: bounded persistent-stream load of a single or multi-shard GGUF model (dense or Sparse MoE).
+  - `ft_kv_cache_init`, `ft_kv_cache_reset`, `ft_kv_cache_free`, `ft_kv_cache_bytes`, `ft_kv_cache_save`, `ft_kv_cache_load` (`FT_KV_F32`, `FT_KV_F16`, `FT_KV_Q8_0`), and `ft_kv_radix_key` / `ft_kv_radix_save` / `ft_kv_radix_load_longest`.
+  - `ft_workspace_init(ws, hp, status, max_ctx)` and `ft_workspace_free(ws)`: single-shot allocation of all decode scratch buffers.
+- **Format, cryptography, and scientific tools:**
+  - `ft_gguf_inspect`, `ft_gguf_inspect_split`, `ft_gguf_free`, `ft_gguf_print_info`, and typed KV/tensor readers.
+  - `ft_sha256_*`, `ft_sha512_*`, `ft_sha3_256_*`, `ft_sha3_512_*`, `ft_shake256_*`, and NIST FIPS 205 `ft_slh_keygen_*` / `ft_slh_sign*` / `ft_slh_verify*`.
+  - `ft_sci_integrate*`, `ft_sci_solve*`, `ft_sci_fft*`, `ft_sci_convert_units` / `ft_sci_units_str`.
+- **Tokenization and chat formatting:**
+  - `ft_tokenizer_load_gguf`, `ft_tokenizer_free`, `ft_tokenizer_encode`, `ft_tokenizer_detokenize`, `ft_tokenizer_is_eog`, `ft_detok_stream_init`/`push`/`flush`.
+  - `ft_chat_detect_template`, `ft_chat_format_tokens` (`FT_CHAT_AUTO`, `FT_CHAT_CHATML`, `FT_CHAT_LLAMA3`).
+- **Execution, sampling, speculative, and constrained decoding:**
+  - `ft_forward_token_ref`, `ft_forward_batch_logits`, `ft_prefill_ref`, `ft_generate_greedy_ref`, `ft_generate_sampled_ref` (with `on_token` callback supporting cancellation and `ft_gen_stats_t` telemetry).
+  - `ft_rng_seed` (`xoshiro128**`), `ft_sampler_params_t`, `ft_sampler_default`, `ft_sample_next_token` (DRY, XTC, Top-N-Sigma, Typical-P, Mirostat v2, logit bias, top-k/min-p/top-p, Gumbel-max).
+  - `ft_generate_speculative`, `ft_generate_prompt_lookup`, `ft_generate_choices_constrained`, `ft_generate_json_constrained`, `ft_generate_namelist_constrained`.
+- **Evaluation, parity, roofline, and agentic harness:**
+  - `ft_eval_perplexity`, `ft_eval_probs`, `ft_eval_logit_lens`, `ft_eval_embed`, `ft_eval_diff_logits`, `ft_eval_attn_map`, `ft_eval_imatrix`, `ft_print_doctor_report`.
+  - `ft_compare_tensors`, `ft_compare_logits`, `ft_model_account`, `ft_stream_probe`, `ft_bench_print_table`.
+  - `ft_agent_run`, `ft_eval_run_suite`, `ft_team_run`, `ft_kg_*` (CSR ontology graph), `ft_tree_*` / `ft_pi_repl`, `ft_mcp_*`, `ft_a2a_*`.
 
 ## 5. Error handling and safety boundaries
 
@@ -167,8 +181,9 @@ Every file in `src/`, `app/` and `test/` follows these rules:
 With `fpm` v0.13.0+ and v0.14.0 (`[features]` and `[profiles]`), compiler flags stay declarative in `fpm.toml` with zero Makefiles or CMake files for the Fortran product:
 
 - **Default build (`fpm build` / `fpm test`):** standard Fortran 2018, zero dependencies, no C, no OpenMP directives, no extras module, no `-ffast-math`.
-- **Reference profile (`--profile reference`):** `-std=f2018 -O2 -ffp-contract=off -Wall -Wextra -Warray-temporaries` (for gfortran; equivalent strict flags per compiler). Used to generate and verify bit-exact/T0-T1 parity runs.
-- **Release CPU profile (`--profile release`):** `-O3 -march=native` (x86-64) or `-O3 -mcpu=native` (ARM64), still without `-ffast-math`.
+- **Strict profile (`--profile strict`):** `-std=f2018 -Wall -Wextra -Wimplicit-interface -Wunused -Werror` (zero warnings across all 30 test suites and 38 engine modules).
+- **Reference profile (`--profile reference`):** `-std=f2018 -O2 -ffp-contract=off -Wall -Wextra -Wimplicit-interface -Wunused -Werror`. Used to generate and verify bit-exact/T0-T1 parity runs.
+- **Release CPU profile (`--profile release`):** `-std=f2018 -O3 -Wall -Wextra` (still without `-ffast-math`; `-Warray-temporaries -Werror=array-temporaries` passes with 0 warnings).
 - **Labeled fast / multicore / GPU profiles:** opt-in profiles added in Waves 8, 9 and 10 carrying explicit compiler-only parallelization or offload flags (such as Flang's `-fopenmp -fdo-concurrent-to-openmp=host`, `ifx -parallel`, `nvfortran -stdpar=multicore` or `-stdpar=gpu`), each documented in [docs/research.md](research.md) section 8.
 - **Optional extras module (off by default):** if an optional extras feature is ever added later, it lives in a single clearly isolated module (`src/extras/ft_extras.f90`) enabled only by an opt-in `fpm` feature that is never part of the default build.
 
@@ -208,4 +223,4 @@ Primary development, benchmarking and CI run on **Linux** (GCC 16.2 / LLVM Flang
 - **Line endings:** commit a `.gitattributes` file enforcing `text=auto eol=lf` for `.f90`, `.toml`, `.md`, `.yml`, `.sh` so Windows checkouts never introduce CRLF diffs or break text-scanning tests.
 - **Stream I/O:** binary GGUF reads and writes use `access="stream", form="unformatted"` with explicit byte-level decoding, which behaves identically on Linux, macOS and Windows.
 - **Paths and CLI:** avoid hardcoded `/` path construction inside `src/`; accept user-supplied file paths verbatim via `get_command_argument` and avoid shell assumptions in `src/`.
-- **Compiler parity on Linux:** benchmarks, llama.cpp oracle comparisons and GPU offload spikes run on Linux where GCC 16.2, LLVM Flang 23.1.7, `nvfortran` 26.11, `amdflang` 24.4.0 and `ifx` 2026.2 are all first-class.
+- **Compiler parity on Linux:** benchmarks, llama.cpp oracle comparisons and GPU offload spikes run on Linux where GCC 16.2, LLVM Flang 23.1.7, `nvfortran` 26.3-0 (tested on RTX 4090), `amdflang` 24.4.0 and `ifx` 2026.2 are first-class.

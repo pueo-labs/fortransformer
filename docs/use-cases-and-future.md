@@ -2,7 +2,7 @@
 
 `fortransformer` began as a craft-first experiment: how far can 100% standard Fortran 2018 go at running modern open-weight transformers with zero C, zero OpenMP pragmas in source, zero external libraries, and zero network calls?
 
-Now that the engine runs real 260K through 6.92B Sparse MoE GGUF models with pinned `llama.cpp` parity, multi-core `flang 23` `do concurrent` scaling, post-quantum CNSA 2.0 / FIPS 202 weight hashing, and a full agentic/context-engineering stack (`mcp`, `a2a`, `graph`, `pi`, `team`, logit-level constrained decoding), a fair engineering question arises:
+Now that the engine runs real 260K through 6.92B Sparse MoE GGUF models with pinned `llama.cpp` parity, multi-core `flang 23` `do concurrent` scaling, an RTX 4090 F32 GPU offload spike (`nvfortran 26.3-0`), post-quantum CNSA 2.0 / FIPS 202 hashing and FIPS 205 `SLH-DSA` signing, `Q8_0` KV cache, YaRN RoPE, draft-free `--lookup` speculation, `imatrix`, modern sampling (DRY, XTC, Top-N-Sigma, Typical-P, Mirostat v2), and a full agentic/context-engineering stack (`mcp`, `a2a`, `graph`, `pi`, `team`, scientific tools, `--choices`/`--json-object`/`--namelist` constrained decoding), a fair engineering question arises:
 
 **Where is a pure-Fortran transformer engine genuinely useful inside real Fortran projects, where is it the wrong tool, and where can standard Fortran take this next?**
 
@@ -26,14 +26,14 @@ Modern scientific and engineering Fortran codebases (climate and weather models,
 
 Large Fortran simulations produce dense solver logs, convergence histories, namelist configurations, and anomaly reports inside air-gapped clusters where external cloud APIs are forbidden.
 
-- **How `fortransformer` fits:** Link `fortransformer` directly or run it as a zero-daemon CLI (`fortransformer run --choices`, `fortransformer team`, `fortransformer agent`). Constrained decoding (`--choices`, `--json-object`) guarantees schema-valid classification or structured triage tickets at the logit layer, while the embedded IEEE 754 `real64` Fortran calculator verifies unit conversions and residual ratios without floating-point hallucination.
+- **How `fortransformer` fits:** Link `fortransformer` directly or run it as a zero-daemon CLI (`fortransformer run --choices`, `fortransformer run --namelist`, `fortransformer team`, `fortransformer agent`). Constrained decoding (`--choices`, `--json-object`, `--namelist`) guarantees schema-valid classification, JSON, or Fortran namelist output at the logit layer, while the embedded IEEE 754 `real64` Fortran tool pack (`calculator`, `integrate`, `solve`, `fft`, `units`) verifies numerical values without floating-point hallucination.
 - **Honest engineering boundary (proven by `samples/maintenance_extract`):** On strict, high-precision field extraction from semi-structured logs, a tiny 0.5B model scored `0/8` in both `fortransformer` and pinned `llama.cpp` `b13043` R2, while a deterministic Fortran rules parser scored `8/8`. Use deterministic Fortran parsers whenever the grammar is fixed; reserve local LLMs (ideally 1.7B to 7B+ active/MoE models plus logit-level constraints) for free-form narrative triage, summarization, and fuzzy semantic routing.
 
 ### Fit 2: Hybrid Neuro-Symbolic Fortran Physics + LLM Loops
 
 In optimization, inverse problems, mesh adaptation, or solver-parameter tuning, the numerical physics belongs in Fortran (`real64` PDE/ODE solvers), while heuristic search guidance or hypothesis synthesis benefits from a language model.
 
-- **How `fortransformer` fits:** Inside the same Fortran process, the physics solver evaluates an exact conservation residual or stability condition, formats a compact summary, calls `ft_generate_choices_constrained` or `ft_generate_json_constrained` to select the next solver strategy (preconditioner choice, relaxation factor bracket, boundary heuristic), and immediately rejects any proposal that violates physical invariants.
+- **How `fortransformer` fits:** Inside the same Fortran process, the physics solver evaluates an exact conservation residual or stability condition, formats a compact summary, calls `ft_generate_choices_constrained`, `ft_generate_json_constrained`, or `ft_generate_namelist_constrained` to select the next solver strategy (preconditioner choice, relaxation factor bracket, namelist parameters), and immediately rejects any proposal that violates physical invariants.
 - **Why pure Fortran matters here:** Zero IPC latency, zero serialization overhead across Python/C boundaries, and complete deterministic replay via fixed `xoshiro128**` seeds and `--deterministic` portable `exp`.
 
 ### Fit 3: Legacy and Modern Fortran Codebase Archaeology (CSR Ontology + `pi` + MCP)
@@ -59,9 +59,9 @@ Production C++/CUDA inference engines are heavily macro-templated and spread acr
 Regulated and security-conscious teams need reproducible receipts proving exact model identity, quantization drift, and evaluation scores without touching the internet.
 
 - **How `fortransformer` fits:**
-  - `info --sha256 --sha512 --sha3-512` and `models --sha512` / `--sha3-512` compute **NSA CNSA 2.0 SHA-512** (FIPS 180-4) and **NIST FIPS 202 SHA3-512** digests in 100% pure Fortran (overflow-free split-32-bit `int64` arithmetic + `Keccak-f[1600]`).
-  - `diff` measures exact logit RMS, max absolute difference, and symmetric KL divergence between two quantizations (e.g., `Q8_0` vs `Q4_K_M`) of the same model.
-  - `FTKV0001` snapshots bind cached prompt KV states to the model's cryptographic digest and reject tampered or truncated files cleanly.
+  - `info --sha256 --sha512 --sha3-512` and `models --sha512` / `--sha3-512` compute **NSA CNSA 2.0 SHA-512** (FIPS 180-4) and **NIST FIPS 202 SHA3-512** digests in 100% pure Fortran (overflow-free split-32-bit `int64` arithmetic + `Keccak-f[1600]`), and `sign`/`verify` produce and validate **NIST FIPS 205 `SLH-DSA-SHAKE-128f`** post-quantum detached signatures.
+  - `diff` measures exact logit RMS, max absolute difference, and symmetric KL divergence between two quantizations (e.g., `Q8_0` vs `Q4_K_M`) of the same model, while `imatrix` profiles per-layer activation energy and outlier channels.
+  - `FTKV0001` snapshots and `SHA3-256` on-disk radix prefix caches (`--kv-dir`) bind cached prompt KV states (`F32`, `F16`, or `Q8_0`) to the model's cryptographic digest and reject tampered or truncated files cleanly.
 
 ---
 
@@ -82,19 +82,19 @@ Every direction below preserves the core rule: **standard Fortran, zero C, zero 
 
 ### Near Term (Ready Now / Open Hardware Spikes)
 
-1. **Single-Source GPU Offload (Wave 10: `#13`, `#14`, `#15`):** Compile the exact unchanged Fortran 2018 `do concurrent` source with `nvfortran -stdpar=gpu`, `amdflang -fopenmp -fdo-concurrent-to-openmp=device`, and `ifx -fiopenmp -fopenmp-targets=spir64 -fopenmp-target-do-concurrent` on real NVIDIA (including unified-memory GB10/Grace-Hopper), AMD (Instinct / Strix Halo), and Intel GPUs, publishing honest tolerance-based parity and throughput rows next to `llama.cpp`.
+1. **Full Single-Source GPU Offload (Wave 10: `#13`, `#14`, `#15`):** Wave 16 verified F32 `do concurrent` GPU offload on an NVIDIA RTX 4090 (`nvfortran 26.3-0 -stdpar=gpu`, `2.10x` pure GPU kernel speedup from coalesced layout, `0` bit diffs under `-Mnofma`), while documenting 3 `nvfortran 26.3` blockers on quantized cross-module calls (`#13`). Next up: re-test full quantized offload as `nvfortran` evolves (including unified-memory GB10/Grace-Hopper), and run the AMD (`amdflang`, `#14`) and Intel (`ifx`, `#15`) GPU spikes.
 2. **Quiet-Host Throughput Re-Benchmarking:** Re-run the full 11-model `bench --compare` matrix (`stories260K` through `OLMoE-1B-7B`) on a dedicated, idle host (no concurrent background workloads) to separate true memory-bandwidth efficiency from desktop-host noise.
 3. **Package Registry & Tagged Releases (`#35`):** Publish `fortransformer` `v1.0.0` to the `fpm` package registry and ship reproducible CI-built binaries.
 
 ### Medium Term (Cutting-Edge 100% Standard Fortran)
 
-1. **Post-Quantum Digital Signatures (NIST FIPS 204 ML-DSA / FIPS 205 SLH-DSA):** `src/core/ft_pqc_hash.f90` already implements the exact FIPS 202 `Keccak-f[1600]` + `SHAKE256` XOF sponge at the heart of NIST's post-quantum signature standards. Building a pure-Fortran **SLH-DSA (stateless hash-based) or ML-DSA (lattice-based) verifier** directly on top of `ft_pqc_hash` enables cryptographically signed GGUF model manifests, signed `FTKV` snapshots, and signed `team` / `agent` audit traces with zero C or OpenSSL dependencies.
+1. **Expanded Post-Quantum Signing (NIST FIPS 204 ML-DSA & Signed Manifests):** Wave 16 shipped NIST FIPS 205 `SLH-DSA-SHAKE-128f` detached file signing/verification (`src/core/ft_slh_dsa.f90`, `sign`/`verify`). Extending this to FIPS 204 `ML-DSA` (lattice-based, compact signatures) and signed `FTKV`/`team`/`agent` audit manifests keeps the entire provenance stack dependency-free.
 2. **Hybrid Linear / State-Space Decoders (Gated DeltaNet / Mamba-2 / RWKV):** Late-2026 long-context open-weight architectures increasingly pair attention layers with recurrent state-space or Gated DeltaNet layers (`O(1)` memory per token instead of linear KV cache growth). Matrix-state recurrence updates (`S_t = alpha_t * S_{t-1} + k_t * v_t^T`) map directly onto Fortran's column-major whole-array operations and `do concurrent` loops.
-3. **On-Disk Radix KV-Prefix Trees:** Extend `FTKV0001` into a content-addressed prefix tree (keyed by `SHA3-256` of token-ID prefixes) so `pi` session-tree branches (`/fork`) and multi-agent `team` workers instantly share cached system-prompt and document KV prefixes across invocations.
-4. **General Grammar (GBNF / Fortran Namelist) Constrained Decoding:** Generalize `ft_constrained`'s logit-level FSM into a pure-Fortran pushdown grammar engine supporting arbitrary scientific output schemas (typed JSON Schema, Fortran `&namelist ... /` blocks, or strict CSV/TSV tables) so small local models produce 100% syntactically valid solver inputs.
+3. **Automatic Radix KV Sharing in `pi` and `team`:** Wave 16 shipped content-addressed `SHA3-256` on-disk radix KV-prefix caching (`ft_kv_radix_*`, `--kv-dir`, extended to `Q8_0` KV in Wave 17). Wiring automatic radix reuse directly into `pi` session-tree forks (`/fork`) and multi-agent `team` workers will share system-prompt and document KV states transparently across branches.
+4. **General Pushdown Grammar (GBNF / Typed JSON Schema / Strict CSV) Constrained Decoding:** Wave 14-16 shipped logit-level `--choices`, `--json-object`, and Fortran `--namelist` FSMs in `ft_constrained`. Generalizing to a pure-Fortran pushdown grammar engine will support arbitrary typed JSON Schema, GBNF, and strict tabular schemas.
 
 ### Long Term (Fortran HPC Frontiers)
 
 1. **Standard Fortran Coarray Expert-Parallel MoE (Zero MPI in Source):** Sparse Mixture-of-Experts models (`OLMoE`, `Qwen3-MoE`, and 100B+ frontier MoEs) are naturally partitioned by expert across memory domains. Standard Fortran 2018/2023 **coarrays (`codimension[*]`)** and **teams (`form team`, `co_sum`)** allow placing disjoint expert shards on separate images/nodes and aggregating routed expert outputs via collective `co_sum` without writing a single line of MPI or C.
 2. **Fortran 2023 `do concurrent ... reduce(+:...)` and `simple` Procedures:** Once `gfortran`, LLVM `flang`, `ifx`, and `nvfortran` all support Fortran 2023's `reduce` locality specifier and `simple` procedure attribute cleanly, inner-dimension reductions and GPU-offloadable helper contracts can become even cleaner (documented as an explicit, open amendment to the language rule when the compiler floor is ready).
-3. **Native Fortran Scientific Tool Packs:** Standard pure-Fortran MCP/agent tool modules wrapping classic numerical tasks (adaptive quadrature, linear-system residual checks, dimensional analysis, FFT spectrum inspection, NetCDF/HDF5-free raw Fortran binary diagnostics) so `fortransformer` acts as a verifiable scientific copilot built in the exact language of numerical computing.
+3. **Expanded Native Fortran Scientific Tool Packs:** Wave 16 shipped `src/core/ft_sci_tools.f90` (`integrate`, `solve`, `fft`, `units`) wired into both `agent` and `mcp`. Future packs can add ODE integrators, root finding, sparse-matrix residual inspection, and raw Fortran binary diagnostics so `fortransformer` serves as a verifiable scientific assistant built in the exact language of numerical computing.
