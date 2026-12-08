@@ -15,8 +15,10 @@ module ft_bytes
   public :: ft_encode_u16, ft_encode_i16, ft_encode_u32, ft_encode_i32
   public :: ft_encode_i64, ft_encode_f32, ft_encode_f64
   public :: ft_safe_add_i64, ft_safe_mul_i64, ft_align_up_i64, ft_is_pow2_i64
-  public :: ft_stream_t, ft_stream_open, ft_stream_close, ft_stream_remaining
-  public :: ft_stream_read_bytes, ft_stream_skip
+  public :: ft_stream_t, ft_stream_open, ft_stream_open_async, ft_stream_close, &
+            ft_stream_remaining, ft_stream_seek, &
+            ft_stream_read_bytes, ft_stream_skip, &
+            ft_stream_read_async, ft_stream_wait_async
 
   integer(int64), parameter :: STREAM_BUF_SIZE = 262144_int64
 
@@ -497,6 +499,112 @@ contains
   end subroutine ft_stream_read_bytes
 
   !> Advance stream position by n bytes after checking remaining file size.
+  !> Open a file for standard Fortran 2018 asynchronous positioned stream reads.
+  subroutine ft_stream_open_async(stream, path, status)
+    type(ft_stream_t), intent(out) :: stream
+    character(len=*), intent(in) :: path
+    type(ft_status_t), intent(out) :: status
+    integer :: ios
+    integer(int64) :: sz
+
+    status = ft_status_ok()
+    open (newunit=stream%unit, file=path, access="stream", form="unformatted", &
+          status="old", action="read", asynchronous="yes", iostat=ios)
+    if (ios /= 0) then
+      stream%unit = -1
+      stream%is_open = .false.
+      status = ft_status_err(FT_ERR_IO, "cannot open file for async stream read: " // trim(path))
+      return
+    end if
+
+    inquire (unit=stream%unit, size=sz, iostat=ios)
+    if (ios /= 0 .or. sz < 0_int64) then
+      close (stream%unit, iostat=ios)
+      stream%unit = -1
+      stream%is_open = .false.
+      status = ft_status_err(FT_ERR_IO, "cannot determine file size: " // trim(path))
+      return
+    end if
+
+    stream%is_open = .true.
+    stream%file_size = sz
+    stream%file_pos = 0_int64
+    stream%buf_start = 0_int64
+    stream%buf_len = 0_int64
+    allocate (stream%buf(min(max(sz, 1_int64), STREAM_BUF_SIZE)))
+  end subroutine ft_stream_open_async
+
+  !> Seek to an exact 0-based byte offset in an open stream without reopening.
+  subroutine ft_stream_seek(stream, abs_pos, status)
+    type(ft_stream_t), intent(inout) :: stream
+    integer(int64), intent(in) :: abs_pos
+    type(ft_status_t), intent(out) :: status
+
+    status = ft_status_ok()
+    if (.not. stream%is_open) then
+      status = ft_status_err(FT_ERR_IO, "cannot seek on closed stream")
+      return
+    end if
+    if (abs_pos < 0_int64 .or. abs_pos > stream%file_size) then
+      status = ft_status_err(FT_ERR_TRUNCATED, "stream seek offset out of file bounds")
+      return
+    end if
+    stream%file_pos = abs_pos
+  end subroutine ft_stream_seek
+
+  !> Initiate a standard Fortran 2018 asynchronous positioned stream read.
+  subroutine ft_stream_read_async(stream, abs_pos, dst, n, req_id, status)
+    type(ft_stream_t), intent(in) :: stream
+    integer(int64), intent(in) :: abs_pos, n
+    integer(int8), contiguous, asynchronous, intent(out) :: dst(:)
+    integer, intent(out) :: req_id
+    type(ft_status_t), intent(out) :: status
+    integer(int64) :: fsu_pos, end_pos
+    integer :: ios
+    logical :: ok
+
+    req_id = 0
+    status = ft_status_ok()
+    if (.not. stream%is_open) then
+      status = ft_status_err(FT_ERR_IO, "cannot async-read from closed stream")
+      return
+    end if
+    if (n == 0_int64) return
+    if (n < 0_int64 .or. n > int(size(dst), int64)) then
+      status = ft_status_err(FT_ERR_LIMIT, "invalid async byte read length")
+      return
+    end if
+    call ft_safe_add_i64(abs_pos, n, end_pos, ok)
+    if (.not. ok .or. end_pos > stream%file_size) then
+      status = ft_status_err(FT_ERR_TRUNCATED, "async read exceeds file size")
+      return
+    end if
+
+    fsu_pos = abs_pos + 1_int64
+    read (stream%unit, pos=fsu_pos, asynchronous="yes", id=req_id, iostat=ios) dst(1:n)
+    if (ios /= 0) then
+      status = ft_status_err(FT_ERR_IO, "asynchronous stream read initiation failed")
+    end if
+  end subroutine ft_stream_read_async
+
+  !> Wait for a pending standard Fortran 2018 asynchronous read to complete.
+  subroutine ft_stream_wait_async(stream, req_id, status)
+    type(ft_stream_t), intent(in) :: stream
+    integer, intent(in) :: req_id
+    type(ft_status_t), intent(out) :: status
+    integer :: ios
+
+    status = ft_status_ok()
+    if (.not. stream%is_open) then
+      status = ft_status_err(FT_ERR_IO, "cannot wait on closed stream")
+      return
+    end if
+    wait (stream%unit, id=req_id, iostat=ios)
+    if (ios /= 0) then
+      status = ft_status_err(FT_ERR_IO, "asynchronous stream wait failed")
+    end if
+  end subroutine ft_stream_wait_async
+
   subroutine ft_stream_skip(stream, n, status)
     type(ft_stream_t), intent(inout) :: stream
     integer(int64), intent(in) :: n

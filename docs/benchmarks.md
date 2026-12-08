@@ -117,6 +117,42 @@ All metrics below were measured natively using `fortransformer`'s 100% standard 
 - ReAct tool loop (`agent --par --no-think --ctx 2048`): 2 steps, `1/1` tool call (`calculator` computed `sqrt(1957^2 + 2026^2) = 2816.82889079191` in IEEE 754 `real64`), `220/303` KV-cache prefix tokens reused across step 2 (`14.8%` context budget), grounded final answer (`2816.83`), strict RFC 8259 `--json` validated by `json.tool`.
 - Built-in 4-case eval suite (`eval --par --no-think --ctx 2048`): **`4/4 (100.0%)`** (`fact_capital` PASS `13.04s`, `fact_fortran` PASS `19.10s`, `agent_pythag` PASS `1` tool `62.06s`, `agent_tokcnt` PASS `1` tool `58.30s`; total `152.50s`).
 
+### 2.6 Wave 15 empirical ceiling optimizations & negative-result log
+
+Wave 15 tested four pure-Fortran 2018 performance hypotheses empirically on `flang 23.1.7` and `gfortran 16.2.0`, keeping only changes that beat the baseline with verified parity (per Wave 8 empirical discipline):
+
+**Controlled Q4_K microbenchmark (`1024x3072 x 8 tokens`):**
+
+| Kernel variant | `flang 23` 16T | `gfortran 16` 1T | Max abs diff vs ref | Verdict |
+|---|---:|---:|---:|---|
+| Baseline (8-lane `s0_8`/`aux32(0:7)` `int32`) | `2.082 ms` (`1.00x`) | `4.456 ms` (`1.00x`) | `0.000E+00` | Superseded |
+| Variant A (L1-resident `real32` FMA tile) | `1.361 ms` (`1.53x`) | `13.162 ms` (`0.34x`) | `~1e-5` | Rejected (regressed `gfortran`) |
+| **Variant B (L1-resident `int8` nibble tiles + scalar `int32` inner reductions)** | **`0.297 ms` (`7.02x`)** | **`1.934 ms` (`2.30x`)** | `9.155E-05` (T2) | **Kept** (both compilers emit AVX2 `vpmaddwd`) |
+
+**End-to-end Wave 15 before-vs-after on real GGUF models (`flang 23.1.7`, `-O3 -march=native -fopenmp -fdo-concurrent-to-openmp=host`, 16T, shared busy host):**
+
+| Model (real GGUF) | Phase 2 `pp32` / `tg32` (tok/s) | Wave 15 `pp32` / `tg32` (tok/s) | Wave 15 lift (`pp` / `tg`) | Achieved BW `pp` / `tg` | Parity receipt |
+|---|---:|---:|---:|---:|---|
+| `Qwen3-0.6B-Q4_K_M.gguf` | `20.7` / `19.8` | **`48.6 +- 1.0` / `28.7 +- 1.2`** | **`2.35x` / `1.45x`** (`5.39x` 1T `opt` vs `ref`) | `19.55` / `11.54 GB/s` | PASS (T3, 32/32 exact greedy vs `ref`, `KL=1.33e-2`) |
+| `Qwen3-0.6B-Q8_0.gguf` | `127.2` / `29.7` | **`140.6 +- 7.2` / `32.7 +- 2.2`** | **`+10.5%` / `+10.1%`** (operator fusion) | `90.66` / `21.07 GB/s` | PASS (T0 exact vs `ref`) |
+| `Qwen3-1.7B-Q4_K_M.gguf` (2.03B) | `8.1` / `9.8` | **`23.0 +- 1.5` / `13.1 +- 1.3`** | **`2.84x` / `1.34x`** | `25.61` / `14.62 GB/s` | PASS (T2/T3) |
+| `OLMo-2-0425-1B-Instruct-Q4_K_M.gguf` (1.48B) | `9.2` / `10.9` | **`24.5 +- 10.5` / `18.0 +- 1.0`** `[n5]` | **`2.66x` / `1.65x`** | `20.29` / `14.93 GB/s` | PASS (T2/T3) |
+| `SwitchXL-Think-SmolLM3-3B.Q4_K_M.gguf` (3.08B) | `3.7` / `5.0` | **`11.1 +- 2.0` / `6.2 +- 1.7`** `[n5]` | **`3.00x` / `1.24x`** | `21.19` / `11.84 GB/s` | PASS (T2/T3) |
+| `OLMoE-1B-7B-0125-Instruct-Q4_K_M.gguf` (6.92B / 1.18B active MoE) | `8.9` / `8.9` | **`21.5 +- 3.6` / `17.9 +- 1.6`** (`67.4 ms` TTFT) | **`2.42x` / `2.01x`** | `16.24` / `13.51 GB/s` | PASS (T2/T3) |
+
+*(Host-load note: all rows above were recorded on a busy development workstation running concurrent workloads; clean idle-host re-runs are expected to tighten standard deviations and raise absolute memory-bandwidth saturation further.)*
+
+**Additional Wave 15 components kept:**
+- **L1-hot operator fusion:** Fused `RMSNorm + Q8_0/Q8_K` activation quantization (`ft_rmsnorm_quant_q8_0`, `ft_rmsnorm_quant_q8_k`) and fused `RoPE(K) + F32/F16 KV-cache store` (`ft_rope_kv_store_f32`, `ft_rope_kv_store_f16`), verified T0 bit-exact against separate reference calls and contributing the `+10%` lift on already-saturated `Qwen3-0.6B-Q8_0`.
+- **Persistent single-handle stream loader & F2018 async I/O primitives:** `ft_model_load` now keeps one open `ft_stream_t` per GGUF shard with O(1) `ft_stream_seek` (`pos=` reads), cutting `OLMoE-1B-7B` open/close syscalls from `3,222` to `1` (`9.25s -> 8.98s` cold-start; remaining `sys` time is Linux kernel first-touch page-faulting on 4.0 GiB of heap arrays). Standard Fortran 2018 `asynchronous="yes"` primitives (`ft_stream_open_async`, `ft_stream_read_async`, `ft_stream_wait_async`) are implemented and verified in `test_wave15_perf` for future out-of-core layer streaming.
+
+**Honest negative result (deleted per Wave 8 discipline):**
+- **5-array load-time SoA repacking on x86-64 CPU (`Q4_K`, `Q6_K`, `Q8_0`, `Q4_0`):** Splitting GGUF's single contiguous AoS superblock stream into 2 to 5 separate heap arrays (`soa_d`, `soa_dmin`, `soa_sc`, `soa_mn`, `soa_q`) measurably **regressed** both throughput and cold-start on 16-core x86-64:
+  - `Qwen3-0.6B-Q4_K_M`: `pp32` dropped `22.4 -> 19.2 tok/s`, `tg32` dropped `21.3 -> 16.3 tok/s`.
+  - `Qwen3-0.6B-Q8_0`: `pp32` dropped `127.2 -> 85.5 tok/s`, `tg32` stayed flat (`29.7 -> 29.8 tok/s`).
+  - `OLMoE-1B-7B` cold-start slowed `9.25s -> 12.79s` (`+3.5s` of extra heap page-faulting across 4.0 GiB).
+  - **Root cause:** Across 16 threads, 5 independent arrays per matrix create 80 concurrent DRAM streams that defeat the x86-64 hardware L1/L2 stream prefetcher and add TLB pressure, whereas keeping GGUF's single contiguous AoS stream and unpacking into tiny 32-byte L1-resident `int8` tiles (Variant B) gives both single-stream prefetching and full AVX2 vectorization. The 5-array CPU SoA path was therefore removed cleanly.
+
 ## 3. Live CI offline baseline (GCC 16.2.0 & LLVM flang 23.1.7)
 
 | Check | Measured value (`gfortran 16.2.0` & `flang 23.1.7`) | Gate |
@@ -125,9 +161,10 @@ All metrics below were measured natively using `fortransformer`'s 100% standard 
 | Wave 6 F16 KV cache drift & memory savings | `1.114E-03` max abs logit, `2.0x` KV reduction | exact 2.0x bytes |
 | Wave 7 K-quant weight recon RMS (`Q4_K`/`Q5_K`/`Q6_K`) | `4.551E-02` / `2.243E-02` / `1.274E-02` | exact 6 dB/bit curve |
 | Wave 8 F32 opt vs ref max error / T2 bound | `9.112E-04` (`> 1000x` below theorem bound) | `< 1.000` (T2 theorem) |
-| Wave 8 quantized opt vs ref (`Q8_0`/`Q4_0`/`Q5_0`/`Q4_K`/`Q5_K`/`Q6_K`) | `0.000E+00` (T0 bit-identical) | T0 exact |
-| Wave 8 end-to-end T3 `ref` vs `opt` max logit diff | `1.460E-06` (Llama), `1.788E-06` (Qwen2), `0.000E+00` (Q4_K_M) | `< 1.0E-03` (T3) |
-| Wave 9 `do concurrent` vs `opt` (all 9 formats + GQA) | `0` bit differences (T0 bit-identical across 1T and 4T) | T0 exact |
+| Wave 8 quantized opt vs ref (`Q8_0`/`Q4_0`/`Q5_0` T0; `Q4_K`/`Q5_K`/`Q6_K` Variant B T2) | `0.000E+00` (`Q8_0`/`Q4_0`/`Q5_0`); `<= 2.682E-07` (`Q4_K`/`Q5_K`/`Q6_K`) | T0 / T2 exact |
+| Wave 8 end-to-end T3 `ref` vs `opt` max logit diff | `1.460E-06` (Llama), `1.788E-06` (Qwen2), `1.431E-06` (Q4_K_M) | `< 1.0E-03` (T3) |
+| Wave 9 & 15 `do concurrent` vs `opt` (all 9 formats + GQA + batched prefill) | `0` bit differences (T0 bit-identical across 1T, 4T, and 16T) | T0 exact |
+| Wave 15 fused `RMSNorm+quant` & `RoPE+KV-store` vs ref (`test_wave15_perf`) | `0` bit differences (T0); F2018 `asynchronous="yes"` stream I/O PASS | T0 exact |
 | Wave 9 `coarray_tp_spike` (`-fcoarray=single`) | `0.1829 ms` dc vs `0.1832 ms` coarray, `max\|diff\| = 0.000E+00` | `< 1.0E-05` |
 | Wave 11 `xoshiro128**` 10^6 checksums | `XOR=6769285`, `SUM=2148380728420541` | exact C reference |
 | Wave 12 `ft_exp_portable` max error (100k points) | `1 ulp` across `[-87.5, +88.5]` | `<= 1 ulp` |

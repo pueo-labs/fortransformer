@@ -86,6 +86,7 @@ program test_language_rule
     call check_file("test/test_phase_e.f90", "src", violations, files_checked)
     call check_file("test/test_pqc_hash.f90", "src", violations, files_checked)
     call check_file("test/test_security_fuzz.f90", "src", violations, files_checked)
+    call check_file("test/test_wave15_perf.f90", "src", violations, files_checked)
     call check_file("test/test_language_rule.f90", "src", violations, files_checked)
     call check_file("example/minimal_generate.f90", "src", violations, files_checked)
     call check_file("example/stream_and_probs.f90", "src", violations, files_checked)

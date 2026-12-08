@@ -62,10 +62,10 @@ Selected live results against pinned `llama.cpp` `b13043` R2 on the same GGUF fi
 |---|---|---:|---:|---:|---|
 | `stories260K.gguf` | F32 Llama | **43803.8 / 26909.4** | - | 4135.4 / 3429.0 | 48/48 exact (`KL=2.24e-13`) |
 | `stories15M-q8_0.gguf` | Q8_0 Llama | **1649.2 / 351.7** | **4621.7 / 1462.6** | 742.8 / 318.8 | 48/48 exact (T0) |
-| `qwen2.5-0.5b-instruct-q4_k_m.gguf` | Q4_K_M Qwen2 | **7.8** / 3.1 | **45.0 / 23.3** | 4.43 / 4.00 | 100% exact (`ref==opt==par==R2`) |
-| `Qwen3-0.6B-Q8_0.gguf` | Q8_0 Qwen3 (QK-Norm) | **20.3** / 6.3 | **127.2 / 29.7** | 11.84 / 8.79 | 32/32 exact |
-| `SwitchXL-Think-SmolLM3-3B.Q4_K_M.gguf` | Q4_K_M SmolLM3 (3.08B, NoPE) | - | **3.7 / 5.0** | - | 16/16 exact (`SHA-256` 64/64) |
-| `OLMoE-1B-7B-0125-Instruct-Q4_K_M.gguf` | Q4_K_M OLMoE (6.92B / 1.18B active, 64x8 MoE) | - | **8.9 / 8.9** | - | T3 tie PASS (9/9 to `0.0158` tie) |
+| `Qwen3-0.6B-Q4_K_M.gguf` | Q4_K_M Qwen3 (QK-Norm) | **21.1 / 14.4** (`flang 1T`) | **48.6 / 28.7** | 4.26 / 3.09 | 32/32 exact greedy (T3) |
+| `Qwen3-0.6B-Q8_0.gguf` | Q8_0 Qwen3 (QK-Norm) | **20.3** / 6.3 | **140.6 / 32.7** | 11.84 / 8.79 | 32/32 exact (T0) |
+| `SwitchXL-Think-SmolLM3-3B.Q4_K_M.gguf` | Q4_K_M SmolLM3 (3.08B, NoPE) | - | **11.1 / 6.2** | - | 16/16 exact (`SHA-256` 64/64) |
+| `OLMoE-1B-7B-0125-Instruct-Q4_K_M.gguf` | Q4_K_M OLMoE (6.92B / 1.18B active, 64x8 MoE) | - | **21.5 / 17.9** | - | T3 tie PASS (9/9 to `0.0158` tie) |
 
 *Note: Interactive multi-core timing rows above were recorded on a busy development host and are tagged for clean idle-host re-measurement in [docs/benchmarks.md](docs/benchmarks.md); parity receipts are unaffected by host load.*
 
