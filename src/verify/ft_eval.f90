@@ -14,8 +14,9 @@ module ft_eval
                        FT_ERR_INVALID_ARG, FT_ERR_LIMIT
   use ft_f16, only: ft_f16_init_lut, ft_f16_lut_ready, ft_f16_bits_to_f32_fast
   use ft_sha256, only: ft_compiler_version_str, ft_compiler_options_str
+  use ft_utf8, only: ft_utf8_decode_strict
   use ft_kernels_ref, only: ft_rmsnorm_f32_ref
-  use ft_kv_cache, only: FT_KV_F16, ft_kv_cache_t, ft_kv_cache_reset
+  use ft_kv_cache, only: FT_KV_F16, FT_KV_Q8_0, FT_KV_Q8_BLK, ft_kv_cache_t, ft_kv_cache_reset
   use ft_model, only: ft_model_t, ft_workspace_t
   use ft_forward, only: ft_gen_stats_t, ft_forward_token_ref, ft_prefill_ref, ft_project_hidden_to_logits
   use ft_speculative, only: ft_spec_stats_t
@@ -29,6 +30,7 @@ module ft_eval
   public :: ft_eval_perplexity, ft_eval_probs, ft_eval_logit_lens, &
             ft_eval_embed, ft_cosine_sim_f32, ft_eval_diff_logits, &
             ft_eval_attn_map, ft_eval_imatrix, ft_json_escape, ft_json_real64, &
+            ft_json_extract_string, ft_json_extract_id, &
             ft_json_format_run_object, &
             ft_print_ppl_report, ft_print_probs_report, &
             ft_print_logit_lens_report, ft_print_diff_report, &
@@ -261,32 +263,48 @@ contains
     best_val = -huge(1.0_real32)
     best_id = -1_int32
 
-    max_l = real(logits(1), real64)
-    do v = 2, n_vocab
-      if (real(logits(v), real64) > max_l) max_l = real(logits(v), real64)
+    max_l = -huge(1.0_real64)
+    do v = 1, n_vocab
+      if (ieee_is_finite(logits(v))) then
+        if (real(logits(v), real64) > max_l) max_l = real(logits(v), real64)
+      end if
     end do
+    if (max_l <= -huge(1.0_real64) * 0.5_real64) max_l = 0.0_real64
 
     sum_e = 0.0_real64
     do v = 1, n_vocab
-      sum_e = sum_e + exp(real(logits(v), real64) - max_l)
-      if (logits(v) > best_val(size(best_val))) then
-        ins = size(best_val)
-        do while (ins > 1)
-          if (logits(v) <= best_val(ins - 1)) exit
-          best_val(ins) = best_val(ins - 1)
-          best_id(ins) = best_id(ins - 1)
-          ins = ins - 1
-        end do
-        best_val(ins) = logits(v)
-        best_id(ins) = int(v - 1, int32)
+      if (ieee_is_finite(logits(v))) then
+        sum_e = sum_e + exp(max(-700.0_real64, real(logits(v), real64) - max_l))
+        if (best_id(size(best_val)) < 0_int32 .or. logits(v) > best_val(size(best_val))) then
+          ins = size(best_val)
+          do while (ins > 1)
+            if (best_id(ins - 1) >= 0_int32) then
+              if (logits(v) <= best_val(ins - 1)) exit
+            end if
+            best_val(ins) = best_val(ins - 1)
+            best_id(ins) = best_id(ins - 1)
+            ins = ins - 1
+          end do
+          best_val(ins) = logits(v)
+          best_id(ins) = int(v - 1, int32)
+        end if
       end if
     end do
+    if (best_id(1) < 0_int32) then
+      do ins = 1, size(best_val)
+        best_val(ins) = -huge(1.0_real32)
+        best_id(ins) = int(min(ins - 1, n_vocab - 1), int32)
+      end do
+    end if
+    if (sum_e <= 0.0_real64) sum_e = 1.0_real64
     lse = max_l + log(sum_e)
 
     ent = 0.0_real64
     do v = 1, n_vocab
-      p = exp(real(logits(v), real64) - lse)
-      if (p > 1.0e-30_real64) ent = ent - p * (log(p) * INV_LN2)
+      if (ieee_is_finite(logits(v))) then
+        p = exp(max(-700.0_real64, real(logits(v), real64) - lse))
+        if (p > 1.0e-30_real64) ent = ent - p * (log(p) * INV_LN2)
+      end if
     end do
 
     summary%n_vocab = n_vocab
@@ -828,8 +846,8 @@ contains
     write (u, '(a,i0,a,f6.1,a)') "  clock          rate=", crate, " Hz   res=", sr%clock_res_ns, " ns"
     write (u, '(a,f7.2,a,f7.2,a)') "  STREAM probe   copy=", sr%copy_gb_s, " GB/s   triad=", sr%triad_gb_s, " GB/s"
     write (u, '(a,l1,a)') "  F16 LUT        ready=", ft_f16_lut_ready, " (65,536 binary16 entries)"
-    write (u, '(a)') "  architectures  llama, qwen2, qwen3 (QK-Norm), smollm3 (NoPE), olmo2 (post-norm+SWA)"
-    write (u, '(a)') "  quant_formats  F32, F16, BF16, Q8_0, Q4_0, Q5_0, Q4_K, Q5_K, Q6_K; KV: F32, F16"
+    write (u, '(a)') "  architectures  llama, qwen2, qwen3 (QK-Norm), smollm3 (NoPE), olmo2, olmoe, qwen3moe, deltanet"
+    write (u, '(a)') "  quant_formats  F32, F16, BF16, Q8_0, Q4_0, Q5_0, Q4_K, Q5_K, Q6_K; KV: F32, F16, Q8_0; Safetensors"
     write (u, '(a)') "  language_rule  Fortran 2018 only (0 C, 0 OpenMP pragmas, 0 dependencies, 0 network)"
     write (u, '(a)') repeat("=", 78)
   end subroutine ft_print_doctor_report
@@ -913,7 +931,13 @@ contains
         vmax = -huge(1.0_real64)
         do j = win_s, i
           dot_qk = 0.0_real64
-          if (kv%kv_type == FT_KV_F16) then
+          if (kv%kv_type == FT_KV_Q8_0) then
+            do k = 1, d_h
+              bits16 = iand(int(kv%k_q8_sc((k - 1) / FT_KV_Q8_BLK + 1, kv_h, j, layer_idx), int32), 65535_int32)
+              kv_v = real(kv%k_q8(k, kv_h, j, layer_idx), real64) * real(ft_f16_bits_to_f32_fast(bits16), real64)
+              dot_qk = dot_qk + real(q_all(q_off + k, i), real64) * kv_v
+            end do
+          else if (kv%kv_type == FT_KV_F16) then
             do k = 1, d_h
               bits16 = iand(int(kv%k_f16(k, kv_h, j, layer_idx), int32), 65535_int32)
               kv_v = real(ft_f16_bits_to_f32_fast(bits16), real64)
@@ -998,38 +1022,343 @@ contains
     write (u, '(a)') repeat("=", 78)
   end subroutine ft_print_attn_map_report
 
-  !> Escape arbitrary UTF-8 string into a strict RFC 8259 JSON string body.
+  !> Escape arbitrary text into a strict O(N) RFC 8259 JSON string body.
+  !> Validates multi-byte UTF-8 sequences via ft_utf8_decode_strict and replaces
+  !> invalid bytes with \ufffd so untrusted/binary text always emits valid JSON.
   pure function ft_json_escape(text) result(out)
     character(len=*), intent(in) :: text
     character(len=:), allocatable :: out
-    integer :: i, c
-    character(len=2) :: hx
+    integer :: i, n, out_len, pos, c, step_i
+    integer(int32) :: cp, step32
+    logical :: valid
+    character(len=16), parameter :: HEX = "0123456789abcdef"
 
-    out = ""
-    do i = 1, len(text)
+    n = len(text)
+    out_len = 0
+    i = 1
+    do while (i <= n)
+      c = iachar(text(i:i))
+      if (c == 34 .or. c == 92 .or. c == 8 .or. c == 12 .or. &
+          c == 10 .or. c == 13 .or. c == 9) then
+        out_len = out_len + 2
+        i = i + 1
+      else if (c < 32 .or. c == 127) then
+        out_len = out_len + 6
+        i = i + 1
+      else if (c < 128) then
+        out_len = out_len + 1
+        i = i + 1
+      else
+        call ft_utf8_decode_strict(text, i, cp, step32, valid)
+        step_i = max(1, int(step32))
+        if (valid) then
+          out_len = out_len + step_i
+          i = i + step_i
+        else
+          out_len = out_len + 6
+          i = i + 1
+        end if
+      end if
+    end do
+
+    allocate (character(len=out_len) :: out)
+    pos = 0
+    i = 1
+    do while (i <= n)
       c = iachar(text(i:i))
       if (c == 34) then
-        out = out // '\"'
+        out(pos + 1:pos + 2) = '\"'; pos = pos + 2; i = i + 1
       else if (c == 92) then
-        out = out // '\\'
+        out(pos + 1:pos + 2) = '\\'; pos = pos + 2; i = i + 1
       else if (c == 8) then
-        out = out // '\b'
+        out(pos + 1:pos + 2) = '\b'; pos = pos + 2; i = i + 1
       else if (c == 12) then
-        out = out // '\f'
+        out(pos + 1:pos + 2) = '\f'; pos = pos + 2; i = i + 1
       else if (c == 10) then
-        out = out // '\n'
+        out(pos + 1:pos + 2) = '\n'; pos = pos + 2; i = i + 1
       else if (c == 13) then
-        out = out // '\r'
+        out(pos + 1:pos + 2) = '\r'; pos = pos + 2; i = i + 1
       else if (c == 9) then
-        out = out // '\t'
-      else if (c < 32) then
-        write (hx, '(z2.2)') c
-        out = out // '\u00' // hx
+        out(pos + 1:pos + 2) = '\t'; pos = pos + 2; i = i + 1
+      else if (c < 32 .or. c == 127) then
+        out(pos + 1:pos + 4) = '\u00'
+        out(pos + 5:pos + 5) = HEX(c / 16 + 1:c / 16 + 1)
+        out(pos + 6:pos + 6) = HEX(mod(c, 16) + 1:mod(c, 16) + 1)
+        pos = pos + 6
+        i = i + 1
+      else if (c < 128) then
+        out(pos + 1:pos + 1) = text(i:i)
+        pos = pos + 1
+        i = i + 1
       else
-        out = out // text(i:i)
+        call ft_utf8_decode_strict(text, i, cp, step32, valid)
+        step_i = max(1, int(step32))
+        if (valid) then
+          out(pos + 1:pos + step_i) = text(i:i + step_i - 1)
+          pos = pos + step_i
+          i = i + step_i
+        else
+          out(pos + 1:pos + 6) = '\ufffd'
+          pos = pos + 6
+          i = i + 1
+        end if
       end if
     end do
   end function ft_json_escape
+
+  !> Decode one JSON string literal starting at opening quote js(start_q:start_q).
+  !> Returns unescaped string in out_str, closing quote index end_q, and ok=.true.
+  !> Strictly O(N) using a single pre-allocated buffer.
+  pure subroutine scan_json_string_token(js, start_q, out_str, end_q, ok)
+    character(len=*), intent(in) :: js
+    integer, intent(in) :: start_q
+    character(len=:), allocatable, intent(out) :: out_str
+    integer, intent(out) :: end_q
+    logical, intent(out) :: ok
+    character(len=:), allocatable :: buf
+    integer :: n, i, pos, h1, h2, h3, h4, code_v
+    character(len=1) :: ch
+
+    ok = .false.
+    end_q = start_q
+    out_str = ""
+    n = len(js)
+    if (start_q < 1 .or. start_q > n) return
+    if (js(start_q:start_q) /= '"') return
+
+    allocate (character(len=max(1, n - start_q)) :: buf)
+    pos = 0
+    i = start_q + 1
+    do while (i <= n)
+      ch = js(i:i)
+      if (ch == '"') then
+        out_str = buf(1:pos)
+        end_q = i
+        ok = .true.
+        return
+      else if (ch == '\') then
+        if (i + 1 > n) return
+        ch = js(i + 1:i + 1)
+        select case (ch)
+        case ('n');  pos = pos + 1; buf(pos:pos) = char(10); i = i + 2
+        case ('r');  pos = pos + 1; buf(pos:pos) = char(13); i = i + 2
+        case ('t');  pos = pos + 1; buf(pos:pos) = char(9);  i = i + 2
+        case ('b');  pos = pos + 1; buf(pos:pos) = char(8);  i = i + 2
+        case ('f');  pos = pos + 1; buf(pos:pos) = char(12); i = i + 2
+        case ('"');  pos = pos + 1; buf(pos:pos) = '"';      i = i + 2
+        case ('\');  pos = pos + 1; buf(pos:pos) = '\';      i = i + 2
+        case ('/');  pos = pos + 1; buf(pos:pos) = '/';      i = i + 2
+        case ('u')
+          if (i + 5 > n) return
+          h1 = json_hex_val(js(i + 2:i + 2))
+          h2 = json_hex_val(js(i + 3:i + 3))
+          h3 = json_hex_val(js(i + 4:i + 4))
+          h4 = json_hex_val(js(i + 5:i + 5))
+          if (h1 < 0 .or. h2 < 0 .or. h3 < 0 .or. h4 < 0) return
+          code_v = ((h1 * 16 + h2) * 16 + h3) * 16 + h4
+          if (code_v >= 0 .and. code_v <= 127) then
+            pos = pos + 1; buf(pos:pos) = char(code_v)
+          else
+            pos = pos + 1; buf(pos:pos) = '?'
+          end if
+          i = i + 6
+        case default
+          return
+        end select
+      else
+        if (iachar(ch) < 32) return
+        pos = pos + 1
+        buf(pos:pos) = ch
+        i = i + 1
+      end if
+    end do
+  end subroutine scan_json_string_token
+
+  pure integer function json_hex_val(ch) result(v)
+    character(len=1), intent(in) :: ch
+    integer :: c
+    c = iachar(ch)
+    if (c >= iachar('0') .and. c <= iachar('9')) then
+      v = c - iachar('0')
+    else if (c >= iachar('a') .and. c <= iachar('f')) then
+      v = 10 + c - iachar('a')
+    else if (c >= iachar('A') .and. c <= iachar('F')) then
+      v = 10 + c - iachar('A')
+    else
+      v = -1
+    end if
+  end function json_hex_val
+
+  pure subroutine skip_json_ws(js, idx)
+    character(len=*), intent(in) :: js
+    integer, intent(inout) :: idx
+    integer :: n
+    character(len=1) :: c
+    n = len(js)
+    do while (idx <= n)
+      c = js(idx:idx)
+      if (c /= ' ' .and. c /= char(9) .and. c /= char(10) .and. c /= char(13)) exit
+      idx = idx + 1
+    end do
+  end subroutine skip_json_ws
+
+  !> String-aware O(N) JSON string field extractor (immune to key smuggling
+  !> inside string values). Matches only genuine object keys followed by ':'.
+  !> Optional target_depth restricts matching to a specific nesting depth
+  !> (e.g. target_depth=1 for top-level JSON-RPC fields).
+  pure subroutine ft_json_extract_string(js, key, val, found, target_depth)
+    character(len=*), intent(in) :: js, key
+    character(len=:), allocatable, intent(out) :: val
+    logical, intent(out) :: found
+    integer, intent(in), optional :: target_depth
+    character(len=:), allocatable :: tok_s
+    integer :: n, i, j, k, depth
+    logical :: ok, depth_ok
+    character(len=1) :: c
+
+    found = .false.
+    val = ""
+    n = len(js)
+    depth = 0
+    i = 1
+    do while (i <= n)
+      c = js(i:i)
+      if (c == '{' .or. c == '[') then
+        depth = depth + 1
+        i = i + 1
+      else if (c == '}' .or. c == ']') then
+        depth = max(0, depth - 1)
+        i = i + 1
+      else if (c == '"') then
+        call scan_json_string_token(js, i, tok_s, j, ok)
+        if (.not. ok) return
+        k = j + 1
+        call skip_json_ws(js, k)
+        if (k <= n) then
+          if (js(k:k) == ':') then
+            depth_ok = (depth >= 1)
+            if (present(target_depth)) depth_ok = (depth == target_depth)
+            if (depth_ok .and. tok_s == trim(key)) then
+              k = k + 1
+              call skip_json_ws(js, k)
+              if (k <= n) then
+                if (js(k:k) == '"') then
+                  call scan_json_string_token(js, k, val, j, ok)
+                  if (ok) found = .true.
+                  return
+                end if
+              end if
+            end if
+            i = k + 1
+            cycle
+          end if
+        end if
+        i = j + 1
+      else
+        i = i + 1
+      end if
+    end do
+  end subroutine ft_json_extract_string
+
+  !> String-aware O(N) JSON-RPC top-level "id" extractor (depth == 1 only).
+  !> Safely unescapes and re-escapes string IDs (zero double-escaping), accepts
+  !> null, and validates strict RFC 8259 numeric IDs (rejecting bare "-" and
+  !> leading zeros like "01").
+  pure subroutine ft_json_extract_id(js, id_json, has_id)
+    character(len=*), intent(in) :: js
+    character(len=:), allocatable, intent(out) :: id_json
+    logical, intent(out) :: has_id
+    character(len=:), allocatable :: tok_s, val_s
+    integer :: n, i, j, k, v0, v1, depth, dig_start
+    logical :: ok, ok_num
+    character(len=1) :: c
+
+    id_json = "null"
+    has_id = .false.
+    n = len(js)
+    depth = 0
+    i = 1
+    do while (i <= n)
+      c = js(i:i)
+      if (c == '{' .or. c == '[') then
+        depth = depth + 1
+        i = i + 1
+      else if (c == '}' .or. c == ']') then
+        depth = max(0, depth - 1)
+        i = i + 1
+      else if (c == '"') then
+        call scan_json_string_token(js, i, tok_s, j, ok)
+        if (.not. ok) return
+        k = j + 1
+        call skip_json_ws(js, k)
+        if (k <= n) then
+          if (js(k:k) == ':') then
+            if (depth == 1 .and. tok_s == "id") then
+              k = k + 1
+              call skip_json_ws(js, k)
+              if (k > n) return
+              if (js(k:k) == '"') then
+                call scan_json_string_token(js, k, val_s, j, ok)
+                if (ok) then
+                  id_json = '"' // ft_json_escape(val_s) // '"'
+                  has_id = .true.
+                end if
+                return
+              else if (k + 3 <= n) then
+                if (js(k:k + 3) == "null") then
+                  if (k + 4 > n) then
+                    id_json = "null"; has_id = .true.; return
+                  else
+                    c = js(k + 4:k + 4)
+                    if (c == ',' .or. c == '}' .or. c == ' ' .or. &
+                        c == char(9) .or. c == char(10) .or. c == char(13)) then
+                      id_json = "null"; has_id = .true.; return
+                    end if
+                  end if
+                end if
+              end if
+              ! Strict RFC 8259 integer/number ID
+              v0 = k
+              v1 = v0
+              do while (v1 <= n)
+                c = js(v1:v1)
+                if (c == ',' .or. c == '}' .or. c == ']' .or. c == ' ' .or. &
+                    c == char(9) .or. c == char(10) .or. c == char(13)) exit
+                v1 = v1 + 1
+              end do
+              v1 = v1 - 1
+              if (v1 >= v0) then
+                dig_start = v0
+                if (js(dig_start:dig_start) == '-') dig_start = dig_start + 1
+                ok_num = (dig_start <= v1)
+                if (ok_num) then
+                  ! Reject leading zeros (e.g. 01, -01)
+                  if (js(dig_start:dig_start) == '0' .and. dig_start < v1) ok_num = .false.
+                end if
+                if (ok_num) then
+                  do j = dig_start, v1
+                    if (js(j:j) < '0' .or. js(j:j) > '9') then
+                      ok_num = .false.; exit
+                    end if
+                  end do
+                end if
+                if (ok_num) then
+                  id_json = js(v0:v1)
+                  has_id = .true.
+                end if
+              end if
+              return
+            end if
+            i = k + 1
+            cycle
+          end if
+        end if
+        i = j + 1
+      else
+        i = i + 1
+      end if
+    end do
+  end subroutine ft_json_extract_id
 
   !> Format a real64 value as a strict RFC 8259 section 6 JSON number (or "null"
   !> for nonfinite NaN / +-Inf values). Never overflows fixed field widths,

@@ -171,13 +171,13 @@ Design decisions, each stated up front so a spike can disprove it:
 
 **Exit:** `docs/benchmarks.md` has that table, with parity status on every row, enough detail to reproduce every run, and honest side-by-side numbers across every compiler and backend tested. The README quotes only those numbers.
 
-## Wave 14: Sparse Mixture-of-Experts and next-generation architectures (Sparse MoE done; hybrid linear attention planned)
+## Wave 14: Sparse Mixture-of-Experts and next-generation architectures (Sparse MoE & Gated DeltaNet kernels done)
 
-Dense decoder models (`llama`, `qwen2`, `qwen3`, `smollm3` NoPE, and `olmo2` / OLMo-3 post-norm + SWA) and Sparse Mixture-of-Experts models (`olmoe` and `qwen3moe`) are supported and verified in 100% standard Fortran 2018:
+Dense decoder models (`llama`, `qwen2`, `qwen3`, `smollm3` NoPE, and `olmo2` / OLMo-3 post-norm + SWA), Sparse Mixture-of-Experts models (`olmoe` and `qwen3moe`), and O(1)-memory Gated DeltaNet recurrent attention kernels (`ft_deltanet`) are implemented and verified in 100% standard Fortran 2018:
 
 - **Done (Sparse MoE):** 3D stacked expert streaming loader (zero extra peak RAM copy across all 9 quant formats), `real64` softmax router + stable top-k selection + optional F16-clamped weight renormalization (`qwen3moe`) + active-vs-total K18 roofline accounting. Verified offline (`test_moe`: T0 bit-exact `ref == opt == par` on quantized `olmoe` and `qwen3moe`) and live on official AllenAI `OLMoE-1B-7B-0125-Instruct-Q4_K_M.gguf` (`6.92B` total / `1.18B` active, `64` experts top-8, `8.9 tok/s` Wave 14 baseline before Wave 15 lifted it to `21.5 pp / 17.9 tg` on `flang 23` 16T, 64/64 SHA-256, exact 9/9 match up to a `0.0158`-margin certified tie).
 - **Done (Agentic, Ontology, Constrained Decoding & PQC Integrity):** Pure-Fortran ReAct agent (`ft_agent`), blackboard Planner/Executor/Verifier bot team (`ft_team`), CSR Fortran ontology/knowledge graph (`ft_graph`), `pi`-style DAG session-tree REPL (`ft_pi`), `stdio` JSON-RPC 2.0 MCP & A2A servers (`ft_mcp`, `ft_a2a`), logit-level `--choices` & `--json-object` constrained decoding (`ft_constrained`), CNSA 2.0 SHA-512 & NIST FIPS 202 SHA3-256/SHA3-512/SHAKE256 (`ft_pqc_hash`), and full 27-suite ASan/UBSan + `-fcheck=all` adversarial security audit (`test_security_fuzz`).
-- **Planned (hybrid linear / recurrent attention):** Gated DeltaNet (`qwen4exp`) and Per-Layer Embeddings (`gemma4` / Nemotron-3.5).
+- **Done (Gated DeltaNet kernels in Wave 18):** Constant O(1)-memory recurrent delta-rule update (`ft_deltanet_step_ref`, head-parallel `do concurrent` `ft_deltanet_step_dc`, multi-token `ft_deltanet_chunk_ref`), causal short depthwise 1D convolution + SiLU (`ft_conv1d_causal_step`), and per-head L2 Q/K normalization (`ft_l2_norm_heads_ref`). Full hybrid-model GGUF graph wiring (such as Per-Layer Embeddings / `qwen4exp`) awaits finalized upstream GGUF metadata conventions.
 
 ## Wave 15: Ceiling performance, L1-tiled K-quants, operator fusion, and async streaming (done)
 
@@ -215,20 +215,29 @@ Brought modern `llama.cpp`-class decoding utilities and a deep adversarial secur
 
 **Done:** All 30 offline test suites pass (73 files audited by `test_language_rule`) across `gfortran 16.2.0` (`default`, `strict`, `reference`, `release -Werror=array-temporaries`, ASan+UBSan+`-fcheck=all`), LLVM `flang 23.1.7` 4T, `samples/maintenance_extract --profile strict`, and live real-model QA smoke checks.
 
+## Wave 18: Round-2 Bug Hunt, Security Hardening, CLI QoL, Gated DeltaNet, Safetensors v1, and Automated Release Builds (done)
+
+Completed a second full adversarial bug-hunt, security review, and CLI QoL overhaul while landing the remaining pure-Fortran roadmap foundations:
+
+- **Gated DeltaNet hybrid linear-recurrent attention (`src/kernels/ft_deltanet.f90`):** Constant O(1)-memory recurrent state (`ft_deltanet_state_t`), causal depthwise 1D convolution + SiLU (`ft_conv1d_causal_step`), per-head L2 Q/K normalization, `real64` reference oracle (`ft_deltanet_step_ref`, `ft_deltanet_chunk_ref`), and head-parallel `do concurrent` fast path (`ft_deltanet_step_dc`).
+- **Pure-Fortran Safetensors v1 inspector & reader (`src/format/ft_safetensors.f90`):** Standard `access="stream"` parser with 100 MiB header cap, `int64` overflow & file-bounds containment checks, overlap/duplicate rejection, F32/F16/BF16/F64 tensor decoding, and automatic `.safetensors` detection in `fortransformer info`.
+- **Automated multi-platform Release workflow (`.github/workflows/release.yml`, Issue [#35](https://github.com/pueo-labs/fortransformer/issues/35)):** Tag-triggered Linux x86_64 (`gcc:latest`) and macOS arm64 (`macos-15`) release binary builds with `fpm test` verification and `SHA256SUMS.txt` attachment.
+- **Round-2 bug, numerics, security, and CLI QoL fixes:** Fixed `attn --kv-q8` unallocated crash (`ft_eval_attn_map`), multi-step ReAct agent KV-cache prefix desync (`ft_agent_run`), `int32` `size(dst)` overflow on >2 GiB stream reads (`ft_bytes`), unary minus precedence (`-2^2 == -4`, `exp(-x^2)`) in both math parsers (`ft_sci_tools`, `ft_agent`), Peng et al. (2023) YaRN RoPE dimension-index ramp (`ft_kernels_ref`), subnormal/NaN guards in Q8_0 KV, fused RMSNorm+quant, Q5_0 quant, sampler, constrained decoding, speculative decoding, `ft_bench`, and `ft_eval_probs`, O(N) strict-UTF-8 `ft_json_escape` & string-aware JSON scanner (eliminating key smuggling, A2A bare `"-"` IDs, double-escaped string IDs, and MCP CRLF errors), O(N) incremental Keccak radix KV hashing + F32 NaN snapshot rejection, GGUF split shard cap + terminal escape sanitization, `samples/maintenance_extract` OOB substring & int32 overflow fixes, `sign`/`verify` secret zeroization & dynamic CRLF-safe stdin passphrase reading, intermediate Windows device-name sandbox checks, and CLI QoL (`mcp --kv-q8`, `-V`, subcommand `--help`, unknown-option & missing-value errors across all 22 subcommands).
+
+**Done:** All 31 offline test suites pass (77 files audited by `test_language_rule`) across `gfortran 16.2.0` (`default`, `strict`, `reference`, `release -Werror=array-temporaries`, ASan+UBSan+`-fcheck=all`), LLVM `flang 23.1.7` 4T, and `samples/maintenance_extract --profile strict`.
+
 ## Open items
 
 - **NVIDIA GPU quantized offload & GB10 ([#13](https://github.com/pueo-labs/fortransformer/issues/13)):** Recorded floor for F32 offload: `nvfortran 26.3-0` + CUDA Driver `13.5` on RTX 4090 (`cc89`, `-stdpar=gpu -gpu=cc89,mem:managed`). Re-test quantized/cross-module `do concurrent` offload when newer HPC SDK releases address `NVFORTRAN-S-1074`/`NVFORTRAN-S-1058`/`gen_llvm_expr()`, and run on DGX Spark (GB10, `cc121`).
 - **AMD and Intel GPU hardware spikes ([#14](https://github.com/pueo-labs/fortransformer/issues/14), [#15](https://github.com/pueo-labs/fortransformer/issues/15)):** Record minimum `amdflang` / ROCm and `ifx` / oneAPI compiler and driver floors once hardware runs complete.
-- **Release packaging & distribution ([#35](https://github.com/pueo-labs/fortransformer/issues/35)):** Pre-built Linux/macOS/Windows release binaries, Homebrew tap, and fpm registry publication for `v1.0.0`.
+- **External package registries ([#35](https://github.com/pueo-labs/fortransformer/issues/35)):** Automated GitHub Release binaries (`.github/workflows/release.yml`) are now in place; external `fpm-registry`, `conda-forge`, and Homebrew submissions remain for final `v1.0.0`.
 - **Clean idle-host benchmark re-runs:** Re-measure the shared-host 16T rows in [docs/benchmarks.md](docs/benchmarks.md) on an idle machine for tight memory-bandwidth saturation numbers.
 
-*(Resolved from earlier open items: compiler floor set to `gfortran 15+` / `flang 23+`; compile-only `do concurrent` host lowering verified on `flang 23.1.7` `-fopenmp -fdo-concurrent-to-openmp=host`; language rule enforced automatically on every commit by `test/test_language_rule.f90` across all 73 files; parity oracle pinned and verified at `llama.cpp` `b13043` / `6606b17d`.)*
+*(Resolved from earlier open items: compiler floor set to `gfortran 15+` / `flang 23+`; compile-only `do concurrent` host lowering verified on `flang 23.1.7` `-fopenmp -fdo-concurrent-to-openmp=host`; language rule enforced automatically on every commit by `test/test_language_rule.f90` across all 77 files; parity oracle pinned and verified at `llama.cpp` `b13043` / `6606b17d`.)*
 
 ## Later, maybe
 
-- Release binaries from a tagged GitHub Actions build, for Linux x86_64 and macOS arm64, on the hosted runners the public repository already uses. A fully static binary is a quality goal, not a requirement, if a compiler cannot link libgfortran statically in a clean way.
-- A Homebrew tap, if someone wants to maintain one. It is not required to finish any wave.
-- Safetensors as a second input format.
-- A state-space model next to the transformer.
+- A Homebrew tap or Spack package, if someone wants to maintain one.
+- Full end-to-end hybrid linear-attention model loading once upstream GGUF metadata stabilizes for Gated DeltaNet / Per-Layer Embeddings.
 
-*(Completed from this list: live token streaming with telemetry, per-layer logit-lens residual introspection in `probs --logit-lens`, and the users' guide plus equation-to-kernel tour in [docs/guide.md](docs/guide.md).)*
+*(Completed from this list: live token streaming with telemetry, per-layer logit-lens residual introspection in `probs --logit-lens`, the users' guide plus equation-to-kernel tour in [docs/guide.md](docs/guide.md), tagged GitHub Actions release binaries in `.github/workflows/release.yml`, Safetensors v1 stream inspector/reader in `src/format/ft_safetensors.f90`, and Gated DeltaNet recurrent attention kernels in `src/kernels/ft_deltanet.f90`.)*

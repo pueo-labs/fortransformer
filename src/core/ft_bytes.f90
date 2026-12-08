@@ -423,7 +423,7 @@ contains
     integer :: ios
 
     status = ft_status_ok()
-    to_read = min(stream%file_size - stream%file_pos, int(size(stream%buf), int64))
+    to_read = min(stream%file_size - stream%file_pos, size(stream%buf, kind=int64))
     if (to_read <= 0_int64) then
       stream%buf_start = stream%file_pos
       stream%buf_len = 0_int64
@@ -456,7 +456,7 @@ contains
       return
     end if
     if (n == 0_int64) return
-    if (n < 0_int64 .or. n > int(size(dst), int64)) then
+    if (n < 0_int64 .or. n > size(dst, kind=int64)) then
       status = ft_status_err(FT_ERR_LIMIT, "invalid byte read length")
       return
     end if
@@ -466,7 +466,7 @@ contains
     end if
 
     ! Large reads bypass the small chunk buffer directly via positioned stream I/O.
-    if (n >= int(size(stream%buf), int64)) then
+    if (n >= size(stream%buf, kind=int64)) then
       fsu_pos = stream%file_pos + 1_int64
       read (stream%unit, pos=fsu_pos, iostat=ios) dst(1:n)
       if (ios /= 0) then
@@ -570,7 +570,7 @@ contains
       return
     end if
     if (n == 0_int64) return
-    if (n < 0_int64 .or. n > int(size(dst), int64)) then
+    if (n < 0_int64 .or. n > size(dst, kind=int64)) then
       status = ft_status_err(FT_ERR_LIMIT, "invalid async byte read length")
       return
     end if

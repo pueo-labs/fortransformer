@@ -1,0 +1,130 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build artifacts for (e.g. v1.0.0-rc3)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Build Linux x86_64 release binary
+    runs-on: ubuntu-latest
+    container: gcc:latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: fortran-lang/setup-fpm@5659ecca26f004e0f3cb178692869f61afdbb2d9 # v12
+        with:
+          fpm-version: latest
+          github-token: ${{ github.token }}
+
+      - name: Build and verify release binary
+        shell: bash
+        run: |
+          fpm test
+          rm -rf build
+          fpm build --profile release
+          mkdir -p dist
+          bin=$(find build -type f -name fortransformer -perm -111 | head -n 1)
+          test -n "$bin"
+          cp "$bin" dist/fortransformer-linux-x86_64
+          chmod +x dist/fortransformer-linux-x86_64
+          ./dist/fortransformer-linux-x86_64 --version
+          (cd dist && sha256sum fortransformer-linux-x86_64 > fortransformer-linux-x86_64.sha256)
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fortransformer-linux-x86_64
+          path: dist/
+
+  build-macos:
+    name: Build macOS arm64 release binary
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install gfortran
+        shell: bash
+        run: |
+          brew install gcc
+          gfortran --version | head -n 1
+
+      - uses: fortran-lang/setup-fpm@5659ecca26f004e0f3cb178692869f61afdbb2d9 # v12
+        with:
+          fpm-version: latest
+          github-token: ${{ github.token }}
+
+      - name: Build and verify release binary
+        shell: bash
+        run: |
+          fpm test
+          rm -rf build
+          fpm build --profile release
+          mkdir -p dist
+          bin=$(find build -type f -name fortransformer -perm +111 | head -n 1)
+          test -n "$bin"
+          cp "$bin" dist/fortransformer-macos-arm64
+          chmod +x dist/fortransformer-macos-arm64
+          ./dist/fortransformer-macos-arm64 --version
+          (cd dist && shasum -a 256 fortransformer-macos-arm64 > fortransformer-macos-arm64.sha256)
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fortransformer-macos-arm64
+          path: dist/
+
+  publish:
+    name: Publish release checksums and binaries
+    needs: [build-linux, build-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Assemble SHA256SUMS.txt and attach to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG_NAME: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          cd artifacts
+          cat fortransformer-linux-x86_64.sha256 fortransformer-macos-arm64.sha256 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" --clobber \
+              fortransformer-linux-x86_64 \
+              fortransformer-macos-arm64 \
+              SHA256SUMS.txt
+          else
+            prerelease_flag=""
+            if [[ "$TAG_NAME" == *-* ]]; then
+              prerelease_flag="--prerelease"
+            fi
+            gh release create "$TAG_NAME" \
+              --title "fortransformer $TAG_NAME" \
+              --generate-notes \
+              $prerelease_flag \
+              fortransformer-linux-x86_64 \
+              fortransformer-macos-arm64 \
+              SHA256SUMS.txt
+          fi

@@ -13,21 +13,23 @@
 !>                       [--plain] [--kv-f16] [--opt] [--par] <model.gguf>
 !>   fortransformer bench [--pp N] [--tg M] [--reps R] [--kv-f16] [--opt] [--par] [--compare] <model.gguf>
 !>   fortransformer ppl [--file PATH] [--stride N] [--ctx C] [--kv-f16] [--opt|--par] <model.gguf> [text]
-!>   fortransformer probs [--top-k K] [--logit-lens] [--chat auto|chatml|llama3] [--no-think] [--ctx C] [--opt|--par] <model.gguf> <prompt>
+!>   fortransformer probs [--top-k K] [--logit-lens] [--chat auto|chatml|llama3] [--no-think] [--ctx C] <model.gguf> <prompt>
 !>   fortransformer embed [--pooling last|mean] [--ctx C] [--opt|--par] <model.gguf> <text1> [text2 ...]
 !>   fortransformer diff [--ctx C] [--kv-f16] [--opt|--par] <modelA.gguf> <modelB.gguf> <prompt>
 !>   fortransformer attn [--layer L] [--head H] [--ctx C] [--kv-f16] [--opt|--par] <model.gguf> <prompt>
-!>   fortransformer agent [--max-steps N] [--max-tokens M] [--ctx C] [--no-think] [--temp T] [--opt|--par] [--json] <model.gguf> <goal>
+!>   fortransformer agent [--max-steps N] [--max-tokens M] [--ctx C] [--no-think] [--temp T] [--json] <model.gguf> <goal>
 !>   fortransformer eval [--suite FILE] [--ctx C] [--no-think] [--opt|--par] <model.gguf>
 !>   fortransformer doctor
 program main
-  use, intrinsic :: iso_fortran_env, only: input_unit, output_unit, error_unit
+  use, intrinsic :: iso_fortran_env, only: input_unit, output_unit, error_unit, iostat_eor, iostat_end
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use fortransformer, only: banner, ft_status_t, ft_is_ok, ft_status_name, &
                             ft_gguf_info_t, ft_gguf_split_t, ft_gguf_inspect, &
                             ft_gguf_inspect_split, ft_gguf_print_info, &
                             ft_gguf_get_string, ft_gguf_get_int64, &
-                            ft_gguf_free, ft_gguf_split_free, ft_tokenizer_t, &
+                            ft_gguf_free, ft_gguf_split_free, &
+                            ft_st_info_t, ft_safetensors_inspect, &
+                            ft_safetensors_free, ft_safetensors_print_info, ft_tokenizer_t, &
                             ft_tokenizer_load_gguf, ft_tokenizer_free, &
                             ft_tokenizer_token_text, ft_tokenizer_encode, &
                             ft_tokenizer_detokenize, FT_CHAT_AUTO, FT_CHAT_CHATML, &
@@ -94,7 +96,7 @@ program main
     print '(a)', "> still doing your matmuls"
     print '(a)', ""
     print '(a)', "Subcommands:"
-    print '(a)', "  fortransformer info [--sha256|--sha512|--sha3-512] <local-model.gguf>"
+    print '(a)', "  fortransformer info [--sha256|--sha512|--sha3-512] <model.gguf|model.safetensors>"
     print '(a)', "  fortransformer tokenize [--ids|--count|--decode|--vocab|--file] <model.gguf> <arg>"
     print '(a)', "  fortransformer run [--max-tokens N] [--temp T] [--seed S] [--plain] <model.gguf> <prompt>"
     print '(a)', "  fortransformer chat [--chat chatml|llama3] [--temp T] [--plain] <model.gguf>"
@@ -114,13 +116,18 @@ program main
     print '(a)', "  fortransformer a2a [--card|--serve] [--ctx C] [--opt|--par] [model.gguf]"
     print '(a)', "  fortransformer models [--sha256|--sha512|--sha3-512] <file1.gguf> [file2.gguf ...]"
     print '(a)', "  fortransformer sign [--passphrase P|--passphrase-stdin] <file> <sig.ftsig>"
-    print '(a)', "  fortransformer verify <file> <sig.ftsig> <pk_hex>"
+    print '(a)', "  fortransformer verify [--trust-embedded-key] <file> <sig.ftsig> [pk_hex]"
     print '(a)', "  fortransformer doctor"
+    print '(a)', "Run 'fortransformer --help' or 'fortransformer <subcommand> --help' for all flags."
     print '(a)', "This program never uses the network."
     stop
   end if
 
   call get_arg_alloc(1, cmd)
+  if (has_subcmd_help_flag(n_args)) then
+    call print_subcmd_help(cmd)
+    stop
+  end if
   select case (cmd)
   case ("info")
     call run_info_cmd(n_args)
@@ -165,52 +172,14 @@ program main
   case ("verify")
     call run_verify_cmd(n_args)
   case ("doctor")
+    if (n_args > 1) call fail_usage("doctor takes no arguments", "doctor")
     call ft_print_doctor_report(output_unit)
-  case ("-v", "--version", "version")
+  case ("-v", "-V", "--version", "version")
     print '(a)', banner()
   case ("-h", "--help", "help")
-    print '(a)', banner()
-    print '(a)', "Usage:"
-    print '(a)', "  fortransformer info [--split] [--sha256] [--sha512] [--sha3-512] [--json] <model.gguf>"
-    print '(a)', "  fortransformer models [--sha256|--sha512|--sha3-512] <file1.gguf> [file2.gguf ...]"
-    print '(a)', "  fortransformer tokenize [--bos|--no-bos] [--special] [--ids|--count|--file] <model.gguf> <arg>"
-    print '(a)', "  fortransformer tokenize --decode [--special] <model.gguf> <id1,id2,...>"
-    print '(a)', "  fortransformer tokenize --vocab <model.gguf> <id|substring>"
-    print '(a)', "  fortransformer run [--max-tokens N] [--ctx C] [--temp T] [--top-k K] [--top-p P] [--min-p M]"
-    print '(a)', "                     [--repeat-penalty R] [--dry-multiplier M] [--xtc-prob P] [--top-n-sigma N]"
-    print '(a)', "                     [--typical-p P] [--mirostat-tau T] [--logit-bias ID:V]"
-    print '(a)', "                     [--yarn-scale S] [--yarn-orig-ctx N] [--seed S] [--gumbel]"
-    print '(a)', "                     [--draft M] [--draft-k K] [--lookup] [--lookup-n N] [--lookup-k K]"
-    print '(a)', "                     [--choices A,B,C] [--json-object] [--namelist]"
-    print '(a)', "                     [--chat auto|chatml|llama3] [--system MSG] [--no-think] [--stop S]"
-    print '(a)', "                     [--save-kv F] [--load-kv F] [--kv-dir DIR] [--kv-f16|--kv-q8]"
-    print '(a)', "                     [--opt|--par] [--deterministic] [--stream] [--plain|--json] <model.gguf> <prompt>"
-    print '(a)', "  fortransformer chat [--chat auto|chatml|llama3] [--system MSG] [--no-think] [--ctx C] [--temp T]"
-    print '(a)', "                      [--dry-multiplier M] [--xtc-prob P] [--yarn-scale S] [--kv-f16|--kv-q8]"
-    print '(a)', "                      [--opt|--par] [--deterministic] [--plain] [--seed S] <model.gguf>"
-    print '(a)', "  fortransformer bench [--pp N] [--tg M] [--reps R] [--kv-f16|--kv-q8] [--opt|--par|--compare] <model.gguf>"
-    print '(a)', "  fortransformer ppl [--file PATH] [--stride N] [--ctx C] [--kv-f16|--kv-q8] [--opt|--par] <model.gguf> [text]"
-    print '(a)', "  fortransformer probs [--top-k K] [--logit-lens] [--chat auto|chatml|llama3] " // &
-                 "[--no-think] [--opt|--par] <model.gguf> <prompt>"
-    print '(a)', "  fortransformer embed [--pooling last|mean] [--ctx C] [--opt|--par] <model.gguf> <text1> [text2 ...]"
-    print '(a)', "  fortransformer diff [--ctx C] [--kv-f16|--kv-q8] [--opt|--par] <modelA.gguf> <modelB.gguf> <prompt>"
-    print '(a)', "  fortransformer attn [--layer L] [--head H] [--ctx C] [--kv-f16|--kv-q8] [--opt|--par] <model.gguf> <prompt>"
-    print '(a)', "  fortransformer imatrix [--file PATH] [--ctx C] [--kv-f16|--kv-q8] [--opt|--par] <model.gguf> [text]"
-    print '(a)', "  fortransformer agent [--max-steps N] [--max-tokens M] [--ctx C] [--no-think] " // &
-                 "[--opt|--par] [--json] <model.gguf> <goal>"
-    print '(a)', "  fortransformer team [--max-rounds R] [--max-steps S] [--max-tokens M] [--ctx C] " // &
-                 "[--no-think] [--opt|--par] [--json] <model.gguf> <goal>"
-    print '(a)', "  fortransformer pi [--ctx C] [--max-tokens M] [--no-think] [--opt|--par] <model.gguf>"
-    print '(a)', "  fortransformer graph [--hops H] [--query Q] [--json] <file1.f90|triples.tsv> [...]"
-    print '(a)', "  fortransformer eval [--suite FILE] [--ctx C] [--no-think] [--opt|--par] <model.gguf>"
-    print '(a)', "  fortransformer mcp [--ctx C] [--max-tokens M] [--kv-f16|--kv-q8] [--opt|--par] [model.gguf]"
-    print '(a)', "  fortransformer a2a [--card|--serve] [--ctx C] [--kv-f16|--kv-q8] [--opt|--par] [model.gguf]"
-    print '(a)', "  fortransformer sign [--passphrase P|--passphrase-stdin] <file> <sig.ftsig>"
-    print '(a)', "  fortransformer verify [--trust-embedded-key] <file> <sig.ftsig> <expected_pk_hex>"
-    print '(a)', "  fortransformer doctor"
-    print '(a)', "  fortransformer --version"
+    call print_full_help()
   case default
-    call print_usage_and_fail()
+    call fail_usage("unknown subcommand '" // cmd // "'", "--help")
   end select
 
 contains
@@ -238,7 +207,9 @@ contains
     character(len=128) :: digest512, digest3
     type(ft_gguf_info_t) :: info
     type(ft_gguf_split_t) :: split_info
+    type(ft_st_info_t) :: st_info
     type(ft_status_t) :: st
+    integer :: lp
 
     do_split = .false.
     do_sha = .false.
@@ -258,12 +229,57 @@ contains
         do_sha3 = .true.; idx = idx + 1
       else if (a == "--json") then
         do_json = .true.; idx = idx + 1
+      else if (a == "--") then
+        idx = idx + 1; exit
       else
+        call reject_unknown_opt(a, "info")
         exit
       end if
     end do
-    if (idx /= total_args) call print_usage_and_fail()
+    if (idx /= total_args) call fail_usage("info expects <model.gguf|model.safetensors>", "info")
     call get_arg_alloc(idx, model_path)
+
+    if (do_split .and. do_json) then
+      call fail_usage("--split cannot be combined with --json", "info")
+    end if
+
+    ! Auto-detect Safetensors v1 files by .safetensors extension
+    lp = len_trim(model_path)
+    if (lp >= 12) then
+      if (model_path(lp - 11:lp) == ".safetensors" .or. model_path(lp - 11:lp) == ".SAFETENSORS") then
+        if (do_split) call fail_usage("--split applies to GGUF files only", "info")
+        call ft_safetensors_inspect(model_path, st_info, st)
+        if (.not. ft_is_ok(st)) call fail_status(st)
+        digest = ""; digest512 = ""; digest3 = ""
+        if (do_sha) then
+          call ft_sha256_file(model_path, digest, st)
+          if (.not. ft_is_ok(st)) call fail_status(st)
+        end if
+        if (do_sha512) then
+          call ft_sha512_file(model_path, digest512, st)
+          if (.not. ft_is_ok(st)) call fail_status(st)
+        end if
+        if (do_sha3) then
+          call ft_sha3_512_file(model_path, digest3, st)
+          if (.not. ft_is_ok(st)) call fail_status(st)
+        end if
+        if (do_json) then
+          write (output_unit, '(a,a,a,i0,a,i0,a,i0,a,a,a,a,a,a,a)') &
+            '{"format":"safetensors","file":"', ft_json_escape(model_path), &
+            '","size_bytes":', st_info%file_size, ',"header_bytes":', st_info%header_size, &
+            ',"tensor_count":', st_info%tensor_count, ',"sha256":"', trim(digest), &
+            '","sha512":"', trim(digest512), '","sha3_512":"', trim(digest3), '"}'
+        else
+          call ft_safetensors_print_info(st_info, output_unit)
+          if (do_sha)    write (output_unit, '(a,a)') "  sha256         ", digest
+          if (do_sha512) write (output_unit, '(a,a)') "  sha512         ", digest512
+          if (do_sha3)   write (output_unit, '(a,a)') "  sha3-512       ", digest3
+          write (output_unit, '(a,a)') "  compiler       ", ft_compiler_version_str()
+        end if
+        call ft_safetensors_free(st_info)
+        return
+      end if
+    end if
 
     if (do_json .and. .not. do_split) then
       call ft_gguf_inspect(model_path, info, st)
@@ -379,7 +395,10 @@ contains
         vocab_mode = .true.; idx = idx + 1
       else if (a == "--file") then
         from_file = .true.; idx = idx + 1
+      else if (a == "--") then
+        idx = idx + 1; exit
       else
+        call reject_unknown_opt(a, "tokenize")
         exit
       end if
     end do
@@ -402,6 +421,7 @@ contains
 
     ! Mode 1: Vocabulary inspector / search (--vocab <id|substring>)
     if (vocab_mode) then
+      q_id = -1
       read (arg_val, *, iostat=ios) q_id
       is_num = (ios == 0 .and. len_trim(arg_val) > 0)
       if (is_num) then
@@ -417,13 +437,16 @@ contains
       write (output_unit, '(a)') "------------------------------------------------------------------------------"
       n_hits = 0
       n_shown = 0
-      if (is_num .and. q_id >= 0 .and. q_id < tok%vocab_size) then
-        call ft_tokenizer_token_text(tok, int(q_id, int32), tok_piece, st)
-        write (output_unit, '(2x,i8,3x,i4,1x,f10.3,3x,a)') q_id, tok%token_types(q_id + 1), &
-          tok%scores(q_id + 1), tok_piece
-        n_hits = 1
-        n_shown = 1
-      else
+      if (is_num) then
+        if (q_id >= 0 .and. q_id < tok%vocab_size) then
+          call ft_tokenizer_token_text(tok, int(q_id, int32), tok_piece, st)
+          write (output_unit, '(2x,i8,3x,i4,1x,f10.3,3x,a)') q_id, tok%token_types(q_id + 1), &
+            tok%scores(q_id + 1), tok_piece
+          n_hits = 1
+          n_shown = 1
+        end if
+      end if
+      if (n_hits == 0) then
         do i = 0, tok%vocab_size - 1
           call ft_tokenizer_token_text(tok, int(i, int32), tok_piece, st)
           if (index(tok_piece, arg_val) > 0) then
@@ -462,9 +485,15 @@ contains
               arg_val(p1:p1) == ']') exit
           p1 = p1 + 1
         end do
+        parsed_id = -1_int32
         read (arg_val(p0:p1 - 1), *, iostat=ios) parsed_id
-        if (ios /= 0 .or. parsed_id < 0_int32 .or. int(parsed_id) >= tok%vocab_size) then
+        if (ios /= 0) then
           write (error_unit, '(a,a)') "error: invalid token id in --decode: ", arg_val(p0:p1 - 1)
+          call ft_tokenizer_free(tok)
+          stop 1
+        end if
+        if (parsed_id < 0_int32 .or. int(parsed_id) >= tok%vocab_size) then
+          write (error_unit, '(a,a)') "error: token id out of range in --decode: ", arg_val(p0:p1 - 1)
           call ft_tokenizer_free(tok)
           stop 1
         end if
@@ -742,22 +771,31 @@ contains
         if (ios /= 0 .or. sp%top_k < 0) call print_usage_and_fail()
         idx = idx + 2
       else if (a == "--top-p") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage("--top-p requires a value", "run")
         call get_arg_alloc(idx + 1, val_s)
+        sp%top_p = -1.0_real32
         read (val_s, *, iostat=ios) sp%top_p
-        if (ios /= 0 .or. .not. ieee_is_finite(sp%top_p)) call print_usage_and_fail()
+        if (ios /= 0) call fail_usage("--top-p must be a number in (0, 1]", "run")
+        if (.not. ieee_is_finite(sp%top_p) .or. sp%top_p <= 0.0_real32 .or. sp%top_p > 1.0_real32) &
+          call fail_usage("--top-p must be finite and in (0, 1]", "run")
         idx = idx + 2
       else if (a == "--min-p") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage("--min-p requires a value", "run")
         call get_arg_alloc(idx + 1, val_s)
+        sp%min_p = -1.0_real32
         read (val_s, *, iostat=ios) sp%min_p
-        if (ios /= 0 .or. .not. ieee_is_finite(sp%min_p)) call print_usage_and_fail()
+        if (ios /= 0) call fail_usage("--min-p must be a number in [0, 1]", "run")
+        if (.not. ieee_is_finite(sp%min_p) .or. sp%min_p < 0.0_real32 .or. sp%min_p > 1.0_real32) &
+          call fail_usage("--min-p must be finite and in [0, 1]", "run")
         idx = idx + 2
       else if (a == "--repeat-penalty") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage("--repeat-penalty requires a value", "run")
         call get_arg_alloc(idx + 1, val_s)
+        sp%repeat_penalty = -1.0_real32
         read (val_s, *, iostat=ios) sp%repeat_penalty
-        if (ios /= 0 .or. .not. ieee_is_finite(sp%repeat_penalty)) call print_usage_and_fail()
+        if (ios /= 0) call fail_usage("--repeat-penalty must be a positive number", "run")
+        if (.not. ieee_is_finite(sp%repeat_penalty) .or. sp%repeat_penalty <= 0.0_real32) &
+          call fail_usage("--repeat-penalty must be finite and > 0", "run")
         idx = idx + 2
       else if (a == "--presence-penalty") then
         if (idx + 1 > total_args) call print_usage_and_fail()
@@ -1382,16 +1420,19 @@ contains
         end if
         idx = idx + 2
       else if (a == "--system") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage("--system requires a value", "chat")
         call get_arg_alloc(idx + 1, sys_msg)
         has_sys = .true.
         idx = idx + 2
+      else if (a == "--") then
+        idx = idx + 1; exit
       else
+        call reject_unknown_opt(a, "chat")
         exit
       end if
     end do
 
-    if (idx /= total_args) call print_usage_and_fail()
+    if (idx /= total_args) call fail_usage("chat expects <model.gguf>", "chat")
     call get_arg_alloc(idx, model_path)
 
     call ft_model_load(model_path, model, st)
@@ -1476,8 +1517,14 @@ contains
       else if (index(a, "/temp ") == 1) then
         block
           real(real32) :: new_temp
+          logical :: t_ok
+          new_temp = -1.0_real32
           read (a(7:), *, iostat=ios) new_temp
-          if (ios /= 0 .or. .not. ieee_is_finite(new_temp) .or. new_temp < 0.0_real32) then
+          t_ok = .false.
+          if (ios == 0) then
+            if (ieee_is_finite(new_temp) .and. new_temp >= 0.0_real32) t_ok = .true.
+          end if
+          if (.not. t_ok) then
             write (output_unit, '(a)') "[invalid temperature: must be finite and >= 0]"
           else
             sp%temperature = new_temp
@@ -1511,6 +1558,9 @@ contains
         else
           write (error_unit, '(a,a)') "save error: ", st%message
         end if
+        cycle
+      else if (a(1:1) == "/") then
+        write (output_unit, '(a,a,a)') "[unknown command '", a, "'; type /help for commands]"
         cycle
       end if
 
@@ -1646,29 +1696,35 @@ contains
         compare_mode = .true.
         idx = idx + 1
       else if (a == "--pp") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage("--pp requires a value", "bench")
         call get_arg_alloc(idx + 1, val_s)
+        n_pp = 0
         read (val_s, *, iostat=ios) n_pp
-        if (ios /= 0 .or. n_pp <= 0) call print_usage_and_fail()
+        if (ios /= 0 .or. n_pp <= 0 .or. n_pp > 1048576) call fail_usage("--pp must be in 1..1048576", "bench")
         idx = idx + 2
       else if (a == "--tg") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage("--tg requires a value", "bench")
         call get_arg_alloc(idx + 1, val_s)
+        n_tg = 0
         read (val_s, *, iostat=ios) n_tg
-        if (ios /= 0 .or. n_tg <= 0) call print_usage_and_fail()
+        if (ios /= 0 .or. n_tg <= 0 .or. n_tg > 1048576) call fail_usage("--tg must be in 1..1048576", "bench")
         idx = idx + 2
       else if (a == "--reps") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage("--reps requires a value", "bench")
         call get_arg_alloc(idx + 1, val_s)
+        n_reps = 0
         read (val_s, *, iostat=ios) n_reps
-        if (ios /= 0 .or. n_reps <= 0) call print_usage_and_fail()
+        if (ios /= 0 .or. n_reps <= 0 .or. n_reps > 100000) call fail_usage("--reps must be in 1..100000", "bench")
         idx = idx + 2
+      else if (a == "--") then
+        idx = idx + 1; exit
       else
+        call reject_unknown_opt(a, "bench")
         exit
       end if
     end do
 
-    if (idx /= total_args) call print_usage_and_fail()
+    if (idx /= total_args) call fail_usage("bench expects <model.gguf>", "bench")
     call get_arg_alloc(idx, model_path)
 
     call ft_model_load(model_path, model, st)
@@ -1924,18 +1980,23 @@ contains
     idx = 2
     do while (idx <= total_args)
       call get_arg_alloc(idx, a)
-      if (a == "--file" .and. idx + 1 <= total_args) then
+      if (a == "--file") then
+        if (idx + 1 > total_args) call fail_usage("--file requires a path", "ppl")
         call get_arg_alloc(idx + 1, file_path)
         from_file = .true.; idx = idx + 2
-      else if (a == "--ctx" .and. idx + 1 <= total_args) then
+      else if (a == "--ctx") then
+        if (idx + 1 > total_args) call fail_usage("--ctx requires a value", "ppl")
         call get_arg_alloc(idx + 1, v)
+        ctx_cap = 0
         read (v, *, iostat=ios) ctx_cap
-        if (ios /= 0 .or. ctx_cap < 2) call print_usage_and_fail()
+        if (ios /= 0 .or. ctx_cap < 2 .or. ctx_cap > 1048576) call fail_usage("--ctx must be in 2..1048576", "ppl")
         idx = idx + 2
-      else if (a == "--stride" .and. idx + 1 <= total_args) then
+      else if (a == "--stride") then
+        if (idx + 1 > total_args) call fail_usage("--stride requires a value", "ppl")
         call get_arg_alloc(idx + 1, v)
+        stride_n = 0
         read (v, *, iostat=ios) stride_n
-        if (ios /= 0 .or. stride_n < 1) call print_usage_and_fail()
+        if (ios /= 0 .or. stride_n < 1) call fail_usage("--stride must be >= 1", "ppl")
         idx = idx + 2
       else if (a == "--kv-f16") then
         kv_type = FT_KV_F16; idx = idx + 1
@@ -1947,7 +2008,10 @@ contains
         use_par = .true.; use_opt = .false.; idx = idx + 1
       else if (a == "--deterministic") then
         use_det = .true.; idx = idx + 1
+      else if (a == "--") then
+        idx = idx + 1; exit
       else
+        call reject_unknown_opt(a, "ppl")
         exit
       end if
     end do
@@ -1991,7 +2055,11 @@ contains
     else
       mode_desc = "ref"
     end if
-    if (kv_type == FT_KV_F16) mode_desc = mode_desc // "+kv-f16"
+    if (kv_type == FT_KV_F16) then
+      mode_desc = mode_desc // "+kv-f16"
+    else if (kv_type == FT_KV_Q8_0) then
+      mode_desc = mode_desc // "+kv-q8"
+    end if
     if (use_det) mode_desc = mode_desc // "+det"
 
     call ft_print_ppl_report(model%hp%name, mode_desc, res, output_unit)
@@ -2021,19 +2089,24 @@ contains
     idx = 2
     do while (idx <= total_args)
       call get_arg_alloc(idx, a)
-      if (a == "--top-k" .and. idx + 1 <= total_args) then
+      if (a == "--top-k") then
+        if (idx + 1 > total_args) call fail_usage("--top-k requires a value", "probs")
         call get_arg_alloc(idx + 1, v)
+        top_k = 0
         read (v, *, iostat=ios) top_k
-        if (ios /= 0 .or. top_k < 1) call print_usage_and_fail()
+        if (ios /= 0 .or. top_k < 1) call fail_usage("--top-k must be >= 1", "probs")
         idx = idx + 2
-      else if (a == "--ctx" .and. idx + 1 <= total_args) then
+      else if (a == "--ctx") then
+        if (idx + 1 > total_args) call fail_usage("--ctx requires a value", "probs")
         call get_arg_alloc(idx + 1, v)
+        ctx_cap = 0
         read (v, *, iostat=ios) ctx_cap
-        if (ios /= 0 .or. ctx_cap < 1) call print_usage_and_fail()
+        if (ios /= 0 .or. ctx_cap < 1 .or. ctx_cap > 1048576) call fail_usage("--ctx must be in 1..1048576", "probs")
         idx = idx + 2
       else if (a == "--logit-lens") then
         do_lens = .true.; idx = idx + 1
-      else if (a == "--chat" .and. idx + 1 <= total_args) then
+      else if (a == "--chat") then
+        if (idx + 1 > total_args) call fail_usage("--chat requires auto|chatml|llama3", "probs")
         call get_arg_alloc(idx + 1, v)
         if (v == "auto") then
           chat_mode = FT_CHAT_AUTO
@@ -2042,7 +2115,7 @@ contains
         else if (v == "llama3") then
           chat_mode = FT_CHAT_LLAMA3
         else
-          call print_usage_and_fail()
+          call fail_usage("--chat must be auto, chatml, or llama3", "probs")
         end if
         idx = idx + 2
       else if (a == "--no-think") then
@@ -2053,7 +2126,10 @@ contains
         use_par = .true.; use_opt = .false.; idx = idx + 1
       else if (a == "--deterministic") then
         use_det = .true.; idx = idx + 1
+      else if (a == "--") then
+        idx = idx + 1; exit
       else
+        call reject_unknown_opt(a, "probs")
         exit
       end if
     end do
@@ -2116,20 +2192,23 @@ contains
     idx = 2
     do while (idx <= total_args)
       call get_arg_alloc(idx, a)
-      if (a == "--pooling" .and. idx + 1 <= total_args) then
+      if (a == "--pooling") then
+        if (idx + 1 > total_args) call fail_usage("--pooling requires last|mean", "embed")
         call get_arg_alloc(idx + 1, v)
         if (v == "mean") then
           pool_mean = .true.
         else if (v == "last") then
           pool_mean = .false.
         else
-          call print_usage_and_fail()
+          call fail_usage("--pooling must be last or mean", "embed")
         end if
         idx = idx + 2
-      else if (a == "--ctx" .and. idx + 1 <= total_args) then
+      else if (a == "--ctx") then
+        if (idx + 1 > total_args) call fail_usage("--ctx requires a value", "embed")
         call get_arg_alloc(idx + 1, v)
+        ctx_cap = 0
         read (v, *, iostat=ios) ctx_cap
-        if (ios /= 0 .or. ctx_cap < 1) call print_usage_and_fail()
+        if (ios /= 0 .or. ctx_cap < 1 .or. ctx_cap > 1048576) call fail_usage("--ctx must be in 1..1048576", "embed")
         idx = idx + 2
       else if (a == "--opt") then
         use_opt = .true.; use_par = .false.; idx = idx + 1
@@ -2137,7 +2216,10 @@ contains
         use_par = .true.; use_opt = .false.; idx = idx + 1
       else if (a == "--deterministic") then
         use_det = .true.; idx = idx + 1
+      else if (a == "--") then
+        idx = idx + 1; exit
       else
+        call reject_unknown_opt(a, "embed")
         exit
       end if
     end do
@@ -2211,10 +2293,12 @@ contains
     idx = 2
     do while (idx <= total_args)
       call get_arg_alloc(idx, a)
-      if (a == "--ctx" .and. idx + 1 <= total_args) then
+      if (a == "--ctx") then
+        if (idx + 1 > total_args) call fail_usage("--ctx requires a value", "diff")
         call get_arg_alloc(idx + 1, v)
+        ctx_cap = 0
         read (v, *, iostat=ios) ctx_cap
-        if (ios /= 0 .or. ctx_cap < 1) call print_usage_and_fail()
+        if (ios /= 0 .or. ctx_cap < 1 .or. ctx_cap > 1048576) call fail_usage("--ctx must be in 1..1048576", "diff")
         idx = idx + 2
       else if (a == "--kv-f16") then
         kv_type = FT_KV_F16; idx = idx + 1
@@ -2226,12 +2310,15 @@ contains
         use_par = .true.; use_opt = .false.; idx = idx + 1
       else if (a == "--deterministic") then
         use_det = .true.; idx = idx + 1
+      else if (a == "--") then
+        idx = idx + 1; exit
       else
+        call reject_unknown_opt(a, "diff")
         exit
       end if
     end do
 
-    if (idx + 2 /= total_args) call print_usage_and_fail()
+    if (idx + 2 /= total_args) call fail_usage("diff expects <modelA.gguf> <modelB.gguf> <prompt>", "diff")
     call get_arg_alloc(idx, path_a)
     call get_arg_alloc(idx + 1, path_b)
     call get_arg_alloc(idx + 2, prompt_text)
@@ -2313,20 +2400,26 @@ contains
     idx = 2
     do while (idx <= total_args)
       call get_arg_alloc(idx, a)
-      if (a == "--layer" .and. idx + 1 <= total_args) then
+      if (a == "--layer") then
+        if (idx + 1 > total_args) call fail_usage("--layer requires a value", "attn")
         call get_arg_alloc(idx + 1, v)
+        layer_idx = 0
         read (v, *, iostat=ios) layer_idx
-        if (ios /= 0 .or. layer_idx < 1) call print_usage_and_fail()
+        if (ios /= 0 .or. layer_idx < 1) call fail_usage("--layer must be >= 1", "attn")
         idx = idx + 2
-      else if (a == "--head" .and. idx + 1 <= total_args) then
+      else if (a == "--head") then
+        if (idx + 1 > total_args) call fail_usage("--head requires a value", "attn")
         call get_arg_alloc(idx + 1, v)
+        head_idx = -1
         read (v, *, iostat=ios) head_idx
-        if (ios /= 0 .or. head_idx < 0) call print_usage_and_fail()
+        if (ios /= 0 .or. head_idx < 0) call fail_usage("--head must be >= 0", "attn")
         idx = idx + 2
-      else if (a == "--ctx" .and. idx + 1 <= total_args) then
+      else if (a == "--ctx") then
+        if (idx + 1 > total_args) call fail_usage("--ctx requires a value", "attn")
         call get_arg_alloc(idx + 1, v)
+        ctx_cap = 0
         read (v, *, iostat=ios) ctx_cap
-        if (ios /= 0 .or. ctx_cap < 1) call print_usage_and_fail()
+        if (ios /= 0 .or. ctx_cap < 1 .or. ctx_cap > 1048576) call fail_usage("--ctx must be in 1..1048576", "attn")
         idx = idx + 2
       else if (a == "--kv-f16") then
         kv_type = FT_KV_F16; idx = idx + 1
@@ -2338,7 +2431,10 @@ contains
         use_par = .true.; use_opt = .false.; idx = idx + 1
       else if (a == "--deterministic") then
         use_det = .true.; idx = idx + 1
+      else if (a == "--") then
+        idx = idx + 1; exit
       else
+        call reject_unknown_opt(a, "attn")
         exit
       end if
     end do
@@ -2412,17 +2508,23 @@ contains
         read (v, *, iostat=ios) ctx_cap
         if (ios /= 0 .or. ctx_cap < 64) call print_usage_and_fail()
         idx = idx + 2
-      else if (a == "--temp" .and. idx + 1 <= total_args) then
+      else if (a == "--temp") then
+        if (idx + 1 > total_args) call fail_usage("--temp requires a value", "agent")
         call get_arg_alloc(idx + 1, v)
+        sp%temperature = -1.0_real32
         read (v, *, iostat=ios) sp%temperature
-        if (ios /= 0 .or. sp%temperature < 0.0_real32) call print_usage_and_fail()
+        if (ios /= 0) call fail_usage("--temp must be a finite number >= 0", "agent")
+        if (.not. ieee_is_finite(sp%temperature) .or. sp%temperature < 0.0_real32) &
+          call fail_usage("--temp must be a finite number >= 0", "agent")
         idx = idx + 2
-      else if (a == "--seed" .and. idx + 1 <= total_args) then
+      else if (a == "--seed") then
+        if (idx + 1 > total_args) call fail_usage("--seed requires an integer", "agent")
         call get_arg_alloc(idx + 1, v)
         read (v, *, iostat=ios) seed
-        if (ios /= 0) call print_usage_and_fail()
+        if (ios /= 0) call fail_usage("--seed must be an integer", "agent")
         idx = idx + 2
-      else if (a == "--chat" .and. idx + 1 <= total_args) then
+      else if (a == "--chat") then
+        if (idx + 1 > total_args) call fail_usage("--chat requires auto|chatml|llama3", "agent")
         call get_arg_alloc(idx + 1, v)
         if (v == "auto") then
           chat_fmt = FT_CHAT_AUTO
@@ -2431,7 +2533,7 @@ contains
         else if (v == "llama3") then
           chat_fmt = FT_CHAT_LLAMA3
         else
-          call print_usage_and_fail()
+          call fail_usage("--chat must be auto, chatml, or llama3", "agent")
         end if
         idx = idx + 2
       else if (a == "--no-think") then
@@ -2448,12 +2550,15 @@ contains
         use_det = .true.; idx = idx + 1
       else if (a == "--json") then
         json_mode = .true.; idx = idx + 1
+      else if (a == "--") then
+        idx = idx + 1; exit
       else
+        call reject_unknown_opt(a, "agent")
         exit
       end if
     end do
 
-    if (idx + 1 /= total_args) call print_usage_and_fail()
+    if (idx + 1 /= total_args) call fail_usage("agent expects <model.gguf> <goal>", "agent")
     call get_arg_alloc(idx, model_path)
     call get_arg_alloc(idx + 1, goal_text)
 
@@ -2503,18 +2608,23 @@ contains
     idx = 2
     do while (idx <= total_args)
       call get_arg_alloc(idx, a)
-      if (a == "--suite" .and. idx + 1 <= total_args) then
+      if (a == "--suite") then
+        if (idx + 1 > total_args) call fail_usage("--suite requires a TSV file path", "eval")
         call get_arg_alloc(idx + 1, suite_path)
         has_suite = .true.; idx = idx + 2
-      else if (a == "--ctx" .and. idx + 1 <= total_args) then
+      else if (a == "--ctx") then
+        if (idx + 1 > total_args) call fail_usage("--ctx requires a value", "eval")
         call get_arg_alloc(idx + 1, v)
+        ctx_cap = 0
         read (v, *, iostat=ios) ctx_cap
-        if (ios /= 0 .or. ctx_cap < 64) call print_usage_and_fail()
+        if (ios /= 0 .or. ctx_cap < 64 .or. ctx_cap > 1048576) call fail_usage("--ctx must be in 64..1048576", "eval")
         idx = idx + 2
-      else if (a == "--max-tokens" .and. idx + 1 <= total_args) then
+      else if (a == "--max-tokens") then
+        if (idx + 1 > total_args) call fail_usage("--max-tokens requires a value", "eval")
         call get_arg_alloc(idx + 1, v)
+        max_tok = 0
         read (v, *, iostat=ios) max_tok
-        if (ios /= 0 .or. max_tok < 1) call print_usage_and_fail()
+        if (ios /= 0 .or. max_tok < 1 .or. max_tok > 1048576) call fail_usage("--max-tokens must be in 1..1048576", "eval")
         idx = idx + 2
       else if (a == "--no-think") then
         no_think = .true.; idx = idx + 1
@@ -2526,12 +2636,15 @@ contains
         use_opt = .true.; use_par = .false.; idx = idx + 1
       else if (a == "--par") then
         use_par = .true.; use_opt = .false.; idx = idx + 1
+      else if (a == "--") then
+        idx = idx + 1; exit
       else
+        call reject_unknown_opt(a, "eval")
         exit
       end if
     end do
 
-    if (idx /= total_args) call print_usage_and_fail()
+    if (idx /= total_args) call fail_usage("eval expects <model.gguf>", "eval")
     call get_arg_alloc(idx, model_path)
 
     if (has_suite) then
@@ -2546,6 +2659,13 @@ contains
         read (u, '(a)', iostat=ios) raw_line
         if (ios /= 0) exit
         line_s = trim(raw_line)
+        do while (len(line_s) > 0)
+          if (line_s(len(line_s):len(line_s)) == char(13)) then
+            line_s = trim(line_s(1:len(line_s) - 1))
+          else
+            exit
+          end if
+        end do
         if (len(line_s) == 0) cycle
         if (line_s(1:1) == "#") cycle
         p1 = index(line_s, char(9))
@@ -2664,17 +2784,23 @@ contains
         read (v, *, iostat=ios) ctx_cap
         if (ios /= 0 .or. ctx_cap < 64) call print_usage_and_fail()
         idx = idx + 2
-      else if (a == "--temp" .and. idx + 1 <= total_args) then
+      else if (a == "--temp") then
+        if (idx + 1 > total_args) call fail_usage("--temp requires a value", "team")
         call get_arg_alloc(idx + 1, v)
+        sp%temperature = -1.0_real32
         read (v, *, iostat=ios) sp%temperature
-        if (ios /= 0 .or. sp%temperature < 0.0_real32) call print_usage_and_fail()
+        if (ios /= 0) call fail_usage("--temp must be a finite number >= 0", "team")
+        if (.not. ieee_is_finite(sp%temperature) .or. sp%temperature < 0.0_real32) &
+          call fail_usage("--temp must be a finite number >= 0", "team")
         idx = idx + 2
-      else if (a == "--seed" .and. idx + 1 <= total_args) then
+      else if (a == "--seed") then
+        if (idx + 1 > total_args) call fail_usage("--seed requires an integer", "team")
         call get_arg_alloc(idx + 1, v)
         read (v, *, iostat=ios) seed
-        if (ios /= 0) call print_usage_and_fail()
+        if (ios /= 0) call fail_usage("--seed must be an integer", "team")
         idx = idx + 2
-      else if (a == "--save-trace" .and. idx + 1 <= total_args) then
+      else if (a == "--save-trace") then
+        if (idx + 1 > total_args) call fail_usage("--save-trace requires a file path", "team")
         call get_arg_alloc(idx + 1, trace_path)
         has_trace = .true.; idx = idx + 2
       else if (a == "--no-think") then
@@ -2691,12 +2817,15 @@ contains
         use_det = .true.; idx = idx + 1
       else if (a == "--json") then
         json_mode = .true.; idx = idx + 1
+      else if (a == "--") then
+        idx = idx + 1; exit
       else
+        call reject_unknown_opt(a, "team")
         exit
       end if
     end do
 
-    if (idx + 1 /= total_args) call print_usage_and_fail()
+    if (idx + 1 /= total_args) call fail_usage("team expects <model.gguf> <goal>", "team")
     call get_arg_alloc(idx, model_path)
     call get_arg_alloc(idx + 1, goal_text)
     call run_team_helper(model_path, goal_text, max_rounds, max_steps, max_step_tok, &
@@ -2762,28 +2891,39 @@ contains
     idx = 2
     do while (idx <= total_args)
       call get_arg_alloc(idx, a)
-      if (a == "--ctx" .and. idx + 1 <= total_args) then
+      if (a == "--ctx") then
+        if (idx + 1 > total_args) call fail_usage("--ctx requires a value", "mcp")
         call get_arg_alloc(idx + 1, v)
+        ctx_cap = 0
         read (v, *, iostat=ios) ctx_cap
-        if (ios /= 0 .or. ctx_cap < 64) call print_usage_and_fail()
+        if (ios /= 0 .or. ctx_cap < 64 .or. ctx_cap > 1048576) call fail_usage("--ctx must be in 64..1048576", "mcp")
         idx = idx + 2
-      else if (a == "--max-tokens" .and. idx + 1 <= total_args) then
+      else if (a == "--max-tokens") then
+        if (idx + 1 > total_args) call fail_usage("--max-tokens requires a value", "mcp")
         call get_arg_alloc(idx + 1, v)
+        srv%max_tokens = 0
         read (v, *, iostat=ios) srv%max_tokens
-        if (ios /= 0 .or. srv%max_tokens < 1) call print_usage_and_fail()
+        if (ios /= 0 .or. srv%max_tokens < 1 .or. srv%max_tokens > 1048576) &
+          call fail_usage("--max-tokens must be in 1..1048576", "mcp")
         idx = idx + 2
       else if (a == "--kv-f16") then
         kv_type = FT_KV_F16; idx = idx + 1
+      else if (a == "--kv-q8") then
+        kv_type = FT_KV_Q8_0; idx = idx + 1
       else if (a == "--opt") then
         srv%use_opt = .true.; srv%use_par = .false.; idx = idx + 1
       else if (a == "--par") then
         srv%use_par = .true.; srv%use_opt = .false.; idx = idx + 1
+      else if (a == "--") then
+        idx = idx + 1; exit
       else
+        call reject_unknown_opt(a, "mcp")
         exit
       end if
     end do
 
-    if (idx <= total_args) then
+    if (idx < total_args) call fail_usage("mcp accepts at most one [model.gguf]", "mcp")
+    if (idx == total_args) then
       call get_arg_alloc(idx, model_path)
       srv%has_model = .true.
       call run_mcp_with_model(model_path, ctx_cap, kv_type, srv)
@@ -2828,21 +2968,27 @@ contains
     idx = 2
     do while (idx <= total_args)
       call get_arg_alloc(idx, a)
-      if (a == "--hops" .and. idx + 1 <= total_args) then
+      if (a == "--hops") then
+        if (idx + 1 > total_args) call fail_usage("--hops requires a value", "graph")
         call get_arg_alloc(idx + 1, v)
+        hops = 0
         read (v, *, iostat=ios) hops
-        if (ios /= 0 .or. hops < 1) call print_usage_and_fail()
+        if (ios /= 0 .or. hops < 1 .or. hops > 16) call fail_usage("--hops must be in 1..16", "graph")
         idx = idx + 2
-      else if (a == "--query" .and. idx + 1 <= total_args) then
+      else if (a == "--query") then
+        if (idx + 1 > total_args) call fail_usage("--query requires a value", "graph")
         call get_arg_alloc(idx + 1, q_str)
         has_q = .true.; idx = idx + 2
       else if (a == "--json") then
         json_mode = .true.; idx = idx + 1
+      else if (a == "--") then
+        idx = idx + 1; exit
       else
+        call reject_unknown_opt(a, "graph")
         exit
       end if
     end do
-    if (idx > total_args) call print_usage_and_fail()
+    if (idx > total_args) call fail_usage("graph expects at least one .f90 or .tsv input", "graph")
 
     call ft_kg_init(kg)
     do i = idx, total_args
@@ -2888,10 +3034,12 @@ contains
         card_only = .true.; idx = idx + 1
       else if (a == "--serve") then
         card_only = .false.; idx = idx + 1
-      else if (a == "--ctx" .and. idx + 1 <= total_args) then
+      else if (a == "--ctx") then
+        if (idx + 1 > total_args) call fail_usage("--ctx requires a value", "a2a")
         call get_arg_alloc(idx + 1, v)
+        ctx_cap = 0
         read (v, *, iostat=ios) ctx_cap
-        if (ios /= 0 .or. ctx_cap < 64) call print_usage_and_fail()
+        if (ios /= 0 .or. ctx_cap < 64 .or. ctx_cap > 1048576) call fail_usage("--ctx must be in 64..1048576", "a2a")
         idx = idx + 2
       else if (a == "--kv-f16") then
         kv_type = FT_KV_F16; idx = idx + 1
@@ -2901,10 +3049,14 @@ contains
         use_opt = .true.; use_par = .false.; idx = idx + 1
       else if (a == "--par") then
         use_par = .true.; use_opt = .false.; idx = idx + 1
+      else if (a == "--") then
+        idx = idx + 1; exit
       else
+        call reject_unknown_opt(a, "a2a")
         exit
       end if
     end do
+    if (idx < total_args) call fail_usage("a2a accepts at most one [model.gguf]", "a2a")
 
     if (card_only) then
       if (idx <= total_args) then
@@ -2964,15 +3116,19 @@ contains
     idx = 2
     do while (idx <= total_args)
       call get_arg_alloc(idx, a)
-      if (a == "--ctx" .and. idx + 1 <= total_args) then
+      if (a == "--ctx") then
+        if (idx + 1 > total_args) call fail_usage("--ctx requires a value", "pi")
         call get_arg_alloc(idx + 1, v)
+        ctx_cap = 0
         read (v, *, iostat=ios) ctx_cap
-        if (ios /= 0 .or. ctx_cap < 64) call print_usage_and_fail()
+        if (ios /= 0 .or. ctx_cap < 64 .or. ctx_cap > 1048576) call fail_usage("--ctx must be in 64..1048576", "pi")
         idx = idx + 2
-      else if (a == "--max-tokens" .and. idx + 1 <= total_args) then
+      else if (a == "--max-tokens") then
+        if (idx + 1 > total_args) call fail_usage("--max-tokens requires a value", "pi")
         call get_arg_alloc(idx + 1, v)
+        max_tok = 0
         read (v, *, iostat=ios) max_tok
-        if (ios /= 0 .or. max_tok < 1) call print_usage_and_fail()
+        if (ios /= 0 .or. max_tok < 1 .or. max_tok > 1048576) call fail_usage("--max-tokens must be in 1..1048576", "pi")
         idx = idx + 2
       else if (a == "--no-think") then
         no_think = .true.; idx = idx + 1
@@ -2984,11 +3140,14 @@ contains
         use_opt = .true.; use_par = .false.; idx = idx + 1
       else if (a == "--par") then
         use_par = .true.; use_opt = .false.; idx = idx + 1
+      else if (a == "--") then
+        idx = idx + 1; exit
       else
+        call reject_unknown_opt(a, "pi")
         exit
       end if
     end do
-    if (idx /= total_args) call print_usage_and_fail()
+    if (idx /= total_args) call fail_usage("pi expects <model.gguf>", "pi")
     call get_arg_alloc(idx, model_path)
     call run_pi_helper(model_path, ctx_cap, max_tok, kv_type, no_think, use_opt, use_par)
   end subroutine run_pi_cmd
@@ -3044,11 +3203,14 @@ contains
         hash_mode = 2; idx = idx + 1
       else if (a == "--sha3-512") then
         hash_mode = 3; idx = idx + 1
+      else if (a == "--") then
+        idx = idx + 1; exit
       else
+        call reject_unknown_opt(a, "models")
         exit
       end if
     end do
-    if (idx > total_args) call print_usage_and_fail()
+    if (idx > total_args) call fail_usage("models expects at least one <file.gguf>", "models")
 
     write (output_unit, '(a)') repeat("=", 86)
     write (output_unit, '(a)') "FORTRANSFORMER LOCAL GGUF MODEL INVENTORY (ZERO-DAEMON, PURE FORTRAN)"
@@ -3122,13 +3284,16 @@ contains
     idx = 2
     do while (idx <= total_args)
       call get_arg_alloc(idx, a)
-      if (a == "--file" .and. idx + 1 <= total_args) then
+      if (a == "--file") then
+        if (idx + 1 > total_args) call fail_usage("--file requires a path", "imatrix")
         call get_arg_alloc(idx + 1, file_path)
         from_file = .true.; idx = idx + 2
-      else if (a == "--ctx" .and. idx + 1 <= total_args) then
+      else if (a == "--ctx") then
+        if (idx + 1 > total_args) call fail_usage("--ctx requires a value", "imatrix")
         call get_arg_alloc(idx + 1, v)
+        ctx_cap = 0
         read (v, *, iostat=ios) ctx_cap
-        if (ios /= 0 .or. ctx_cap < 2) call print_usage_and_fail()
+        if (ios /= 0 .or. ctx_cap < 2 .or. ctx_cap > 1048576) call fail_usage("--ctx must be in 2..1048576", "imatrix")
         idx = idx + 2
       else if (a == "--kv-f16") then
         kv_type = FT_KV_F16; idx = idx + 1
@@ -3140,7 +3305,10 @@ contains
         use_par = .true.; use_opt = .false.; idx = idx + 1
       else if (a == "--deterministic") then
         use_det = .true.; idx = idx + 1
+      else if (a == "--") then
+        idx = idx + 1; exit
       else
+        call reject_unknown_opt(a, "imatrix")
         exit
       end if
     end do
@@ -3178,47 +3346,89 @@ contains
 
   subroutine run_sign_cmd(total_args)
     integer, intent(in) :: total_args
-    integer :: idx, u, ios
+    integer :: idx, u, ios, sz
     character(len=:), allocatable :: a, pass_s, in_path, sig_path, pk_hex
-    character(len=1024) :: stdin_pass
+    character(len=256) :: chunk
     character(len=128) :: sha3_hex
     integer(int8) :: pk(FT_SLH_PK_BYTES), sk(FT_SLH_SK_BYTES), sig(FT_SLH_SIG_BYTES)
-    logical :: from_stdin
+    logical :: from_stdin, from_arg, too_long
     type(ft_status_t) :: st
 
     allocate (character(len=0) :: pass_s)
     from_stdin = .false.
+    from_arg = .false.
     idx = 2
     do while (idx <= total_args)
       call get_arg_alloc(idx, a)
       if (a == "--passphrase") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage("--passphrase requires a value", "sign")
         call get_arg_alloc(idx + 1, pass_s)
+        from_arg = .true.
         idx = idx + 2
       else if (a == "--passphrase-stdin") then
         from_stdin = .true.
         idx = idx + 1
+      else if (a == "--") then
+        idx = idx + 1; exit
       else
+        call reject_unknown_opt(a, "sign")
         exit
       end if
     end do
+    if (from_stdin .and. from_arg) then
+      call fail_usage("cannot specify both --passphrase and --passphrase-stdin", "sign")
+    end if
     if (from_stdin) then
-      read (input_unit, '(a)', iostat=ios) stdin_pass
-      if (ios /= 0) then
-        write (error_unit, '(a)') "error: failed reading passphrase from stdin"
+      pass_s = ""
+      too_long = .false.
+      do
+        sz = 0
+        read (input_unit, '(a)', advance='no', size=sz, iostat=ios) chunk
+        if (ios /= 0 .and. ios /= iostat_eor .and. ios /= iostat_end) then
+          write (error_unit, '(a)') "error: failed reading passphrase from stdin"
+          stop 1
+        end if
+        if (sz > 0) then
+          if (len(pass_s) + sz <= 4096) then
+            pass_s = pass_s // chunk(1:sz)
+          else
+            too_long = .true.
+          end if
+        end if
+        if (ios == iostat_eor .or. ios == iostat_end) exit
+      end do
+      chunk = ""
+      if (too_long) then
+        pass_s = ""
+        write (error_unit, '(a)') "error: passphrase from stdin exceeds 4096-byte limit"
         stop 1
       end if
-      pass_s = trim(stdin_pass)
+      ! Strip trailing CR only (CRLF pipes on Windows), preserving intentional spaces
+      do while (len(pass_s) > 0)
+        if (pass_s(len(pass_s):len(pass_s)) == char(13)) then
+          pass_s = pass_s(1:len(pass_s) - 1)
+        else
+          exit
+        end if
+      end do
     end if
-    if (idx + 1 /= total_args .or. len_trim(pass_s) == 0) then
-      write (error_unit, '(a)') "usage: fortransformer sign [--passphrase <secret>|--passphrase-stdin] <file> <sig.ftsig>"
-      stop 2
+    if (idx + 1 /= total_args .or. len(pass_s) == 0) then
+      pass_s = ""
+      call fail_usage("sign requires --passphrase|--passphrase-stdin <file> <sig.ftsig>", "sign")
     end if
     call get_arg_alloc(idx, in_path)
     call get_arg_alloc(idx + 1, sig_path)
+    if (trim(in_path) == trim(sig_path)) then
+      pass_s = ""
+      write (error_unit, '(a)') "error: refusing to overwrite input file with signature (input == output path)"
+      stop 2
+    end if
 
     call ft_slh_keygen_from_passphrase(pass_s, pk, sk)
+    pass_s = repeat(achar(0), len(pass_s))
+    pass_s = ""
     call ft_slh_sign_file(in_path, sk, sha3_hex, sig, st)
+    sk = 0_int8
     if (.not. ft_is_ok(st)) call fail_status(st)
 
     open (newunit=u, file=sig_path, access="stream", form="unformatted", &
@@ -3253,7 +3463,7 @@ contains
     character(len=8) :: magic
     character(len=128) :: sha3_hex
     integer(int8) :: file_pk(FT_SLH_PK_BYTES), exp_pk(FT_SLH_PK_BYTES), sig(FT_SLH_SIG_BYTES)
-    logical :: ok_sig, has_pk, trust_embedded, ex
+    logical :: ok_sig, has_pk, trust_embedded
     type(ft_status_t) :: st
 
     trust_embedded = .false.
@@ -3262,7 +3472,10 @@ contains
       call get_arg_alloc(idx, a)
       if (a == "--trust-embedded-key") then
         trust_embedded = .true.; idx = idx + 1
+      else if (a == "--") then
+        idx = idx + 1; exit
       else
+        call reject_unknown_opt(a, "verify")
         exit
       end if
     end do
@@ -3278,21 +3491,27 @@ contains
     if (has_pk) call get_arg_alloc(idx + 2, pk_hex)
 
     exp_sz = 8_int64 + int(FT_SLH_PK_BYTES, int64) + int(FT_SLH_SIG_BYTES, int64)
-    inquire (file=sig_path, exist=ex, size=fsz)
-    if (.not. ex .or. fsz /= exp_sz) then
-      write (error_unit, '(a)') "error: signature file missing or invalid length (expected 17128 bytes)"
-      stop 1
-    end if
-
     open (newunit=u, file=sig_path, access="stream", form="unformatted", &
           status="old", action="read", iostat=ios)
     if (ios /= 0) then
       write (error_unit, '(a)') "error: cannot open signature file: " // trim(sig_path)
       stop 1
     end if
+    fsz = -1_int64
+    inquire (unit=u, size=fsz, iostat=ios)
+    if (ios /= 0 .or. fsz /= exp_sz) then
+      close (u)
+      write (error_unit, '(a)') "error: signature file invalid length (expected 17128 bytes)"
+      stop 1
+    end if
+    magic = ""
     read (u, iostat=ios) magic, file_pk, sig
     close (u)
-    if (ios /= 0 .or. magic /= "FTSIG205") then
+    if (ios /= 0) then
+      write (error_unit, '(a)') "error: failed reading FTSIG205 signature file"
+      stop 1
+    end if
+    if (magic /= "FTSIG205") then
       write (error_unit, '(a)') "error: invalid FTSIG205 signature header"
       stop 1
     end if
@@ -3357,12 +3576,20 @@ contains
       if (p_colon <= 1 .or. p_colon >= len(item)) then
         ios = 1; return
       end if
+      tok_i = -1
       read (item(1:p_colon - 1), *, iostat=ios) tok_i
-      if (ios /= 0 .or. tok_i < 0) then
+      if (ios /= 0) then
         ios = 1; return
       end if
+      if (tok_i < 0) then
+        ios = 1; return
+      end if
+      bval = 0.0_real32
       read (item(p_colon + 1:), *, iostat=ios) bval
-      if (ios /= 0 .or. .not. ieee_is_finite(bval)) then
+      if (ios /= 0) then
+        ios = 1; return
+      end if
+      if (.not. ieee_is_finite(bval)) then
         ios = 1; return
       end if
       ids_out(k) = int(tok_i, int32)
@@ -3379,31 +3606,44 @@ contains
     integer(int64), parameter :: MAX_TEXT_FILE_BYTES = 16777216_int64
     integer :: u, ios, astat
     integer(int64) :: fsz
-    logical :: ex
 
     st%code = 0_int32; st%message = ""
-    inquire (file=path, exist=ex, size=fsz, iostat=ios)
-    if (.not. ex .or. ios /= 0 .or. fsz < 0_int64) then
+    open (newunit=u, file=path, access="stream", form="unformatted", &
+          status="old", action="read", iostat=ios)
+    if (ios /= 0) then
+      st%code = 1_int32; st%message = "cannot open file: " // trim(path)
+      allocate (character(len=0) :: text)
+      return
+    end if
+    fsz = -1_int64
+    inquire (unit=u, size=fsz, iostat=ios)
+    if (ios /= 0) then
+      close (u)
       st%code = 1_int32; st%message = "cannot stat file: " // trim(path)
       allocate (character(len=0) :: text)
       return
     end if
+    if (fsz < 0_int64) then
+      close (u)
+      st%code = 1_int32; st%message = "invalid file size: " // trim(path)
+      allocate (character(len=0) :: text)
+      return
+    end if
     if (fsz > MAX_TEXT_FILE_BYTES) then
+      close (u)
       st%code = 1_int32; st%message = "input text file exceeds 16 MiB safety limit: " // trim(path)
       allocate (character(len=0) :: text)
       return
     end if
     allocate (character(len=int(fsz)) :: text, stat=astat)
     if (astat /= 0) then
+      close (u)
       st%code = 1_int32; st%message = "allocation failed reading file: " // trim(path)
       allocate (character(len=0) :: text)
       return
     end if
-    if (fsz == 0_int64) return
-    open (newunit=u, file=path, access="stream", form="unformatted", &
-          status="old", action="read", iostat=ios)
-    if (ios /= 0) then
-      st%code = 1_int32; st%message = "cannot open file: " // trim(path)
+    if (fsz == 0_int64) then
+      close (u)
       return
     end if
     read (u, iostat=ios) text
@@ -3412,6 +3652,119 @@ contains
       st%code = 1_int32; st%message = "failed reading file: " // trim(path)
     end if
   end subroutine read_entire_file
+
+  logical function has_subcmd_help_flag(total_args) result(yes)
+    integer, intent(in) :: total_args
+    integer :: k
+    character(len=:), allocatable :: a
+    yes = .false.
+    do k = 2, total_args
+      call get_arg_alloc(k, a)
+      if (a == "--") return
+      if (a == "-h" .or. a == "--help") then
+        yes = .true.
+        return
+      end if
+    end do
+  end function has_subcmd_help_flag
+
+  subroutine reject_unknown_opt(a, subcmd)
+    character(len=*), intent(in) :: a, subcmd
+    if (len(a) >= 2) then
+      if (a(1:1) == "-") then
+        call fail_usage("unknown option '" // a // "'", subcmd)
+      end if
+    end if
+  end subroutine reject_unknown_opt
+
+  subroutine fail_usage(msg, subcmd)
+    character(len=*), intent(in) :: msg, subcmd
+    write (error_unit, '(a,a)') "error: ", msg
+    if (subcmd == "--help") then
+      write (error_unit, '(a)') "Run 'fortransformer --help' for available subcommands."
+    else
+      write (error_unit, '(a,a,a)') "Run 'fortransformer ", trim(subcmd), " --help' for usage."
+    end if
+    stop 2
+  end subroutine fail_usage
+
+  subroutine print_full_help()
+    print '(a)', banner()
+    print '(a)', "Usage:"
+    print '(a)', "  fortransformer info [--split] [--sha256] [--sha512] [--sha3-512] [--json] <model.gguf|model.safetensors>"
+    print '(a)', "  fortransformer models [--sha256|--sha512|--sha3-512] <file1.gguf> [file2.gguf ...]"
+    print '(a)', "  fortransformer tokenize [--bos|--no-bos] [--special] [--ids|--count|--file] <model.gguf> <arg>"
+    print '(a)', "  fortransformer tokenize --decode [--special] <model.gguf> <id1,id2,...>"
+    print '(a)', "  fortransformer tokenize --vocab <model.gguf> <id|substring>"
+    print '(a)', "  fortransformer run [--max-tokens N] [--ctx C] [--temp T] [--top-k K] [--top-p P] [--min-p M]"
+    print '(a)', "                     [--repeat-penalty R] [--presence-penalty P] [--frequency-penalty F]"
+    print '(a)', "                     [--dry-multiplier M] [--dry-base B] [--dry-allowed-length L]"
+    print '(a)', "                     [--xtc-prob P] [--xtc-threshold T] [--top-n-sigma N] [--typical-p P]"
+    print '(a)', "                     [--mirostat-tau T] [--mirostat-eta E] [--logit-bias ID:V]"
+    print '(a)', "                     [--yarn-scale S] [--yarn-orig-ctx N] [--seed S] [--gumbel]"
+    print '(a)', "                     [--draft M] [--draft-k K] [--lookup] [--lookup-n N] [--lookup-k K]"
+    print '(a)', "                     [--choices A,B,C] [--json-object] [--namelist]"
+    print '(a)', "                     [--chat auto|chatml|llama3] [--system MSG] [--no-think] [--stop S]"
+    print '(a)', "                     [--save-kv F] [--load-kv F] [--kv-dir DIR] [--kv-f16|--kv-q8]"
+    print '(a)', "                     [--opt|--par] [--deterministic] [--stream] [--plain|--json] <model.gguf> <prompt>"
+    print '(a)', "  fortransformer chat [--chat auto|chatml|llama3] [--system MSG] [--no-think] [--ctx C] " // &
+                 "[--max-tokens N] [--temp T] [--dry-multiplier M] [--xtc-prob P] [--yarn-scale S]"
+    print '(a)', "                      [--yarn-orig-ctx N] [--stop S] [--kv-f16|--kv-q8] [--opt|--par] " // &
+                 "[--deterministic] [--plain] [--seed S] <model.gguf>"
+    print '(a)', "  fortransformer bench [--pp N] [--tg M] [--reps R] [--kv-f16|--kv-q8] [--opt|--par|--compare] <model.gguf>"
+    print '(a)', "  fortransformer ppl [--file PATH] [--stride N] [--ctx C] [--kv-f16|--kv-q8] " // &
+                 "[--opt|--par] [--deterministic] <model.gguf> [text]"
+    print '(a)', "  fortransformer probs [--top-k K] [--logit-lens] [--ctx C] [--chat auto|chatml|llama3] " // &
+                 "[--no-think] [--opt|--par] [--deterministic] <model.gguf> <prompt>"
+    print '(a)', "  fortransformer embed [--pooling last|mean] [--ctx C] [--opt|--par] [--deterministic] " // &
+                 "<model.gguf> <text1> [text2 ...]"
+    print '(a)', "  fortransformer diff [--ctx C] [--kv-f16|--kv-q8] [--opt|--par] [--deterministic] " // &
+                 "<modelA.gguf> <modelB.gguf> <prompt>"
+    print '(a)', "  fortransformer attn [--layer L] [--head H] [--ctx C] [--kv-f16|--kv-q8] " // &
+                 "[--opt|--par] [--deterministic] <model.gguf> <prompt>"
+    print '(a)', "  fortransformer imatrix [--file PATH] [--ctx C] [--kv-f16|--kv-q8] " // &
+                 "[--opt|--par] [--deterministic] <model.gguf> [text]"
+    print '(a)', "  fortransformer agent [--max-steps N] [--max-tokens M] [--ctx C] [--temp T] [--seed S] " // &
+                 "[--chat auto|chatml|llama3] [--no-think] [--kv-f16|--kv-q8] [--opt|--par] " // &
+                 "[--deterministic] [--json] <model.gguf> <goal>"
+    print '(a)', "  fortransformer team [--max-rounds R] [--max-steps S] [--max-tokens M] [--ctx C] " // &
+                 "[--temp T] [--seed S] [--save-trace F] [--no-think] [--kv-f16|--kv-q8] " // &
+                 "[--opt|--par] [--deterministic] [--json] <model.gguf> <goal>"
+    print '(a)', "  fortransformer pi [--ctx C] [--max-tokens M] [--no-think] [--kv-f16|--kv-q8] [--opt|--par] <model.gguf>"
+    print '(a)', "  fortransformer graph [--hops H] [--query Q] [--json] <file1.f90|triples.tsv> [...]"
+    print '(a)', "  fortransformer eval [--suite FILE] [--ctx C] [--max-tokens M] [--no-think] " // &
+                 "[--kv-f16|--kv-q8] [--opt|--par] <model.gguf>"
+    print '(a)', "  fortransformer mcp [--ctx C] [--max-tokens M] [--kv-f16|--kv-q8] [--opt|--par] [model.gguf]"
+    print '(a)', "  fortransformer a2a [--card|--serve] [--ctx C] [--kv-f16|--kv-q8] [--opt|--par] [model.gguf]"
+    print '(a)', "  fortransformer sign [--passphrase P|--passphrase-stdin] <file> <sig.ftsig>"
+    print '(a)', "  fortransformer verify <file> <sig.ftsig> <expected_pk_hex>"
+    print '(a)', "  fortransformer verify --trust-embedded-key <file> <sig.ftsig>"
+    print '(a)', "  fortransformer doctor"
+    print '(a)', "  fortransformer -v|-V|--version"
+  end subroutine print_full_help
+
+  subroutine print_subcmd_help(subcmd)
+    character(len=*), intent(in) :: subcmd
+    select case (trim(subcmd))
+    case ("info")
+      print '(a)', "Usage: fortransformer info [--split] [--sha256] [--sha512] [--sha3-512] [--json] <model.gguf|model.safetensors>"
+    case ("models")
+      print '(a)', "Usage: fortransformer models [--sha256|--sha512|--sha3-512] <file1.gguf> [file2.gguf ...]"
+    case ("tokenize")
+      print '(a)', "Usage: fortransformer tokenize [--bos|--no-bos] [--special] [--ids|--count|--file] <model.gguf> <arg>"
+      print '(a)', "   or: fortransformer tokenize --decode [--special] <model.gguf> <id1,id2,...>"
+      print '(a)', "   or: fortransformer tokenize --vocab <model.gguf> <id|substring>"
+    case ("sign")
+      print '(a)', "Usage: fortransformer sign [--passphrase P|--passphrase-stdin] <file> <sig.ftsig>"
+    case ("verify")
+      print '(a)', "Usage: fortransformer verify <file> <sig.ftsig> <expected_pk_hex>"
+      print '(a)', "   or: fortransformer verify --trust-embedded-key <file> <sig.ftsig>"
+    case ("doctor")
+      print '(a)', "Usage: fortransformer doctor"
+    case default
+      call print_full_help()
+    end select
+  end subroutine print_subcmd_help
 
   subroutine fail_status(st)
     type(ft_status_t), intent(in) :: st

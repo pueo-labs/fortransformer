@@ -272,25 +272,36 @@ contains
       amax = 0.0_real32
       max_s = 0.0_real32
       do k = 1, FT_QK5_0
-        av = abs(x(base + k))
-        if (av > amax) then
-          amax = av
-          max_s = x(base + k)
+        if (ieee_is_finite(x(base + k))) then
+          av = abs(x(base + k))
+          if (av > amax) then
+            amax = av
+            max_s = x(base + k)
+          end if
         end if
       end do
       d = max_s / (-16.0_real32)
-      if (amax > 0.0_real32) then
+      if (abs(d) > tiny(1.0_real32) .and. ieee_is_finite(d)) then
         inv_d = 1.0_real32 / d
       else
+        d = 0.0_real32
         inv_d = 0.0_real32
       end if
       call ft_f16_encode_bytes(d, raw, off, is_le)
       qh = 0_int64
       do j = 0, 15
-        q0 = int(x(base + j + 1) * inv_d + 16.5_real32, int32)
+        if (ieee_is_finite(x(base + j + 1))) then
+          q0 = int(x(base + j + 1) * inv_d + 16.5_real32, int32)
+        else
+          q0 = 16_int32
+        end if
         if (q0 < 0_int32) q0 = 0_int32
         if (q0 > 31_int32) q0 = 31_int32
-        q1 = int(x(base + j + 17) * inv_d + 16.5_real32, int32)
+        if (ieee_is_finite(x(base + j + 17))) then
+          q1 = int(x(base + j + 17) * inv_d + 16.5_real32, int32)
+        else
+          q1 = 16_int32
+        end if
         if (q1 < 0_int32) q1 = 0_int32
         if (q1 > 31_int32) q1 = 31_int32
         packed = ior(iand(q0, 15_int32), ishft(iand(q1, 15_int32), 4))

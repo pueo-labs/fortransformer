@@ -278,6 +278,9 @@ contains
         else
           write (output_unit, '(a,a)') "  save error: ", st%message
         end if
+      else if (line(1:1) == "/") then
+        write (output_unit, '(a,a)') "  unknown or incomplete command: ", line
+        write (output_unit, '(a)') "  type /help for available commands."
       else
         ! Build isolated context from current DAG lineage + optional KG neighborhood
         call ft_context_init(ctx, pi_minimal_system_prompt())

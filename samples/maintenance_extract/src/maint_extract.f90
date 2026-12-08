@@ -12,7 +12,7 @@ module maint_extract
                             ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
                             FT_ERR_IO, FT_ERR_FORMAT, FT_ERR_LIMIT, FT_ERR_INVALID_ARG, &
                             ft_utf8_decode_strict, ft_sha256_file, &
-                            ft_json_escape, ft_json_real64, &
+                            ft_json_escape, ft_json_real64, ft_json_extract_string, &
                             ft_model_t, ft_kv_cache_t, ft_workspace_t, &
                             ft_sampler_params_t, ft_rng_t, ft_gen_stats_t, &
                             ft_chat_msg_t, FT_CHAT_CHATML, FT_KV_F32, &
@@ -468,28 +468,39 @@ contains
     i = 1
     do while (i <= n - 3)
       if (u(i:i) >= 'A' .and. u(i:i) <= 'Z') then
-        if (i == 1 .or. .not. ((u(i - 1:i - 1) >= 'A' .and. u(i - 1:i - 1) <= 'Z') .or. &
-                               (u(i - 1:i - 1) >= '0' .and. u(i - 1:i - 1) <= '9') .or. &
-                               u(i - 1:i - 1) == '_')) then
-          a_end = i
-          do while (a_end < n .and. u(a_end + 1:a_end + 1) >= 'A' .and. u(a_end + 1:a_end + 1) <= 'Z')
-            a_end = a_end + 1
-          end do
-          if (a_end - i + 1 >= 3 .and. a_end - i + 1 <= 8 .and. a_end + 2 <= n) then
-            if (u(a_end + 1:a_end + 1) == '-' .and. &
-                u(a_end + 2:a_end + 2) >= '0' .and. u(a_end + 2:a_end + 2) <= '9') then
-              d_end = a_end + 2
-              do while (d_end < n .and. u(d_end + 1:d_end + 1) >= '0' .and. u(d_end + 1:d_end + 1) <= '9')
-                d_end = d_end + 1
-              end do
-              if (d_end - (a_end + 1) >= 2 .and. d_end - (a_end + 1) <= 4) then
-                tag = u(i:d_end)
-                found = .true.
-                return
+        block
+          logical :: prev_ok
+          prev_ok = (i == 1)
+          if (.not. prev_ok) then
+            prev_ok = .not. ((u(i - 1:i - 1) >= 'A' .and. u(i - 1:i - 1) <= 'Z') .or. &
+                             (u(i - 1:i - 1) >= '0' .and. u(i - 1:i - 1) <= '9') .or. &
+                             u(i - 1:i - 1) == '_')
+          end if
+          if (prev_ok) then
+            a_end = i
+            do
+              if (a_end >= n) exit
+              if (u(a_end + 1:a_end + 1) < 'A' .or. u(a_end + 1:a_end + 1) > 'Z') exit
+              a_end = a_end + 1
+            end do
+            if (a_end - i + 1 >= 3 .and. a_end - i + 1 <= 8 .and. a_end + 2 <= n) then
+              if (u(a_end + 1:a_end + 1) == '-' .and. &
+                  u(a_end + 2:a_end + 2) >= '0' .and. u(a_end + 2:a_end + 2) <= '9') then
+                d_end = a_end + 2
+                do
+                  if (d_end >= n) exit
+                  if (u(d_end + 1:d_end + 1) < '0' .or. u(d_end + 1:d_end + 1) > '9') exit
+                  d_end = d_end + 1
+                end do
+                if (d_end - (a_end + 1) >= 2 .and. d_end - (a_end + 1) <= 4) then
+                  tag = u(i:d_end)
+                  found = .true.
+                  return
+                end if
               end if
             end if
           end if
-        end if
+        end block
       end if
       i = i + 1
     end do
@@ -591,34 +602,7 @@ contains
     character(len=*), intent(in) :: js, key
     character(len=:), allocatable, intent(out) :: val
     logical, intent(out) :: found
-    character(len=:), allocatable :: needle
-    integer :: p, c, i, n
-
-    found = .false.
-    val = ""
-    needle = '"' // trim(key) // '"'
-    p = index(js, needle)
-    if (p <= 0) return
-    n = len(js)
-    c = index(js(p + len(needle):n), ':')
-    if (c <= 0) return
-    i = p + len(needle) + c
-    do while (i <= n)
-      if (js(i:i) /= ' ' .and. js(i:i) /= char(9) .and. js(i:i) /= char(10) .and. js(i:i) /= char(13)) exit
-      i = i + 1
-    end do
-    if (i > n) return
-    if (js(i:i) /= '"') return
-    i = i + 1
-    do while (i <= n)
-      if (js(i:i) == '"') then
-        found = .true.
-        return
-      end if
-      if (js(i:i) == '\' .and. i + 1 <= n) i = i + 1
-      val = val // js(i:i)
-      i = i + 1
-    end do
+    call ft_json_extract_string(js, key, val, found, target_depth=1)
   end subroutine extract_json_str_field
 
   !> Parse the model's inner JSON extraction payload strictly (fails on malformed JSON).
@@ -682,6 +666,10 @@ contains
           in_num = .true.
           num = iachar(arr(i:i)) - 48
         else
+          if (num > (huge(0) - (iachar(arr(i:i)) - 48)) / 10) then
+            err_msg = "source_lines integer overflow"
+            return
+          end if
           num = num * 10 + (iachar(arr(i:i)) - 48)
         end if
       else if (arr(i:i) == ' ' .or. arr(i:i) == ',' .or. arr(i:i) == char(9) .or. &

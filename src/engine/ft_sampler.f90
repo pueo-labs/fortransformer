@@ -246,18 +246,20 @@ contains
           if (rid >= 0_int32 .and. int(rid) < n_vocab) then
             t1 = int(rid) + 1
             if (idx(t1) > 0_int32) then
-              if (abs(params%repeat_penalty - 1.0_real32) > 0.0_real32) then
-                if (work(t1) > 0.0_real32) then
-                  work(t1) = work(t1) / params%repeat_penalty
-                else
-                  work(t1) = work(t1) * params%repeat_penalty
+              if (work(t1) > -1.0e30_real32) then
+                if (abs(params%repeat_penalty - 1.0_real32) > 0.0_real32) then
+                  if (work(t1) > 0.0_real32) then
+                    work(t1) = work(t1) / params%repeat_penalty
+                  else
+                    work(t1) = work(t1) * params%repeat_penalty
+                  end if
                 end if
-              end if
-              if (abs(params%presence_penalty) > 0.0_real32) then
-                work(t1) = work(t1) - params%presence_penalty
-              end if
-              if (abs(params%frequency_penalty) > 0.0_real32) then
-                work(t1) = work(t1) - params%frequency_penalty * real(idx(t1), real32)
+                if (abs(params%presence_penalty) > 0.0_real32) then
+                  work(t1) = work(t1) - params%presence_penalty
+                end if
+                if (abs(params%frequency_penalty) > 0.0_real32) then
+                  work(t1) = work(t1) - params%frequency_penalty * real(idx(t1), real32)
+                end if
               end if
               idx(t1) = 0_int32
             end if
@@ -321,8 +323,8 @@ contains
       end do
     end if
 
-    ! Exact greedy path (temperature == 0): lowest token ID wins exact ties
-    if (params%temperature <= 0.0_real32) then
+    ! Exact greedy path (temperature <= tiny): lowest token ID wins exact ties
+    if (params%temperature <= tiny(1.0_real32)) then
       call ft_argmax_f32_ref(work, n_vocab, best_id, best_v, sec_id, sec_v)
       token_id = best_id
       deallocate (work)
@@ -494,7 +496,12 @@ contains
     ! 3c. Wave 17 Mirostat v2 feedback-control surprise truncation (-log2(p) <= mu)
     if (params%mirostat_tau > 0.0_real32 .and. n_cand > 1) then
       if (present(mirostat_mu)) then
-        mu_cur = mirostat_mu
+        if (ieee_is_finite(mirostat_mu)) then
+          mu_cur = mirostat_mu
+        else
+          mu_cur = 2.0_real32 * params%mirostat_tau
+          mirostat_mu = mu_cur
+        end if
       else
         mu_cur = 2.0_real32 * params%mirostat_tau
       end if
@@ -555,8 +562,13 @@ contains
 
     ! Mirostat v2 mu feedback update: mu <- mu - eta * (surprisal(token_id) - tau)
     if (params%mirostat_tau > 0.0_real32 .and. present(mirostat_mu)) then
-      p_val = max(1.0e-30_real64, real(probs(int(token_id) + 1), real64))
+      sum_p = 0.0_real64
+      do k = 1, n_cand
+        sum_p = sum_p + real(probs(idx(k)), real64)
+      end do
+      p_val = max(1.0e-30_real64, real(probs(int(token_id) + 1), real64) / max(sum_p, 1.0e-30_real64))
       surp = -log(p_val) * INV_LN2
+      if (.not. ieee_is_finite(mirostat_mu)) mirostat_mu = 2.0_real32 * params%mirostat_tau
       mirostat_mu = mirostat_mu - params%mirostat_eta * real(surp - real(params%mirostat_tau, real64), real32)
     end if
 

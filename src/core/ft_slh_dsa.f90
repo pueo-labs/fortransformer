@@ -817,9 +817,13 @@ contains
       state = nxt
     end do
     seed48 = state(1:48)
+    pbytes = 0_int8
     deallocate (pbytes)
 
     call ft_slh_keygen_internal(seed48(1:16), seed48(17:32), seed48(33:48), pk, sk)
+    seed48 = 0_int8
+    state = 0_int8
+    nxt = 0_int8
   end subroutine ft_slh_keygen_from_passphrase
 
   !> Sign a file's FIPS 202 SHA3-512 digest with SLH-DSA-SHAKE-128f.
@@ -884,6 +888,7 @@ contains
     type(ft_status_t), intent(out) :: status
     integer :: n_hex, n_out, i, hi, lo
 
+    out_bytes = 0_int8
     n_hex = len_trim(hex_str)
     n_out = size(out_bytes)
     if (n_hex /= 2 * n_out) then
@@ -894,6 +899,7 @@ contains
       hi = hex_nibble(hex_str(2 * i - 1:2 * i - 1))
       lo = hex_nibble(hex_str(2 * i:2 * i))
       if (hi < 0 .or. lo < 0) then
+        out_bytes = 0_int8
         status = ft_status_err(FT_ERR_FORMAT, "invalid hexadecimal character")
         return
       end if

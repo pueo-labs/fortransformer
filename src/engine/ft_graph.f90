@@ -307,6 +307,13 @@ contains
       if (ios == iostat_end) exit
       if (ios /= 0) exit
       s = trim(raw)
+      do while (len(s) > 0)
+        if (s(len(s):len(s)) == char(13)) then
+          s = trim(s(1:len(s) - 1))
+        else
+          exit
+        end if
+      end do
       if (len(s) == 0) cycle
       if (s(1:1) == '#') cycle
       p1 = index(s, char(9)); if (p1 <= 1) cycle

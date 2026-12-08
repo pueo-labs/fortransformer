@@ -77,6 +77,7 @@ module ft_gguf
   integer(int32), parameter :: FT_GGUF_MAX_DIMS            = 4_int32
   integer(int64), parameter :: FT_GGUF_MAX_KV_COUNT        = 1048576_int64
   integer(int64), parameter :: FT_GGUF_MAX_TENSOR_COUNT    = 1048576_int64
+  integer(int64), parameter :: FT_GGUF_MAX_SHARDS          = 1024_int64
   integer(int64), parameter :: FT_GGUF_MAX_ARRAY_LEN       = 67108864_int64
   integer(int64), parameter :: BOOL_SCAN_CHUNK             = 4096_int64
 
@@ -853,6 +854,10 @@ contains
       status = ft_status_err(FT_ERR_FORMAT, "invalid split.no / split.count range")
       return
     end if
+    if (scnt > FT_GGUF_MAX_SHARDS) then
+      status = ft_status_err(FT_ERR_LIMIT, "split.count exceeds FT_GGUF_MAX_SHARDS")
+      return
+    end if
     if (has_tcnt) then
       if (stcnt < info%tensor_count) then
         status = ft_status_err(FT_ERR_FORMAT, &
@@ -877,9 +882,11 @@ contains
     type(ft_gguf_info_t) :: first
     character(len=:), allocatable :: prefix, shard_path
     character(len=32) :: suffix_buf
-    integer(int64) :: k, total_t, n_shards, idx, t, total_names
+    integer(int64) :: k, total_t, n_shards, idx, t, total_names, next_t
     character(len=FT_GGUF_MAX_TENSOR_NAME_LEN), allocatable :: all_names(:)
     integer(int64), allocatable :: order(:), work(:)
+    integer :: astat
+    logical :: ok_add
 
     call ft_gguf_split_free(split_info)
     call ft_gguf_inspect(path, first, status)
@@ -901,7 +908,13 @@ contains
     end if
 
     split_info%shard_count = n_shards
-    allocate (split_info%shards(n_shards))
+    allocate (split_info%shards(n_shards), stat=astat)
+    if (astat /= 0) then
+      status = ft_status_err(FT_ERR_LIMIT, "out of memory allocating GGUF split shard table")
+      call ft_gguf_free(first)
+      call ft_gguf_split_free(split_info)
+      return
+    end if
     total_t = 0_int64
 
     do k = 1_int64, n_shards
@@ -925,7 +938,14 @@ contains
         return
       end if
 
-      total_t = total_t + split_info%shards(k)%tensor_count
+      call ft_safe_add_i64(total_t, split_info%shards(k)%tensor_count, next_t, ok_add)
+      if (.not. ok_add .or. next_t > FT_GGUF_MAX_TENSOR_COUNT) then
+        status = ft_status_err(FT_ERR_LIMIT, "split GGUF total tensor count exceeds cap")
+        call ft_gguf_free(first)
+        call ft_gguf_split_free(split_info)
+        return
+      end if
+      total_t = next_t
     end do
 
     if (total_t /= first%split_tensors_count) then
@@ -939,7 +959,13 @@ contains
     split_info%total_tensors = total_t
     total_names = total_t
     if (total_names > 1_int64) then
-      allocate (all_names(total_names), order(total_names), work(total_names))
+      allocate (all_names(total_names), order(total_names), work(total_names), stat=astat)
+      if (astat /= 0) then
+        status = ft_status_err(FT_ERR_LIMIT, "out of memory allocating split tensor name table")
+        call ft_gguf_free(first)
+        call ft_gguf_split_free(split_info)
+        return
+      end if
       idx = 0_int64
       do k = 1_int64, n_shards
         do t = 1_int64, split_info%shards(k)%tensor_count
@@ -1578,8 +1604,8 @@ contains
       return
     end if
 
-    allocate (raw(n_bytes))
     if (n_bytes == 0_int64) then
+      allocate (raw(0))
       status = ft_status_ok()
       return
     end if
@@ -1598,6 +1624,7 @@ contains
     integer(int8), allocatable, intent(out) :: raw(:)
     type(ft_status_t), intent(out) :: status
     integer(int64) :: n_bytes, abs_off, end_off
+    integer :: astat
     logical :: ok
 
     if (.not. allocated(info%path) .or. .not. allocated(info%tensors)) then
@@ -1620,7 +1647,11 @@ contains
       return
     end if
 
-    allocate (raw(n_bytes))
+    allocate (raw(n_bytes), stat=astat)
+    if (astat /= 0) then
+      status = ft_status_err(FT_ERR_LIMIT, "out of memory allocating tensor byte buffer")
+      return
+    end if
     if (n_bytes == 0_int64) then
       status = ft_status_ok()
       return
@@ -1672,8 +1703,8 @@ contains
       return
     end if
 
-    allocate (raw(n_bytes))
     if (n_bytes == 0_int64) then
+      allocate (raw(0))
       status = ft_status_ok()
       return
     end if
@@ -1692,6 +1723,7 @@ contains
     integer(int8), allocatable, intent(out) :: raw(:)
     type(ft_status_t), intent(out) :: status
     integer(int64) :: abs_off, slice_off, end_off, t_bytes
+    integer :: astat
     logical :: ok
 
     if (.not. allocated(info%path) .or. .not. allocated(info%tensors)) then
@@ -1724,7 +1756,11 @@ contains
       return
     end if
 
-    allocate (raw(n_bytes))
+    allocate (raw(n_bytes), stat=astat)
+    if (astat /= 0) then
+      status = ft_status_err(FT_ERR_LIMIT, "out of memory allocating tensor slice buffer")
+      return
+    end if
     if (n_bytes == 0_int64) then
       status = ft_status_ok()
       return
@@ -1846,9 +1882,9 @@ contains
     end if
 
     call ft_gguf_get_string(info, "general.architecture", arch, found)
-    if (found) write (unit, '(a,a)') "  architecture   ", arch
+    if (found) write (unit, '(a,a)') "  architecture   ", sanitize_display(arch)
     call ft_gguf_get_string(info, "general.name", mname, found)
-    if (found) write (unit, '(a,a)') "  name           ", mname
+    if (found) write (unit, '(a,a)') "  name           ", sanitize_display(mname)
 
     if (len(arch) > 0) then
       call ft_gguf_get_int64(info, arch // ".context_length", ival, found)
@@ -1884,7 +1920,7 @@ contains
     end if
 
     call ft_gguf_get_string(info, "tokenizer.ggml.model", tok_model, found)
-    if (found) write (unit, '(a,a)') "  tokenizer      ", tok_model
+    if (found) write (unit, '(a,a)') "  tokenizer      ", sanitize_display(tok_model)
     call ft_gguf_get_array_len(info, "tokenizer.ggml.tokens", vocab_len, found)
     if (found) write (unit, '(a,i0)') "  vocab_size     ", vocab_len
 
@@ -1909,7 +1945,7 @@ contains
     do i = 1_int64, info%tensor_count
       tname = ft_ggml_type_name(info%tensors(i)%ggml_type)
       shape_str = format_shape(info%tensors(i)%n_dims, info%tensors(i)%dims)
-      name_col = info%tensors(i)%name
+      name_col = sanitize_display(info%tensors(i)%name)
       shape_col = shape_str
       type_col = tname
       write (unit, '(1x,i6,2x,a26,1x,a16,1x,a6,1x,i12,1x,i12,1x,i12)') &
@@ -1918,6 +1954,20 @@ contains
     end do
     write (unit, '(a)') "============================================================================================"
   end subroutine ft_gguf_print_info
+
+  pure function sanitize_display(s) result(out)
+    character(len=*), intent(in) :: s
+    character(len=len(s)) :: out
+    integer :: i, c
+    do i = 1, len(s)
+      c = iachar(s(i:i))
+      if (c < 32 .or. c == 127) then
+        out(i:i) = '?'
+      else
+        out(i:i) = s(i:i)
+      end if
+    end do
+  end function sanitize_display
 
   pure function format_shape(n_dims, dims) result(text)
     integer(int32), intent(in) :: n_dims

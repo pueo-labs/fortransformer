@@ -243,8 +243,8 @@ contains
     real(real32), intent(in) :: freq_base, yarn_scale
     real(real32), intent(in), optional :: beta_fast, beta_slow, attn_factor
     real(real64), parameter :: TWO_PI = 6.283185307179586476925286766559_real64
-    real(real64) :: sc, bf, bs, af, inv_f, wavelength, rot_count, ramp
-    real(real64) :: eff_inv_f, theta, mscale
+    real(real64) :: sc, bf, bs, af, inv_f, ramp, low_dim, high_dim, denom
+    real(real64) :: eff_inv_f, theta, mscale, log_fb
     integer :: k, n_pairs, octx
 
     if (n_rot < 2) return
@@ -265,18 +265,21 @@ contains
     end if
 
     n_pairs = n_rot / 2
+    ! Peng et al. (2023) Eq. (18)-(21) / llama.cpp ggml_rope_yarn_corr_dims:
+    ! linear ramp in dimension index k-1 between low=floor(corr_dim(bf)) and high=ceil(corr_dim(bs)).
+    log_fb = 2.0_real64 * log(max(real(freq_base, real64), 1.0_real64 + 1.0e-12_real64))
+    low_dim = floor(real(n_rot, real64) * log(real(octx, real64) / (TWO_PI * bf)) / log_fb)
+    high_dim = ceiling(real(n_rot, real64) * log(real(octx, real64) / (TWO_PI * bs)) / log_fb)
+    low_dim = max(0.0_real64, low_dim)
+    high_dim = min(real(n_pairs - 1, real64), high_dim)
+    denom = max(1.0_real64, high_dim - low_dim)
+
     do k = 1, n_pairs
       inv_f = real(freq_base, real64) ** (-real(2 * (k - 1), real64) / real(n_rot, real64))
-      wavelength = TWO_PI / inv_f
-      rot_count = real(octx, real64) / wavelength
       if (sc <= 1.0_real64) then
         eff_inv_f = inv_f
-      else if (rot_count <= bs) then
-        eff_inv_f = inv_f / sc
-      else if (rot_count >= bf) then
-        eff_inv_f = inv_f
       else
-        ramp = (rot_count - bs) / (bf - bs)
+        ramp = 1.0_real64 - max(0.0_real64, min(1.0_real64, (real(k - 1, real64) - low_dim) / denom))
         eff_inv_f = (1.0_real64 - ramp) * (inv_f / sc) + ramp * inv_f
       end if
       theta = real(pos0, real64) * eff_inv_f

@@ -9,6 +9,7 @@
 !>   - Rows without a non-empty parity_status are rejected by ft_bench_print_table.
 !>   - Achieved bandwidth fraction = tg * B(t) / B_mem; intensity = F(t) / B(t).
 module ft_bench
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use ft_kinds, only: int32, int64, real32, real64
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, &
                        FT_ERR_INVALID_ARG, FT_ERR_LIMIT
@@ -375,6 +376,10 @@ contains
     stats%min_tok_s = rates(1)
     stats%max_tok_s = rates(1)
     do i = 1, n_reps
+      if (.not. ieee_is_finite(rates(i))) then
+        status = ft_status_err(FT_ERR_INVALID_ARG, "benchmark rate must be finite")
+        return
+      end if
       if (rates(i) <= 0.0_real64) then
         status = ft_status_err(FT_ERR_INVALID_ARG, "benchmark rate must be strictly positive")
         return
@@ -516,9 +521,10 @@ contains
     type(ft_dist_drift_t), intent(out) :: drift
     integer :: i
     integer(int32) :: r_top1, t_top1
-    real(real32) :: r_m1, t_m1, t_m2
+    real(real32) :: r_m1, t_m1, t_m2, rv, tv
     real(real64) :: d, max_d, sum_sq, dot_uv, norm_u, norm_v, cos_uv
     real(real64) :: max_r, max_t, zr, zt, pr, pt, kl
+    logical :: have_r, have_t, have_t2
 
     drift%label = label
     drift%speedup = speedup
@@ -529,47 +535,63 @@ contains
     dot_uv = 0.0_real64
     norm_u = 0.0_real64
     norm_v = 0.0_real64
-    max_r = real(ref_logits(1), real64)
-    max_t = real(test_logits(1), real64)
-    r_top1 = 0_int32; r_m1 = ref_logits(1)
-    t_top1 = 0_int32; t_m1 = test_logits(1); t_m2 = -huge(1.0_real32)
+    max_r = -huge(1.0_real64)
+    max_t = -huge(1.0_real64)
+    r_top1 = 0_int32; r_m1 = -huge(1.0_real32)
+    t_top1 = 0_int32; t_m1 = -huge(1.0_real32); t_m2 = -huge(1.0_real32)
+    have_r = .false.; have_t = .false.; have_t2 = .false.
 
     do i = 1, n
-      d = real(test_logits(i), real64) - real(ref_logits(i), real64)
+      rv = ref_logits(i)
+      tv = test_logits(i)
+      if (.not. ieee_is_finite(rv)) rv = 0.0_real32
+      if (.not. ieee_is_finite(tv)) tv = 0.0_real32
+      d = real(tv, real64) - real(rv, real64)
       if (abs(d) > max_d) max_d = abs(d)
       sum_sq = sum_sq + d * d
-      dot_uv = dot_uv + real(ref_logits(i), real64) * real(test_logits(i), real64)
-      norm_u = norm_u + real(ref_logits(i), real64) * real(ref_logits(i), real64)
-      norm_v = norm_v + real(test_logits(i), real64) * real(test_logits(i), real64)
-      if (real(ref_logits(i), real64) > max_r) max_r = real(ref_logits(i), real64)
-      if (real(test_logits(i), real64) > max_t) max_t = real(test_logits(i), real64)
-      if (ref_logits(i) > r_m1) then
-        r_m1 = ref_logits(i); r_top1 = int(i - 1, int32)
+      dot_uv = dot_uv + real(rv, real64) * real(tv, real64)
+      norm_u = norm_u + real(rv, real64) * real(rv, real64)
+      norm_v = norm_v + real(tv, real64) * real(tv, real64)
+      if (.not. have_r .or. real(rv, real64) > max_r) then
+        max_r = real(rv, real64)
       end if
-      if (i > 1) then
-        if (test_logits(i) > t_m1) then
-          t_m2 = t_m1; t_m1 = test_logits(i); t_top1 = int(i - 1, int32)
-        else if (test_logits(i) > t_m2) then
-          t_m2 = test_logits(i)
-        end if
+      if (.not. have_t .or. real(tv, real64) > max_t) then
+        max_t = real(tv, real64)
+      end if
+      if (.not. have_r .or. rv > r_m1) then
+        r_m1 = rv; r_top1 = int(i - 1, int32); have_r = .true.
+      end if
+      if (.not. have_t) then
+        t_m1 = tv; t_top1 = int(i - 1, int32); have_t = .true.
+      else if (tv > t_m1) then
+        t_m2 = t_m1; have_t2 = .true.
+        t_m1 = tv; t_top1 = int(i - 1, int32)
+      else if (.not. have_t2 .or. tv > t_m2) then
+        t_m2 = tv; have_t2 = .true.
       end if
     end do
 
     zr = 0.0_real64; zt = 0.0_real64
     do i = 1, n
-      zr = zr + exp(real(ref_logits(i), real64) - max_r)
-      zt = zt + exp(real(test_logits(i), real64) - max_t)
+      rv = ref_logits(i); if (.not. ieee_is_finite(rv)) rv = -huge(1.0_real32) * 0.5_real32
+      tv = test_logits(i); if (.not. ieee_is_finite(tv)) tv = -huge(1.0_real32) * 0.5_real32
+      zr = zr + exp(max(-700.0_real64, real(rv, real64) - max_r))
+      zt = zt + exp(max(-700.0_real64, real(tv, real64) - max_t))
     end do
     kl = 0.0_real64
-    do i = 1, n
-      pr = exp(real(ref_logits(i), real64) - max_r) / zr
-      if (pr > 1.0e-30_real64) then
-        pt = exp(real(test_logits(i), real64) - max_t) / zt
-        if (pt > 1.0e-300_real64) then
-          kl = kl + pr * log(pr / pt)
+    if (zr > 0.0_real64 .and. zt > 0.0_real64) then
+      do i = 1, n
+        rv = ref_logits(i); if (.not. ieee_is_finite(rv)) rv = -huge(1.0_real32) * 0.5_real32
+        tv = test_logits(i); if (.not. ieee_is_finite(tv)) tv = -huge(1.0_real32) * 0.5_real32
+        pr = exp(max(-700.0_real64, real(rv, real64) - max_r)) / zr
+        if (pr > 1.0e-30_real64) then
+          pt = exp(max(-700.0_real64, real(tv, real64) - max_t)) / zt
+          if (pt > 1.0e-300_real64) then
+            kl = kl + pr * log(pr / pt)
+          end if
         end if
-      end if
-    end do
+      end do
+    end if
 
     if (norm_u > 0.0_real64 .and. norm_v > 0.0_real64) then
       cos_uv = dot_uv / (sqrt(norm_u) * sqrt(norm_v))
@@ -582,7 +604,11 @@ contains
     drift%one_minus_cos = max(0.0_real64, 1.0_real64 - cos_uv)
     drift%kl_div        = max(0.0_real64, kl)
     drift%top1_id       = t_top1
-    drift%margin        = t_m1 - t_m2
+    if (have_t2) then
+      drift%margin      = t_m1 - t_m2
+    else
+      drift%margin      = huge(1.0_real32)
+    end if
     drift%top1_match    = (t_top1 == r_top1)
   end subroutine ft_compute_logit_drift
 
@@ -599,7 +625,8 @@ contains
     write (unit, '(a)') "  path          max|dlogit|  RMS(dlogit)  1-cos      KL(p||q)   top1   margin  speedup"
     write (unit, '(a)') "--------------------------------------------------------------------------------"
     do i = 1, n_rows
-      lbl = drifts(i)%label
+      lbl = "unknown"
+      if (allocated(drifts(i)%label)) lbl = drifts(i)%label
       if (drifts(i)%top1_match) then
         tag = "MATCH"
       else

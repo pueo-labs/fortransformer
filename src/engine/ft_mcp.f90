@@ -17,7 +17,8 @@ module ft_mcp
   use ft_rng, only: ft_rng_t, ft_rng_seed
   use ft_sampler, only: ft_sampler_params_t, ft_sampler_default
   use ft_forward, only: ft_gen_stats_t, ft_prefill_ref, ft_generate_sampled_ref
-  use ft_eval, only: ft_prob_summary_t, ft_eval_probs, ft_json_escape, ft_json_real64
+  use ft_eval, only: ft_prob_summary_t, ft_eval_probs, ft_json_escape, ft_json_real64, &
+                     ft_json_extract_string, ft_json_extract_id
   use ft_agent, only: ft_context_t, ft_agent_result_t, ft_calc_eval, &
                       ft_context_init, ft_agent_run
   use ft_team, only: ft_team_result_t, ft_team_run, ft_team_format_json
@@ -39,51 +40,16 @@ module ft_mcp
 
 contains
 
-  pure subroutine extract_json_str(js, key, val, found)
+  pure subroutine extract_json_str(js, key, val, found, target_depth)
     character(len=*), intent(in) :: js, key
     character(len=:), allocatable, intent(out) :: val
     logical, intent(out) :: found
-    character(len=:), allocatable :: needle
-    integer :: p, c, i, n
-
-    found = .false.
-    val = ""
-    needle = '"' // trim(key) // '"'
-    p = index(js, needle)
-    if (p <= 0) return
-    n = len(js)
-    c = index(js(p + len(needle):n), ':')
-    if (c <= 0) return
-    i = p + len(needle) + c
-    do while (i <= n)
-      if (js(i:i) /= ' ' .and. js(i:i) /= char(9)) exit
-      i = i + 1
-    end do
-    if (i > n) return
-    if (js(i:i) /= '"') return
-    i = i + 1
-    do while (i <= n)
-      if (js(i:i) == '"') then
-        found = .true.
-        return
-      end if
-      if (js(i:i) == '\' .and. i + 1 <= n) then
-        i = i + 1
-        select case (js(i:i))
-        case ('n')
-          val = val // new_line('a')
-        case ('r')
-          val = val // char(13)
-        case ('t')
-          val = val // char(9)
-        case default
-          val = val // js(i:i)
-        end select
-      else
-        val = val // js(i:i)
-      end if
-      i = i + 1
-    end do
+    integer, intent(in), optional :: target_depth
+    if (present(target_depth)) then
+      call ft_json_extract_string(js, key, val, found, target_depth=target_depth)
+    else
+      call ft_json_extract_string(js, key, val, found)
+    end if
   end subroutine extract_json_str
 
   !> Extract raw JSON-RPC "id" token (either integer, quoted string, or null).
@@ -91,72 +57,8 @@ contains
     character(len=*), intent(in) :: js
     character(len=:), allocatable, intent(out) :: id_raw
     logical, intent(out) :: found
-    integer :: p, c, i, j, n
-
-    found = .false.
-    id_raw = "null"
-    p = index(js, '"id"')
-    if (p <= 0) return
-    n = len(js)
-    c = index(js(p + 4:n), ':')
-    if (c <= 0) return
-    i = p + 4 + c
-    do while (i <= n)
-      if (js(i:i) /= ' ' .and. js(i:i) /= char(9)) exit
-      i = i + 1
-    end do
-    if (i > n) return
-    if (js(i:i) == '"') then
-      j = i + 1
-      do while (j <= n)
-        if (iachar(js(j:j)) < 32) return
-        if (js(j:j) == '\') then
-          if (j + 1 > n) return
-          j = j + 2
-        else if (js(j:j) == '"') then
-          id_raw = '"' // ft_json_escape(js(i + 1:j - 1)) // '"'
-          found = .true.
-          return
-        else
-          j = j + 1
-        end if
-      end do
-    else
-      j = i
-      do while (j <= n)
-        if (js(j:j) == ',' .or. js(j:j) == '}' .or. js(j:j) == ' ' .or. js(j:j) == char(9)) exit
-        j = j + 1
-      end do
-      if (j > i) then
-        if (is_valid_json_id_token(js(i:j - 1))) then
-          id_raw = js(i:j - 1)
-          found = .true.
-        end if
-      end if
-    end if
+    call ft_json_extract_id(js, id_raw, found)
   end subroutine extract_json_id
-
-  pure logical function is_valid_json_id_token(tok) result(ok)
-    character(len=*), intent(in) :: tok
-    integer :: k, n, start_k
-    character(len=1) :: ch
-
-    ok = .false.
-    n = len(tok)
-    if (n <= 0 .or. n > 20) return
-    if (tok == "null") then
-      ok = .true.
-      return
-    end if
-    start_k = 1
-    if (tok(1:1) == '-') start_k = 2
-    if (start_k > n) return
-    do k = start_k, n
-      ch = tok(k:k)
-      if (ch < '0' .or. ch > '9') return
-    end do
-    ok = .true.
-  end function is_valid_json_id_token
 
   pure function mcp_ok_envelope(id_raw, result_json) result(out)
     character(len=*), intent(in) :: id_raw, result_json
@@ -187,8 +89,8 @@ contains
 
   pure logical function safe_rel_path(p)
     character(len=*), intent(in) :: p
-    character(len=:), allocatable :: trimmed, base_l
-    integer :: i, c, n, slash_p, dot_p
+    character(len=:), allocatable :: trimmed, seg_l
+    integer :: i, c, n, seg_s, seg_e, dot_p
     safe_rel_path = .false.
     n = len_trim(p)
     if (n == 0) return
@@ -196,25 +98,36 @@ contains
     trimmed = p(1:n)
     if (index(trimmed, "..") > 0 .or. index(trimmed, "\") > 0 .or. index(trimmed, ":") > 0) return
     if (trimmed(1:1) == "/" .or. trimmed(1:1) == "~") return
+    if (trimmed(n:n) == "/" .or. index(trimmed, "//") > 0) return
     do i = 1, n
       c = iachar(trimmed(i:i))
       if (c < 32 .or. c == 127) return
     end do
-    slash_p = index(trimmed, "/", back=.true.)
-    base_l = trimmed(slash_p + 1:n)
-    do i = 1, len(base_l)
-      c = iachar(base_l(i:i))
-      if (c >= 65 .and. c <= 90) base_l(i:i) = achar(c + 32)
+    seg_s = 1
+    do while (seg_s <= n)
+      seg_e = index(trimmed(seg_s:n), "/")
+      if (seg_e > 0) then
+        seg_e = seg_s + seg_e - 2
+      else
+        seg_e = n
+      end if
+      if (seg_e < seg_s) return
+      seg_l = trimmed(seg_s:seg_e)
+      do i = 1, len(seg_l)
+        c = iachar(seg_l(i:i))
+        if (c >= 65 .and. c <= 90) seg_l(i:i) = achar(c + 32)
+      end do
+      dot_p = index(seg_l, ".")
+      if (dot_p > 1) seg_l = seg_l(1:dot_p - 1)
+      if (seg_l == "con" .or. seg_l == "prn" .or. seg_l == "aux" .or. seg_l == "nul" .or. &
+          seg_l == "com1" .or. seg_l == "com2" .or. seg_l == "com3" .or. &
+          seg_l == "com4" .or. seg_l == "com5" .or. seg_l == "com6" .or. &
+          seg_l == "com7" .or. seg_l == "com8" .or. seg_l == "com9" .or. &
+          seg_l == "lpt1" .or. seg_l == "lpt2" .or. seg_l == "lpt3" .or. &
+          seg_l == "lpt4" .or. seg_l == "lpt5" .or. seg_l == "lpt6" .or. &
+          seg_l == "lpt7" .or. seg_l == "lpt8" .or. seg_l == "lpt9") return
+      seg_s = seg_e + 2
     end do
-    dot_p = index(base_l, ".")
-    if (dot_p > 1) base_l = base_l(1:dot_p - 1)
-    if (base_l == "con" .or. base_l == "prn" .or. base_l == "aux" .or. base_l == "nul" .or. &
-        base_l == "com1" .or. base_l == "com2" .or. base_l == "com3" .or. &
-        base_l == "com4" .or. base_l == "com5" .or. base_l == "com6" .or. &
-        base_l == "com7" .or. base_l == "com8" .or. base_l == "com9" .or. &
-        base_l == "lpt1" .or. base_l == "lpt2" .or. base_l == "lpt3" .or. &
-        base_l == "lpt4" .or. base_l == "lpt5" .or. base_l == "lpt6" .or. &
-        base_l == "lpt7" .or. base_l == "lpt8" .or. base_l == "lpt9") return
     safe_rel_path = .true.
   end function safe_rel_path
 
@@ -277,6 +190,13 @@ contains
     reply = ""
     has_reply = .false.
     s = trim(adjustl(line))
+    do while (len(s) > 0)
+      if (s(len(s):len(s)) == char(13) .or. s(len(s):len(s)) == char(10)) then
+        s = trim(s(1:len(s) - 1))
+      else
+        exit
+      end if
+    end do
     if (len(s) == 0) return
 
     if (s(1:1) /= '{' .or. s(len(s):len(s)) /= '}') then
@@ -286,7 +206,7 @@ contains
     end if
 
     call extract_json_id(s, id_raw, has_id)
-    call extract_json_str(s, "method", method, has_m)
+    call extract_json_str(s, "method", method, has_m, target_depth=1)
     if (.not. has_m) then
       if (has_id) then
         reply = mcp_err_envelope(id_raw, -32600, "Invalid Request: missing method")
@@ -402,7 +322,7 @@ contains
       end if
 
     case ("tools/call")
-      call extract_json_str(s, "name", tname, f_t)
+      call extract_json_str(s, "name", tname, f_t, target_depth=2)
       if (.not. f_t) then
         reply = mcp_err_envelope(id_raw, -32602, "Invalid params: missing tool name")
         return
@@ -541,7 +461,11 @@ contains
         end if
         call ft_tokenizer_detokenize(model%tok, gids, out_txt, st)
         deallocate (gids)
-        reply = mcp_ok_envelope(id_raw, mcp_tool_result(out_txt, .false.))
+        if (.not. ft_is_ok(st)) then
+          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
+        else
+          reply = mcp_ok_envelope(id_raw, mcp_tool_result(out_txt, .false.))
+        end if
 
       case ("eval_probs")
         if (.not. has_m_loaded) then
@@ -638,7 +562,12 @@ contains
     eof = .false.
     too_long = .false.
     do
+      sz = 0
       read (input_unit, '(a)', advance='no', size=sz, iostat=ios) chunk
+      if (ios /= 0 .and. ios /= iostat_eor .and. ios /= iostat_end) then
+        eof = .true.
+        return
+      end if
       if (sz > 0) then
         if (len(line) + sz <= max_bytes) then
           line = line // chunk(1:sz)
@@ -650,9 +579,6 @@ contains
         return
       else if (ios == iostat_end) then
         if (len(line) == 0) eof = .true.
-        return
-      else if (ios /= 0) then
-        eof = .true.
         return
       end if
     end do

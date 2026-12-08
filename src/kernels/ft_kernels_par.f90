@@ -13,7 +13,7 @@
 !>   - GPU-coalesced repacked layout W_gpu(n_out, n_in) lets adjacent `do concurrent`
 !>     threads coalesce memory loads while staying bit-identical to CPU W(n_in, n_out).
 module ft_kernels_par
-  use, intrinsic :: ieee_arithmetic, only: ieee_rint
+  use, intrinsic :: ieee_arithmetic, only: ieee_rint, ieee_is_finite
   use ft_kinds, only: int8, int16, int32, int64, real32, real64
   use ft_bytes, only: ft_decode_u32
   use ft_f16, only: ft_f16_decode_bytes, ft_bf16_decode_bytes, &
@@ -602,6 +602,7 @@ contains
     real(real32) :: inv_sqrt_d, vmax, inv_sum, v0, v1, v2, v3, p01, p23, prod
     real(real64) :: acc, sum_d
 
+    if (n_pos <= 0 .or. n_heads <= 0 .or. n_kv_heads <= 0 .or. d_h <= 0) return
     t0 = 1
     if (present(win_start)) t0 = max(1, min(n_pos, win_start))
     n_win = n_pos - t0 + 1
@@ -682,6 +683,7 @@ contains
     real(real32) :: inv_sqrt_d, vmax, inv_sum, v0, v1, v2, v3, p01, p23, prod, kv_val
     real(real64) :: acc, sum_d
 
+    if (n_pos <= 0 .or. n_heads <= 0 .or. n_kv_heads <= 0 .or. d_h <= 0) return
     t0 = 1
     if (present(win_start)) t0 = max(1, min(n_pos, win_start))
     n_win = n_pos - t0 + 1
@@ -1700,13 +1702,18 @@ contains
       end do
       d = amax / 127.0_real32
       act_sc(b) = ft_f16_bits_to_f32_fast(ft_f32_to_f16_bits(d))
-      if (d > tiny(1.0_real32) .and. amax <= huge(1.0_real32)) then
+      if (d > tiny(1.0_real32) .and. ieee_is_finite(d)) then
         id = 1.0_real32 / d
         do i = 1, FT_QK8_0
-          qv = max(-127, min(127, nint(v(i) * id)))
+          if (ieee_is_finite(v(i))) then
+            qv = max(-127, min(127, nint(v(i) * id)))
+          else
+            qv = 0
+          end if
           act_q(base + i) = int(qv, int8)
         end do
       else
+        act_sc(b) = 0.0_real32
         act_q(base + 1:base + FT_QK8_0) = 0_int8
       end if
     end do
@@ -1749,7 +1756,7 @@ contains
         end if
       end do
       bs_base = (b - 1) * 16
-      if (amax <= tiny(1.0_real32) * 127.0_real32 .or. amax > huge(1.0_real32)) then
+      if (amax <= tiny(1.0_real32) * 127.0_real32 .or. .not. ieee_is_finite(amax)) then
         act_sc(b) = 0.0_real32
         act_q(base + 1:base + FT_QK_K) = 0_int8
         act_bs(bs_base + 1:bs_base + 16) = 0_int32
@@ -1759,7 +1766,11 @@ contains
         do g = 0, 15
           bsum = 0_int32
           do i = 1, 16
-            qv = max(-128, min(127, int(ieee_rint(v(g * 16 + i) * iscale))))
+            if (ieee_is_finite(v(g * 16 + i))) then
+              qv = max(-128, min(127, int(ieee_rint(v(g * 16 + i) * iscale))))
+            else
+              qv = 0
+            end if
             act_q(base + g * 16 + i) = int(qv, int8)
             bsum = bsum + int(qv, int32)
           end do

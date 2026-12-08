@@ -32,6 +32,7 @@ fortransformer/
       ft_math_portable.f90     # <= 1 ulp portable exp / SiLU / SwiGLU / softmax
     format/
       ft_gguf.f90              # GGUF v3 header, metadata, tensor table, split & 3D MoE loader
+      ft_safetensors.f90       # Safetensors v1 binary inspector & F32/F16/BF16/F64 stream reader
       ft_utf8.f90              # Reference lead-byte UTF-8 table + strict decoder
       ft_bpe.f90               # Byte-level BPE pre-tokenizers and merge scanner
       ft_tokenizer.f90         # K16: SentencePiece & BPE tokenizers + UTF-8 streaming detok
@@ -42,6 +43,7 @@ fortransformer/
       ft_kquants_ref.f90       # K6: Q4_K, Q5_K, Q6_K, Q8_K super-block kernels
       ft_kernels_opt.f90       # Optimized CPU kernels (L1-tiled int8 K-quants, blocked matvec)
       ft_kernels_par.f90       # Multi-core do concurrent drivers, operator fusion, Q8_0 KV (zero pragmas)
+      ft_deltanet.f90          # Gated DeltaNet O(1)-memory recurrent attention & causal conv1d
     engine/
       ft_kv_cache.f90          # K10: F32 / F16 / Q8_0 KV cache, FTKV0001 snapshots, SHA3-256 radix cache
       ft_model.f90             # Dense & Sparse MoE model weights, YaRN config, persistent stream loader
@@ -73,8 +75,8 @@ fortransformer/
     verify_oracle.sh           # Development-time Linux llama.cpp R2 oracle verifier
   test/
     check.f90                  # Offline smoke and unit test driver (zero dependencies)
-    test_language_rule.f90     # 100% Fortran static checker enforcing the language rule (73 files)
-    test_*.f90                 # 28 additional offline test suites (30 total: parity, PQC, MoE, Wave 15-17, fuzz)
+    test_language_rule.f90     # 100% Fortran static checker enforcing the language rule (77 files)
+    test_*.f90                 # 29 additional offline test suites (31 total: parity, PQC, MoE, Wave 15-18, fuzz)
   docs/
     spikes/                    # Standalone Fortran 2018 spikes (coarray_tp_spike.f90, gpu_offload_spike.f90)
     *.md                       # Design, math, research, parity, guide, heritage, benchmarks, screenshots
@@ -90,9 +92,9 @@ Dependencies flow strictly downward from Layer 5 to Layer 0. No circular depende
 flowchart TD
   CLI["app/main.f90 (CLI)"] --> FACADE["fortransformer (Public API)"]
   FACADE --> ENGINE["Layer 3: ft_model, ft_kv_cache, ft_forward, ft_sampler, ft_speculative, ft_constrained, ft_agent, ft_team, ft_graph, ft_pi, ft_mcp, ft_a2a"]
-  FACADE --> FORMAT["Layer 1: ft_gguf, ft_utf8, ft_bpe, ft_tokenizer, ft_chat"]
+  FACADE --> FORMAT["Layer 1: ft_gguf, ft_safetensors, ft_utf8, ft_bpe, ft_tokenizer, ft_chat"]
   FACADE --> VERIFY["Layer 4: ft_parity, ft_bench, ft_eval, ft_fixture_gen, ft_terminal_svg"]
-  ENGINE --> KERNELS["Layer 2: ft_kernels_ref, ft_quant_ref, ft_kquants_ref, ft_kernels_opt, ft_kernels_par"]
+  ENGINE --> KERNELS["Layer 2: ft_kernels_ref, ft_quant_ref, ft_kquants_ref, ft_kernels_opt, ft_kernels_par, ft_deltanet"]
   ENGINE --> FORMAT
   VERIFY --> FORMAT
   VERIFY --> ENGINE
