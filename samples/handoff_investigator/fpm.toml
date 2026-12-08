@@ -1,0 +1,27 @@
+name = "handoff_investigator"
+version = "0.1.0"
+license = "Apache-2.0"
+description = "Offline Fortran 2018 maintenance handoff investigator: BM25 retrieval, provenance-backed typed graph, versioned journaled agent loop, and verifiable citation harness (Issue #53)."
+
+[dependencies]
+fortransformer = { path = "../.." }
+
+[build]
+auto-executables = true
+auto-tests = true
+
+[install]
+library = false
+
+[fortran]
+implicit-typing = false
+implicit-external = false
+source-form = "free"
+
+[features]
+strict.gfortran.flags = "-std=f2018 -Wall -Wextra -Wimplicit-interface -Wunused -Werror"
+release.gfortran.flags = "-std=f2018 -O3 -Wall -Wextra"
+
+[profiles]
+strict = ["strict"]
+release = ["release"]
