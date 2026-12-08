@@ -49,6 +49,7 @@ Compiled from **100% unchanged standard Fortran 2018 source** using compile-only
 | `Qwen3-1.7B-Q4_K_M.gguf` (Dec 3, 2026, 2.03B) | 1101.5 | 3.10 | **8.1 +- 0.2** | **9.8 +- 0.1** | 8.97 / **10.91** | `flang 23` 16T (`Q4_K`/`Q6_K`) | PASS (T3; `pos=0` & `l0..5` exact) |
 | `OLMo-2-0425-1B-Instruct-Q4_K_M.gguf` (AllenAI, 1.48B `olmo2`) | 816.4 | 3.09 | **9.2 +- 1.1** | **10.9 +- 0.8** | 7.65 / **9.07** | `flang 23` 16T (post-norm + full QK-Norm) | PASS (T3; 10/10 exact to `0.289` tie) |
 | `SwitchXL-Think-SmolLM3-3B.Q4_K_M.gguf` (Dec 5, 2026, 3.08B NoPE) | 1907.5 | 3.22 | **3.7 +- 0.5** | **5.0 +- 1.2** | 7.12 / **9.52** | `flang 23` 16T (`smollm3` NoPE) | PASS (16/16 exact vs R2) |
+| `OLMoE-1B-7B-0125-Instruct-Q4_K_M.gguf` (AllenAI, 6.92B / 1.18B active MoE) | 740.7 (active) | 3.14 | **8.9 +- 1.9** | **8.9 +- 2.2** | 6.71 / **6.71** | `flang 23` 16T (`olmoe` 64 experts top-8) | PASS (T3; 9/9 exact to `0.0158` tie) |
 
 **Scaling progression on `Qwen3-0.6B-Q4_K_M` (`flang 23.1.7`, `pp32` / `tg32`):** `1T = 3.8 / 4.0`, `4T = 10.4 / 11.7`, `8T = 16.6 / 17.0`, `16T = 20.7 / 19.8 tok/s` (`5.0x` multi-core scaling on top of the `2.1x` single-core SIMD lift).
 

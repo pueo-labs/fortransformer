@@ -38,9 +38,9 @@ module ft_forward
                             ft_matmul_q8_0_dc, ft_matmul_q4_0_dc, ft_matmul_q5_0_dc, &
                             ft_matmul_q4_k_dc, ft_matmul_q5_k_dc, ft_matmul_q6_k_dc, &
                             ft_attention_gqa_f32_dc, ft_attention_gqa_f16kv_dc
-  use ft_math_portable, only: ft_swiglu_portable, ft_attention_gqa_portable
+  use ft_math_portable, only: ft_exp_portable, ft_swiglu_portable, ft_attention_gqa_portable
   use ft_kv_cache, only: FT_KV_F16, ft_kv_cache_t, ft_kv_cache_store
-  use ft_model, only: ft_model_t, ft_weight_2d_t, ft_workspace_t
+  use ft_model, only: ft_hparams_t, ft_layer_t, ft_model_t, ft_weight_2d_t, ft_workspace_t
   use ft_tokenizer, only: ft_detok_stream_t, ft_detok_stream_init, ft_detok_stream_push, &
                           ft_detok_stream_flush, ft_tokenizer_is_eog
   use ft_rng, only: ft_rng_t
@@ -345,59 +345,67 @@ contains
       end if
       if (do_dump) call dump_op(du, "ffn_norm", l - 1, pos0, ws%xb, d)
 
-      ! K4/K6: gate and up projections + optional biases + K11 SwiGLU + K4/K6 down projection
-      tg = ggml_to_qt(model%layers(l)%wgate%ggml_type)
-      tu = ggml_to_qt(model%layers(l)%wup%ggml_type)
-      if (do_par .and. model%layers(l)%wgate%ggml_type == GGML_TYPE_F32 .and. &
-          model%layers(l)%wup%ggml_type == GGML_TYPE_F32) then
-        call ft_matvec_gate_up_f32_dc(ws%hb, ws%hb2, &
-                                      model%layers(l)%wgate%f32, model%layers(l)%wup%f32, ws%xb)
-      else if (do_par .and. tg > 0 .and. tu > 0 .and. &
-               (model%layers(l)%wgate%is_le .eqv. model%layers(l)%wup%is_le)) then
-        if (needs_q8_0(tg) .or. needs_q8_0(tu)) then
-          call ft_quantize_q8_0_ref(ws%xb, d, ws%act_q8_scales, ws%act_q8_vals)
+      ! K4/K6: dense FFN or Sparse MoE FFN (OLMoE / Qwen3-MoE)
+      if (model%layers(l)%is_moe) then
+        call moe_ffn_token(model%layers(l), model%hp, ws%xb, ws%xb2, ws, do_opt, do_par, do_det)
+        if (allocated(model%layers(l)%ffn_post_norm)) then
+          call rmsnorm_inplace(ws%xb2, d, model%layers(l)%ffn_post_norm, model%hp%rms_eps)
         end if
-        if (needs_q8_k(tg) .or. needs_q8_k(tu)) then
-          call ft_quantize_q8_k_ref(ws%xb, d, ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums)
-        end if
-        call ft_matvec_gate_up_q_dc(ws%hb, ws%hb2, &
-                                    model%layers(l)%wgate%raw, model%layers(l)%wup%raw, &
-                                    tg, tu, d, n_ff, model%layers(l)%wgate%is_le, ws%xb, &
-                                    ws%act_q8_scales, ws%act_q8_vals, &
-                                    ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums)
+        if (do_dump) call dump_op(du, "ffn_moe_out", l - 1, pos0, ws%xb2, d)
       else
-        if (needs_q8_0(tg) .or. needs_q8_0(tu)) then
-          call ft_quantize_q8_0_ref(ws%xb, d, ws%act_q8_scales, ws%act_q8_vals)
+        tg = ggml_to_qt(model%layers(l)%wgate%ggml_type)
+        tu = ggml_to_qt(model%layers(l)%wup%ggml_type)
+        if (do_par .and. model%layers(l)%wgate%ggml_type == GGML_TYPE_F32 .and. &
+            model%layers(l)%wup%ggml_type == GGML_TYPE_F32) then
+          call ft_matvec_gate_up_f32_dc(ws%hb, ws%hb2, &
+                                        model%layers(l)%wgate%f32, model%layers(l)%wup%f32, ws%xb)
+        else if (do_par .and. tg > 0 .and. tu > 0 .and. &
+                 (model%layers(l)%wgate%is_le .eqv. model%layers(l)%wup%is_le)) then
+          if (needs_q8_0(tg) .or. needs_q8_0(tu)) then
+            call ft_quantize_q8_0_ref(ws%xb, d, ws%act_q8_scales, ws%act_q8_vals)
+          end if
+          if (needs_q8_k(tg) .or. needs_q8_k(tu)) then
+            call ft_quantize_q8_k_ref(ws%xb, d, ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums)
+          end if
+          call ft_matvec_gate_up_q_dc(ws%hb, ws%hb2, &
+                                      model%layers(l)%wgate%raw, model%layers(l)%wup%raw, &
+                                      tg, tu, d, n_ff, model%layers(l)%wgate%is_le, ws%xb, &
+                                      ws%act_q8_scales, ws%act_q8_vals, &
+                                      ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums)
+        else
+          if (needs_q8_0(tg) .or. needs_q8_0(tu)) then
+            call ft_quantize_q8_0_ref(ws%xb, d, ws%act_q8_scales, ws%act_q8_vals)
+          end if
+          if (needs_q8_k(tg) .or. needs_q8_k(tu)) then
+            call ft_quantize_q8_k_ref(ws%xb, d, ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums)
+          end if
+          call matvec_weight_prequant(ws%hb, model%layers(l)%wgate, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
+                                      ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
+          call matvec_weight_prequant(ws%hb2, model%layers(l)%wup, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
+                                      ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
         end if
-        if (needs_q8_k(tg) .or. needs_q8_k(tu)) then
-          call ft_quantize_q8_k_ref(ws%xb, d, ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums)
+        if (allocated(model%layers(l)%bgate)) call ft_bias_add_f32_ref(ws%hb, model%layers(l)%bgate, n_ff)
+        if (allocated(model%layers(l)%bup)) call ft_bias_add_f32_ref(ws%hb2, model%layers(l)%bup, n_ff)
+        if (do_dump) then
+          call dump_op(du, "ffn_gate", l - 1, pos0, ws%hb, n_ff)
+          call dump_op(du, "ffn_up", l - 1, pos0, ws%hb2, n_ff)
         end if
-        call matvec_weight_prequant(ws%hb, model%layers(l)%wgate, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
-                                    ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
-        call matvec_weight_prequant(ws%hb2, model%layers(l)%wup, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
-                                    ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
-      end if
-      if (allocated(model%layers(l)%bgate)) call ft_bias_add_f32_ref(ws%hb, model%layers(l)%bgate, n_ff)
-      if (allocated(model%layers(l)%bup)) call ft_bias_add_f32_ref(ws%hb2, model%layers(l)%bup, n_ff)
-      if (do_dump) then
-        call dump_op(du, "ffn_gate", l - 1, pos0, ws%hb, n_ff)
-        call dump_op(du, "ffn_up", l - 1, pos0, ws%hb2, n_ff)
-      end if
 
-      if (do_det) then
-        call ft_swiglu_portable(ws%hb_out, ws%hb, ws%hb2, n_ff)
-      else
-        call ft_swiglu_f32_ref(ws%hb_out, ws%hb, ws%hb2, n_ff)
-      end if
-      if (do_dump) call dump_op(du, "ffn_swiglu", l - 1, pos0, ws%hb_out, n_ff)
+        if (do_det) then
+          call ft_swiglu_portable(ws%hb_out, ws%hb, ws%hb2, n_ff)
+        else
+          call ft_swiglu_f32_ref(ws%hb_out, ws%hb, ws%hb2, n_ff)
+        end if
+        if (do_dump) call dump_op(du, "ffn_swiglu", l - 1, pos0, ws%hb_out, n_ff)
 
-      call matvec_weight_dispatch(ws%xb2, model%layers(l)%wdown, ws%hb_out, ws%act_q8_scales, ws%act_q8_vals, &
-                                  ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
-      if (allocated(model%layers(l)%bdown)) call ft_bias_add_f32_ref(ws%xb2, model%layers(l)%bdown, d)
-      if (allocated(model%layers(l)%ffn_post_norm)) then
-        call rmsnorm_inplace(ws%xb2, d, model%layers(l)%ffn_post_norm, model%hp%rms_eps)
+        call matvec_weight_dispatch(ws%xb2, model%layers(l)%wdown, ws%hb_out, ws%act_q8_scales, ws%act_q8_vals, &
+                                    ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
+        if (allocated(model%layers(l)%bdown)) call ft_bias_add_f32_ref(ws%xb2, model%layers(l)%bdown, d)
+        if (allocated(model%layers(l)%ffn_post_norm)) then
+          call rmsnorm_inplace(ws%xb2, d, model%layers(l)%ffn_post_norm, model%hp%rms_eps)
+        end if
+        if (do_dump) call dump_op(du, "ffn_out", l - 1, pos0, ws%xb2, d)
       end if
-      if (do_dump) call dump_op(du, "ffn_out", l - 1, pos0, ws%xb2, d)
 
       ! K12: residual
       call ft_residual_add_f32_ref(ws%x, ws%xb2, d)
@@ -804,41 +812,52 @@ contains
           end if
         end do
 
-        ! Quantize chunk once for Gate + Up
-        tg = ggml_to_qt(model%layers(l)%wgate%ggml_type)
-        tu = ggml_to_qt(model%layers(l)%wup%ggml_type)
-        if (needs_q8_0(tg) .or. needs_q8_0(tu)) then
+        if (model%layers(l)%is_moe) then
           do t = 1, nb
-            call ft_quantize_q8_0_ref(xb_blk(:, t), d, q8_sc(:, t), q8_q(:, t))
+            call moe_ffn_token(model%layers(l), model%hp, xb_blk(:, t), xb2_blk(:, t), &
+                               ws, do_opt, do_par, do_det)
+            if (allocated(model%layers(l)%ffn_post_norm)) then
+              call rmsnorm_inplace(xb2_blk(:, t), d, model%layers(l)%ffn_post_norm, model%hp%rms_eps)
+            end if
+            call ft_residual_add_f32_ref(x_blk(:, t), xb2_blk(:, t), d)
+          end do
+        else
+          ! Quantize chunk once for Gate + Up
+          tg = ggml_to_qt(model%layers(l)%wgate%ggml_type)
+          tu = ggml_to_qt(model%layers(l)%wup%ggml_type)
+          if (needs_q8_0(tg) .or. needs_q8_0(tu)) then
+            do t = 1, nb
+              call ft_quantize_q8_0_ref(xb_blk(:, t), d, q8_sc(:, t), q8_q(:, t))
+            end do
+          end if
+          if (needs_q8_k(tg) .or. needs_q8_k(tu)) then
+            do t = 1, nb
+              call ft_quantize_q8_k_ref(xb_blk(:, t), d, qk_sc(:, t), qk_q(:, t), qk_bs(:, t))
+            end do
+          end if
+          call matmul_weight_prequant(hb_blk, model%layers(l)%wgate, xb_blk, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
+          call matmul_weight_prequant(hb2_blk, model%layers(l)%wup, xb_blk, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
+
+          do t = 1, nb
+            if (allocated(model%layers(l)%bgate)) call ft_bias_add_f32_ref(hb_blk(:, t), model%layers(l)%bgate, n_ff)
+            if (allocated(model%layers(l)%bup)) call ft_bias_add_f32_ref(hb2_blk(:, t), model%layers(l)%bup, n_ff)
+            if (do_det) then
+              call ft_swiglu_portable(hbo_blk(:, t), hb_blk(:, t), hb2_blk(:, t), n_ff)
+            else
+              call ft_swiglu_f32_ref(hbo_blk(:, t), hb_blk(:, t), hb2_blk(:, t), n_ff)
+            end if
+          end do
+
+          ! Batched wdown projection + optional post-norm + residual
+          call matmul_weight_dispatch(xb2_blk, model%layers(l)%wdown, hbo_blk, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
+          do t = 1, nb
+            if (allocated(model%layers(l)%bdown)) call ft_bias_add_f32_ref(xb2_blk(:, t), model%layers(l)%bdown, d)
+            if (allocated(model%layers(l)%ffn_post_norm)) then
+              call rmsnorm_inplace(xb2_blk(:, t), d, model%layers(l)%ffn_post_norm, model%hp%rms_eps)
+            end if
+            call ft_residual_add_f32_ref(x_blk(:, t), xb2_blk(:, t), d)
           end do
         end if
-        if (needs_q8_k(tg) .or. needs_q8_k(tu)) then
-          do t = 1, nb
-            call ft_quantize_q8_k_ref(xb_blk(:, t), d, qk_sc(:, t), qk_q(:, t), qk_bs(:, t))
-          end do
-        end if
-        call matmul_weight_prequant(hb_blk, model%layers(l)%wgate, xb_blk, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
-        call matmul_weight_prequant(hb2_blk, model%layers(l)%wup, xb_blk, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
-
-        do t = 1, nb
-          if (allocated(model%layers(l)%bgate)) call ft_bias_add_f32_ref(hb_blk(:, t), model%layers(l)%bgate, n_ff)
-          if (allocated(model%layers(l)%bup)) call ft_bias_add_f32_ref(hb2_blk(:, t), model%layers(l)%bup, n_ff)
-          if (do_det) then
-            call ft_swiglu_portable(hbo_blk(:, t), hb_blk(:, t), hb2_blk(:, t), n_ff)
-          else
-            call ft_swiglu_f32_ref(hbo_blk(:, t), hb_blk(:, t), hb2_blk(:, t), n_ff)
-          end if
-        end do
-
-        ! Batched wdown projection + optional post-norm + residual
-        call matmul_weight_dispatch(xb2_blk, model%layers(l)%wdown, hbo_blk, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
-        do t = 1, nb
-          if (allocated(model%layers(l)%bdown)) call ft_bias_add_f32_ref(xb2_blk(:, t), model%layers(l)%bdown, d)
-          if (allocated(model%layers(l)%ffn_post_norm)) then
-            call rmsnorm_inplace(xb2_blk(:, t), d, model%layers(l)%ffn_post_norm, model%hp%rms_eps)
-          end if
-          call ft_residual_add_f32_ref(x_blk(:, t), xb2_blk(:, t), d)
-        end do
         if (do_trace .and. is_last_chunk .and. l == 1) then
           last_trace%l0_out_l2 = vec_l2_f64(x_blk(:, nb), d)
         end if
@@ -1550,6 +1569,149 @@ contains
       end do
     end do
   end subroutine rmsnorm_heads_inplace
+
+  !> Wave 14 Sparse Mixture-of-Experts FFN for one token (olmoe, qwen3moe):
+  !> router matvec -> real64 softmax -> stable top-k -> optional weight renorm
+  !> (with llama.cpp F16 min clamp 2^-14) -> active expert SwiGLU FFN weighted sum.
+  subroutine moe_ffn_token(layer, hp, x_in, x_out, ws, do_opt, do_par, do_det)
+    type(ft_layer_t), intent(in) :: layer
+    type(ft_hparams_t), intent(in) :: hp
+    real(real32), contiguous, intent(in) :: x_in(:)
+    real(real32), contiguous, intent(out) :: x_out(:)
+    type(ft_workspace_t), intent(inout) :: ws
+    logical, intent(in) :: do_opt, do_par, do_det
+    integer :: d, n_exp, k, n_ff_e, e, r, best_e, tg, tu, i
+    integer :: n_q8_b, n_qk_sb
+    integer, allocatable :: sel_idx(:)
+    real(real32), allocatable :: sel_w(:), x_q8_sc(:), x_qk_sc(:)
+    integer(int8), allocatable :: x_q8_q(:), x_qk_q(:)
+    integer(int32), allocatable :: x_qk_bs(:)
+    logical, allocatable :: picked(:)
+    real(real32) :: max_l, best_p, w_sum, w_e
+    real(real64) :: sum_p, ev
+
+    d = hp%n_embd
+    n_exp = hp%n_experts
+    k = hp%n_experts_used
+    n_ff_e = hp%n_ff_exp
+
+    ! 1. Router logits [n_exp] = W_gate_inp^T * x_in
+    call matvec_weight_dispatch(ws%moe_logits, layer%wmoe_gate, x_in, &
+                                ws%act_q8_scales, ws%act_q8_vals, &
+                                ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, &
+                                do_opt, do_par)
+
+    ! 2. Stable real64 softmax over all n_exp router logits
+    max_l = ws%moe_logits(1)
+    do e = 2, n_exp
+      if (ws%moe_logits(e) > max_l) max_l = ws%moe_logits(e)
+    end do
+    sum_p = 0.0_real64
+    do e = 1, n_exp
+      if (do_det) then
+        ev = real(ft_exp_portable(ws%moe_logits(e) - max_l), real64)
+      else
+        ev = exp(real(ws%moe_logits(e) - max_l, real64))
+      end if
+      ws%moe_probs(e) = real(ev, real32)
+      sum_p = sum_p + ev
+    end do
+    if (sum_p > 0.0_real64) then
+      do e = 1, n_exp
+        ws%moe_probs(e) = real(real(ws%moe_probs(e), real64) / sum_p, real32)
+      end do
+    end if
+
+    ! 3. Stable descending top-k expert selection (lower index wins ties)
+    allocate (sel_idx(k), sel_w(k), picked(n_exp))
+    picked = .false.
+    do r = 1, k
+      best_e = -1
+      best_p = -1.0_real32
+      do e = 1, n_exp
+        if (.not. picked(e)) then
+          if (best_e < 0 .or. ws%moe_probs(e) > best_p) then
+            best_e = e
+            best_p = ws%moe_probs(e)
+          end if
+        end if
+      end do
+      sel_idx(r) = best_e
+      sel_w(r) = best_p
+      picked(best_e) = .true.
+    end do
+
+    ! 4. Optional top-k weight normalization (qwen3moe) and scaling
+    if (hp%moe_norm_weights) then
+      w_sum = 0.0_real32
+      do r = 1, k
+        w_sum = w_sum + sel_w(r)
+      end do
+      w_sum = max(w_sum, 6.103515625e-5_real32)
+      do r = 1, k
+        sel_w(r) = sel_w(r) / w_sum
+      end do
+    end if
+    if (hp%moe_weights_scale > 0.0_real32 .and. &
+        abs(hp%moe_weights_scale - 1.0_real32) > 1.0e-7_real32) then
+      do r = 1, k
+        sel_w(r) = sel_w(r) * hp%moe_weights_scale
+      end do
+    end if
+
+    ! 5. Quantize x_in ONCE into dedicated buffers so expert wdown cannot clobber it
+    tg = ggml_to_qt(layer%wgate_exps(1)%ggml_type)
+    tu = ggml_to_qt(layer%wup_exps(1)%ggml_type)
+    n_q8_b = max(1, (d + FT_QK8_0 - 1) / FT_QK8_0)
+    n_qk_sb = max(1, (d + FT_QK_K - 1) / FT_QK_K)
+    allocate (x_q8_sc(n_q8_b), x_q8_q(n_q8_b * FT_QK8_0))
+    allocate (x_qk_sc(n_qk_sb), x_qk_q(n_qk_sb * FT_QK_K), x_qk_bs(16 * n_qk_sb))
+    if (needs_q8_0(tg) .or. needs_q8_0(tu)) then
+      call ft_quantize_q8_0_ref(x_in, d, x_q8_sc, x_q8_q)
+    end if
+    if (needs_q8_k(tg) .or. needs_q8_k(tu)) then
+      call ft_quantize_q8_k_ref(x_in, d, x_qk_sc, x_qk_q, x_qk_bs)
+    end if
+
+    ! 6. Evaluate active experts and accumulate weighted outputs
+    x_out(1:d) = 0.0_real32
+    do r = 1, k
+      e = sel_idx(r)
+      w_e = sel_w(r)
+      if (do_par .and. layer%wgate_exps(e)%ggml_type == GGML_TYPE_F32 .and. &
+          layer%wup_exps(e)%ggml_type == GGML_TYPE_F32) then
+        call ft_matvec_gate_up_f32_dc(ws%hb(1:n_ff_e), ws%hb2(1:n_ff_e), &
+                                      layer%wgate_exps(e)%f32, layer%wup_exps(e)%f32, x_in)
+      else if (do_par .and. tg > 0 .and. tu > 0 .and. &
+               (layer%wgate_exps(e)%is_le .eqv. layer%wup_exps(e)%is_le)) then
+        call ft_matvec_gate_up_q_dc(ws%hb(1:n_ff_e), ws%hb2(1:n_ff_e), &
+                                    layer%wgate_exps(e)%raw, layer%wup_exps(e)%raw, &
+                                    tg, tu, d, n_ff_e, layer%wgate_exps(e)%is_le, x_in, &
+                                    x_q8_sc, x_q8_q, x_qk_sc, x_qk_q, x_qk_bs)
+      else
+        call matvec_weight_prequant(ws%hb(1:n_ff_e), layer%wgate_exps(e), x_in, &
+                                    x_q8_sc, x_q8_q, x_qk_sc, x_qk_q, x_qk_bs, do_opt, do_par)
+        call matvec_weight_prequant(ws%hb2(1:n_ff_e), layer%wup_exps(e), x_in, &
+                                    x_q8_sc, x_q8_q, x_qk_sc, x_qk_q, x_qk_bs, do_opt, do_par)
+      end if
+
+      if (do_det) then
+        call ft_swiglu_portable(ws%hb_out, ws%hb, ws%hb2, n_ff_e)
+      else
+        call ft_swiglu_f32_ref(ws%hb_out, ws%hb, ws%hb2, n_ff_e)
+      end if
+
+      call matvec_weight_dispatch(ws%moe_out, layer%wdown_exps(e), ws%hb_out(1:n_ff_e), &
+                                  ws%act_q8_scales, ws%act_q8_vals, &
+                                  ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, &
+                                  do_opt, do_par)
+      do i = 1, d
+        x_out(i) = x_out(i) + w_e * ws%moe_out(i)
+      end do
+    end do
+
+    deallocate (sel_idx, sel_w, picked, x_q8_sc, x_q8_q, x_qk_sc, x_qk_q, x_qk_bs)
+  end subroutine moe_ffn_token
 
   pure function vec_l2_f64(v, n) result(norm)
     real(real32), contiguous, intent(in) :: v(:)

@@ -32,7 +32,8 @@ module ft_gguf
   public :: ft_gguf_find_kv, ft_gguf_get_string, ft_gguf_get_int64, &
             ft_gguf_get_real64, ft_gguf_get_bool, ft_gguf_get_array_len
   public :: ft_gguf_read_string_array, ft_gguf_read_f32_array, ft_gguf_read_i32_array
-  public :: ft_gguf_find_tensor, ft_gguf_read_tensor_bytes, ft_gguf_read_tensor_f32
+  public :: ft_gguf_find_tensor, ft_gguf_read_tensor_bytes, ft_gguf_read_tensor_range_bytes, &
+            ft_gguf_read_tensor_f32
 
   ! GGUF metadata value type IDs (0..12)
   integer(int32), parameter :: GGUF_TYPE_UINT8   = 0_int32
@@ -1593,6 +1594,65 @@ contains
     call ft_stream_close(stream)
   end subroutine ft_gguf_read_tensor_bytes
 
+  !> Read a contiguous byte range [rel_off, rel_off + n_bytes) from a GGUF tensor
+  !> without loading the whole tensor into temporary memory (ideal for 3D MoE slices).
+  subroutine ft_gguf_read_tensor_range_bytes(info, tensor_idx, rel_off, n_bytes, raw, status)
+    type(ft_gguf_info_t), intent(in) :: info
+    integer(int64), intent(in) :: tensor_idx, rel_off, n_bytes
+    integer(int8), allocatable, intent(out) :: raw(:)
+    type(ft_status_t), intent(out) :: status
+    type(ft_stream_t) :: stream
+    integer(int64) :: abs_off, slice_off, end_off, t_bytes
+    logical :: ok
+
+    if (.not. allocated(info%path) .or. .not. allocated(info%tensors)) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "GGUF info is not initialized")
+      return
+    end if
+    if (tensor_idx < 1_int64 .or. tensor_idx > info%tensor_count) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "tensor index out of range")
+      return
+    end if
+
+    t_bytes = info%tensors(tensor_idx)%n_bytes
+    abs_off = info%tensors(tensor_idx)%abs_offset
+    if (rel_off < 0_int64 .or. n_bytes < 0_int64 .or. abs_off < 0_int64) then
+      status = ft_status_err(FT_ERR_FORMAT, "negative tensor slice offset or byte size")
+      return
+    end if
+    call ft_safe_add_i64(rel_off, n_bytes, end_off, ok)
+    if (.not. ok .or. end_off > t_bytes) then
+      status = ft_status_err(FT_ERR_FORMAT, "tensor slice exceeds tensor byte size")
+      return
+    end if
+    call ft_safe_add_i64(abs_off, rel_off, slice_off, ok)
+    if (.not. ok) then
+      status = ft_status_err(FT_ERR_FORMAT, "tensor slice offset overflow")
+      return
+    end if
+    call ft_safe_add_i64(slice_off, n_bytes, end_off, ok)
+    if (.not. ok .or. end_off > info%file_size) then
+      status = ft_status_err(FT_ERR_TRUNCATED, "tensor slice exceeds GGUF file size")
+      return
+    end if
+
+    allocate (raw(n_bytes))
+    if (n_bytes == 0_int64) then
+      status = ft_status_ok()
+      return
+    end if
+
+    call ft_stream_open(stream, info%path, status)
+    if (.not. ft_is_ok(status)) return
+    call ft_stream_skip(stream, slice_off, status)
+    if (.not. ft_is_ok(status)) then
+      call ft_stream_close(stream)
+      return
+    end if
+    call ft_stream_read_bytes(stream, raw, n_bytes, status)
+    call ft_stream_close(stream)
+  end subroutine ft_gguf_read_tensor_range_bytes
+
   !> Read an F32 tensor into a contiguous real32 vector using chunked stream I/O
   !> and explicit endianness decoding (no convert= extension, low peak memory).
   subroutine ft_gguf_read_tensor_f32(info, tensor_idx, values, status)
@@ -1722,6 +1782,18 @@ contains
       if (found) write (unit, '(a,es12.5)') "  rope_freq_base ", rval
       call ft_gguf_get_int64(info, arch // ".rope.dimension_count", ival, found)
       if (found) write (unit, '(a,i0)') "  rope_dims      ", ival
+      call ft_gguf_get_int64(info, arch // ".expert_count", ival, found)
+      if (found) then
+        write (unit, '(a,i0)', advance='no') "  experts        ", ival
+        call ft_gguf_get_int64(info, arch // ".expert_used_count", ival, found)
+        if (found) then
+          write (unit, '(a,i0,a)') " (used=", ival, ")"
+        else
+          write (unit, '(a)') ""
+        end if
+      end if
+      call ft_gguf_get_int64(info, arch // ".expert_feed_forward_length", ival, found)
+      if (found) write (unit, '(a,i0)') "  expert_ff_len  ", ival
     end if
 
     call ft_gguf_get_string(info, "tokenizer.ggml.model", tok_model, found)

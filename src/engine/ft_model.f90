@@ -8,6 +8,7 @@ module ft_model
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
                        FT_ERR_FORMAT, FT_ERR_UNSUPPORTED, FT_ERR_INVALID_ARG, &
                        FT_ERR_LIMIT
+  use ft_bytes, only: ft_decode_f32
   use ft_gguf, only: ft_gguf_info_t, ft_gguf_split_t, &
                      GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16, &
                      GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q5_0, &
@@ -15,8 +16,9 @@ module ft_model
                      ft_ggml_type_name, ft_gguf_inspect, ft_gguf_free, &
                      ft_gguf_inspect_split, ft_gguf_split_free, &
                      ft_gguf_get_string, ft_gguf_get_int64, ft_gguf_get_real64, &
-                     ft_gguf_find_tensor, ft_gguf_read_tensor_f32, &
-                     ft_gguf_read_tensor_bytes
+                     ft_gguf_get_bool, ft_gguf_find_tensor, &
+                     ft_gguf_read_tensor_f32, ft_gguf_read_tensor_bytes, &
+                     ft_gguf_read_tensor_range_bytes
   use ft_f16, only: ft_f16_init_lut
   use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES, &
                           FT_QK5_0, FT_Q5_0_BYTES
@@ -55,6 +57,11 @@ module ft_model
     integer :: no_rope_layer_step = 0
     integer :: swa_window = 0
     integer :: n_shards = 1
+    integer :: n_experts = 0
+    integer :: n_experts_used = 0
+    integer :: n_ff_exp = 0
+    logical :: moe_norm_weights = .false.
+    real(real32) :: moe_weights_scale = 1.0_real32
   end type ft_hparams_t
 
   !> 2D weight matrix stored in GGUF column-contiguous order (n_in, n_out):
@@ -89,6 +96,11 @@ module ft_model
     real(real32), allocatable :: bgate(:)
     real(real32), allocatable :: bup(:)
     real(real32), allocatable :: bdown(:)
+    logical :: is_moe = .false.
+    type(ft_weight_2d_t) :: wmoe_gate
+    type(ft_weight_2d_t), allocatable :: wgate_exps(:)
+    type(ft_weight_2d_t), allocatable :: wup_exps(:)
+    type(ft_weight_2d_t), allocatable :: wdown_exps(:)
     logical :: use_rope = .true.
     integer :: swa_window = 0
   end type ft_layer_t
@@ -134,12 +146,15 @@ module ft_model
     real(real32), allocatable :: act_qk_scales(:)
     integer(int8), allocatable :: act_qk_vals(:)
     integer(int32), allocatable :: act_qk_bsums(:)
+    real(real32), allocatable :: moe_logits(:)
+    real(real32), allocatable :: moe_probs(:)
+    real(real32), allocatable :: moe_out(:)
   end type ft_workspace_t
 
 contains
 
-  !> Load a supported model (llama, qwen2, qwen3, smollm3, olmo2) and its
-  !> tokenizer from a single or multi-shard split GGUF v3 file.
+  !> Load a supported model (llama, qwen2, qwen3, smollm3, olmo2, olmoe, qwen3moe)
+  !> and its tokenizer from a single or multi-shard split GGUF v3 file.
   subroutine ft_model_load(path, model, status)
     character(len=*), intent(in) :: path
     type(ft_model_t), intent(out) :: model
@@ -150,9 +165,9 @@ contains
     character(len=:), allocatable :: arch, mname, prefix, scale_type
     character(len=32) :: lnum
     integer(int64) :: v_ctx, v_embd, v_layers, v_ff, v_heads, v_kv, v_dhead, v_rot
-    integer(int64) :: v_swa, v_norope, s_idx, t_idx
-    real(real64) :: r_eps, r_base, r_scale
-    logical :: found, is_split_load
+    integer(int64) :: v_swa, v_norope, v_exp, v_exp_used, v_ff_exp, s_idx, t_idx
+    real(real64) :: r_eps, r_base, r_scale, r_wscale
+    logical :: found, is_split_load, b_norm
     integer :: l, q_dim, kv_dim, n_sh, qn_dim, kn_dim
 
     call ft_f16_init_lut()
@@ -185,16 +200,20 @@ contains
       goto 900
     end if
     if (arch /= "llama" .and. arch /= "qwen2" .and. arch /= "qwen3" .and. &
-        arch /= "smollm3" .and. arch /= "olmo2") then
+        arch /= "smollm3" .and. arch /= "olmo2" .and. &
+        arch /= "olmoe" .and. arch /= "qwen3moe") then
       status = ft_status_err(FT_ERR_UNSUPPORTED, &
-        "loader supports llama, qwen2, qwen3, smollm3, and olmo2 architectures; got: " // arch)
+        "loader supports llama, qwen2, qwen3, smollm3, olmo2, olmoe, and qwen3moe; got: " // arch)
       goto 900
     end if
 
     model%hp%arch = arch
-    model%hp%rope_is_neox = (arch == "qwen2" .or. arch == "qwen3" .or. arch == "olmo2")
-    model%hp%qk_norm_full = (arch == "olmo2")
+    model%hp%rope_is_neox = (arch == "qwen2" .or. arch == "qwen3" .or. &
+                             arch == "olmo2" .or. arch == "olmoe" .or. arch == "qwen3moe")
+    model%hp%qk_norm_full = (arch == "olmo2" .or. arch == "olmoe")
     model%hp%is_post_norm = (arch == "olmo2")
+    model%hp%moe_norm_weights = (arch == "qwen3moe")
+    model%hp%moe_weights_scale = 1.0_real32
     if (arch == "smollm3") then
       call ft_gguf_get_int64(shards(1), arch // ".rope.no_rope_layer_step", v_norope, found)
       if (found .and. v_norope > 0_int64) then
@@ -219,8 +238,44 @@ contains
     if (.not. ft_is_ok(status)) goto 900
     call read_required_pos_i64(shards(1), arch // ".block_count", FT_MODEL_MAX_LAYERS, v_layers, status)
     if (.not. ft_is_ok(status)) goto 900
-    call read_required_pos_i64(shards(1), arch // ".feed_forward_length", FT_MODEL_MAX_DIM, v_ff, status)
-    if (.not. ft_is_ok(status)) goto 900
+    call ft_gguf_get_int64(shards(1), arch // ".feed_forward_length", v_ff, found)
+    if (.not. found) v_ff = 0_int64
+    call ft_gguf_get_int64(shards(1), arch // ".expert_count", v_exp, found)
+    if (.not. found) v_exp = 0_int64
+    call ft_gguf_get_int64(shards(1), arch // ".expert_used_count", v_exp_used, found)
+    if (.not. found) v_exp_used = 0_int64
+    call ft_gguf_get_int64(shards(1), arch // ".expert_feed_forward_length", v_ff_exp, found)
+    if (.not. found) v_ff_exp = v_ff
+
+    if (arch == "olmoe" .or. arch == "qwen3moe") then
+      if (v_exp <= 0_int64 .or. v_exp > 1024_int64) then
+        status = ft_status_err(FT_ERR_FORMAT, "invalid or missing expert_count for MoE model")
+        goto 900
+      end if
+      if (v_exp_used <= 0_int64 .or. v_exp_used > v_exp) then
+        status = ft_status_err(FT_ERR_FORMAT, "invalid or missing expert_used_count for MoE model")
+        goto 900
+      end if
+      if (v_ff_exp <= 0_int64 .or. v_ff_exp > FT_MODEL_MAX_DIM) then
+        status = ft_status_err(FT_ERR_FORMAT, "invalid expert_feed_forward_length for MoE model")
+        goto 900
+      end if
+      if (v_ff <= 0_int64) v_ff = v_ff_exp
+    else
+      if (v_ff <= 0_int64 .or. v_ff > FT_MODEL_MAX_DIM) then
+        status = ft_status_err(FT_ERR_FORMAT, "missing or invalid feed_forward_length")
+        goto 900
+      end if
+    end if
+    model%hp%n_experts = int(v_exp)
+    model%hp%n_experts_used = int(v_exp_used)
+    model%hp%n_ff_exp = int(v_ff_exp)
+    call ft_gguf_get_bool(shards(1), arch // ".expert_weights_norm", b_norm, found)
+    if (found) model%hp%moe_norm_weights = b_norm
+    call ft_gguf_get_real64(shards(1), arch // ".expert_weights_scale", r_wscale, found)
+    if (found .and. ieee_is_finite(r_wscale) .and. r_wscale > 0.0_real64) then
+      model%hp%moe_weights_scale = real(r_wscale, real32)
+    end if
     call read_required_pos_i64(shards(1), arch // ".attention.head_count", v_embd, v_heads, status)
     if (.not. ft_is_ok(status)) goto 900
 
@@ -438,27 +493,49 @@ contains
         if (.not. ft_is_ok(status)) goto 900
       end if
 
-      call load_weight_2d_shards(shards, prefix // "ffn_gate.weight", model%hp%n_embd, model%hp%n_ff, &
-                                 model%layers(l)%wgate, status)
-      if (.not. ft_is_ok(status)) goto 900
+      call find_tensor_in_shards(shards, prefix // "ffn_gate_inp.weight", s_idx, t_idx)
+      if (t_idx > 0_int64 .and. model%hp%n_experts > 0) then
+        model%layers(l)%is_moe = .true.
+        call load_weight_2d_shards(shards, prefix // "ffn_gate_inp.weight", &
+                                   model%hp%n_embd, model%hp%n_experts, &
+                                   model%layers(l)%wmoe_gate, status)
+        if (.not. ft_is_ok(status)) goto 900
+        call load_weight_3d_shards(shards, prefix // "ffn_gate_exps.weight", &
+                                   model%hp%n_embd, model%hp%n_ff_exp, model%hp%n_experts, &
+                                   model%layers(l)%wgate_exps, status)
+        if (.not. ft_is_ok(status)) goto 900
+        call load_weight_3d_shards(shards, prefix // "ffn_up_exps.weight", &
+                                   model%hp%n_embd, model%hp%n_ff_exp, model%hp%n_experts, &
+                                   model%layers(l)%wup_exps, status)
+        if (.not. ft_is_ok(status)) goto 900
+        call load_weight_3d_shards(shards, prefix // "ffn_down_exps.weight", &
+                                   model%hp%n_ff_exp, model%hp%n_embd, model%hp%n_experts, &
+                                   model%layers(l)%wdown_exps, status)
+        if (.not. ft_is_ok(status)) goto 900
+      else
+        model%layers(l)%is_moe = .false.
+        call load_weight_2d_shards(shards, prefix // "ffn_gate.weight", model%hp%n_embd, model%hp%n_ff, &
+                                   model%layers(l)%wgate, status)
+        if (.not. ft_is_ok(status)) goto 900
 
-      call load_weight_2d_shards(shards, prefix // "ffn_up.weight", model%hp%n_embd, model%hp%n_ff, &
-                                 model%layers(l)%wup, status)
-      if (.not. ft_is_ok(status)) goto 900
+        call load_weight_2d_shards(shards, prefix // "ffn_up.weight", model%hp%n_embd, model%hp%n_ff, &
+                                   model%layers(l)%wup, status)
+        if (.not. ft_is_ok(status)) goto 900
 
-      call load_weight_2d_shards(shards, prefix // "ffn_down.weight", model%hp%n_ff, model%hp%n_embd, &
-                                 model%layers(l)%wdown, status)
-      if (.not. ft_is_ok(status)) goto 900
+        call load_weight_2d_shards(shards, prefix // "ffn_down.weight", model%hp%n_ff, model%hp%n_embd, &
+                                   model%layers(l)%wdown, status)
+        if (.not. ft_is_ok(status)) goto 900
 
-      call load_optional_f32_1d_shards(shards, prefix // "ffn_gate.bias", model%hp%n_ff, &
-                                       model%layers(l)%bgate, status)
-      if (.not. ft_is_ok(status)) goto 900
-      call load_optional_f32_1d_shards(shards, prefix // "ffn_up.bias", model%hp%n_ff, &
-                                       model%layers(l)%bup, status)
-      if (.not. ft_is_ok(status)) goto 900
-      call load_optional_f32_1d_shards(shards, prefix // "ffn_down.bias", model%hp%n_embd, &
-                                       model%layers(l)%bdown, status)
-      if (.not. ft_is_ok(status)) goto 900
+        call load_optional_f32_1d_shards(shards, prefix // "ffn_gate.bias", model%hp%n_ff, &
+                                         model%layers(l)%bgate, status)
+        if (.not. ft_is_ok(status)) goto 900
+        call load_optional_f32_1d_shards(shards, prefix // "ffn_up.bias", model%hp%n_ff, &
+                                         model%layers(l)%bup, status)
+        if (.not. ft_is_ok(status)) goto 900
+        call load_optional_f32_1d_shards(shards, prefix // "ffn_down.bias", model%hp%n_embd, &
+                                         model%layers(l)%bdown, status)
+        if (.not. ft_is_ok(status)) goto 900
+      end if
     end do
 
     call free_shards(shards)
@@ -494,7 +571,7 @@ contains
 
   subroutine ft_model_free(model)
     type(ft_model_t), intent(inout) :: model
-    integer :: l
+    integer :: l, e
 
     model%loaded = .false.
     if (allocated(model%hp%arch)) deallocate (model%hp%arch)
@@ -522,6 +599,26 @@ contains
         call free_weight_2d(model%layers(l)%wgate)
         call free_weight_2d(model%layers(l)%wup)
         call free_weight_2d(model%layers(l)%wdown)
+        call free_weight_2d(model%layers(l)%wmoe_gate)
+        if (allocated(model%layers(l)%wgate_exps)) then
+          do e = 1, size(model%layers(l)%wgate_exps)
+            call free_weight_2d(model%layers(l)%wgate_exps(e))
+          end do
+          deallocate (model%layers(l)%wgate_exps)
+        end if
+        if (allocated(model%layers(l)%wup_exps)) then
+          do e = 1, size(model%layers(l)%wup_exps)
+            call free_weight_2d(model%layers(l)%wup_exps(e))
+          end do
+          deallocate (model%layers(l)%wup_exps)
+        end if
+        if (allocated(model%layers(l)%wdown_exps)) then
+          do e = 1, size(model%layers(l)%wdown_exps)
+            call free_weight_2d(model%layers(l)%wdown_exps(e))
+          end do
+          deallocate (model%layers(l)%wdown_exps)
+        end if
+        model%layers(l)%is_moe = .false.
         if (allocated(model%layers(l)%bgate)) deallocate (model%layers(l)%bgate)
         if (allocated(model%layers(l)%bup)) deallocate (model%layers(l)%bup)
         if (allocated(model%layers(l)%bdown)) deallocate (model%layers(l)%bdown)
@@ -556,7 +653,7 @@ contains
     q_dim   = hp%n_heads * hp%d_head
     kv_dim  = hp%n_kv_heads * hp%d_head
     n_pairs = hp%n_rot / 2
-    max_in  = max(hp%n_embd, max(hp%n_ff, q_dim))
+    max_in  = max(hp%n_embd, max(max(hp%n_ff, hp%n_ff_exp), q_dim))
     max_q8_blocks = max(1, (max_in + FT_QK8_0 - 1) / FT_QK8_0)
     max_qk_blocks = max(1, (max_in + FT_QK_K - 1) / FT_QK_K)
 
@@ -567,9 +664,9 @@ contains
     allocate (ws%k(kv_dim))
     allocate (ws%v(kv_dim))
     allocate (ws%att_out(q_dim))
-    allocate (ws%hb(hp%n_ff))
-    allocate (ws%hb2(hp%n_ff))
-    allocate (ws%hb_out(hp%n_ff))
+    allocate (ws%hb(max(hp%n_ff, hp%n_ff_exp)))
+    allocate (ws%hb2(max(hp%n_ff, hp%n_ff_exp)))
+    allocate (ws%hb_out(max(hp%n_ff, hp%n_ff_exp)))
     allocate (ws%logits(hp%n_vocab))
     allocate (ws%rope_cs(n_pairs))
     allocate (ws%rope_sn(n_pairs))
@@ -582,6 +679,9 @@ contains
     allocate (ws%act_qk_scales(max_qk_blocks))
     allocate (ws%act_qk_vals(max_qk_blocks * FT_QK_K))
     allocate (ws%act_qk_bsums(max_qk_blocks * 16))
+    allocate (ws%moe_logits(max(1, hp%n_experts)))
+    allocate (ws%moe_probs(max(1, hp%n_experts)))
+    allocate (ws%moe_out(hp%n_embd))
 
     ws%n_embd  = hp%n_embd
     ws%n_ff    = hp%n_ff
@@ -620,6 +720,9 @@ contains
     if (allocated(ws%act_qk_scales)) deallocate (ws%act_qk_scales)
     if (allocated(ws%act_qk_vals)) deallocate (ws%act_qk_vals)
     if (allocated(ws%act_qk_bsums)) deallocate (ws%act_qk_bsums)
+    if (allocated(ws%moe_logits)) deallocate (ws%moe_logits)
+    if (allocated(ws%moe_probs)) deallocate (ws%moe_probs)
+    if (allocated(ws%moe_out)) deallocate (ws%moe_out)
   end subroutine ft_workspace_free
 
   subroutine read_required_pos_i64(info, key, max_val, val, status)
@@ -722,6 +825,22 @@ contains
     end if
     call load_weight_2d(shards(s_idx), name, n0, n1, w, status)
   end subroutine load_weight_2d_shards
+
+  subroutine load_weight_3d_shards(shards, name, n0, n1, n_exp, w_exps, status)
+    type(ft_gguf_info_t), intent(in) :: shards(:)
+    character(len=*), intent(in) :: name
+    integer, intent(in) :: n0, n1, n_exp
+    type(ft_weight_2d_t), allocatable, intent(out) :: w_exps(:)
+    type(ft_status_t), intent(out) :: status
+    integer(int64) :: s_idx, tidx
+
+    call find_tensor_in_shards(shards, name, s_idx, tidx)
+    if (tidx == 0_int64) then
+      status = ft_status_err(FT_ERR_FORMAT, "missing required 3D MoE tensor: " // name)
+      return
+    end if
+    call load_weight_3d(shards(s_idx), name, n0, n1, n_exp, w_exps, status)
+  end subroutine load_weight_3d_shards
 
   subroutine load_f32_1d(info, name, n0, vec, status)
     type(ft_gguf_info_t), intent(in) :: info
@@ -842,5 +961,104 @@ contains
         "unsupported weight type " // ft_ggml_type_name(gtype) // " for tensor: " // name)
     end select
   end subroutine load_weight_2d
+
+  !> Load a 3D stacked MoE expert tensor [n0, n1, n_exp] directly slice-by-slice
+  !> into n_exp independent ft_weight_2d_t entries with zero extra peak RAM copy.
+  subroutine load_weight_3d(info, name, n0, n1, n_exp, w_exps, status)
+    type(ft_gguf_info_t), intent(in) :: info
+    character(len=*), intent(in) :: name
+    integer, intent(in) :: n0, n1, n_exp
+    type(ft_weight_2d_t), allocatable, intent(out) :: w_exps(:)
+    type(ft_status_t), intent(out) :: status
+    integer(int64) :: tidx, slice_bytes, blk_bytes, rel_off, elem_off
+    integer(int32) :: gtype
+    integer(int8), allocatable :: raw_slice(:)
+    integer :: e, i, j
+
+    tidx = ft_gguf_find_tensor(info, name)
+    if (tidx == 0_int64) then
+      status = ft_status_err(FT_ERR_FORMAT, "missing required 3D MoE tensor: " // name)
+      return
+    end if
+    if (info%tensors(tidx)%n_dims /= 3_int32 .or. &
+        info%tensors(tidx)%dims(1) /= int(n0, int64) .or. &
+        info%tensors(tidx)%dims(2) /= int(n1, int64) .or. &
+        info%tensors(tidx)%dims(3) /= int(n_exp, int64)) then
+      status = ft_status_err(FT_ERR_FORMAT, "unexpected 3D shape for MoE tensor: " // name)
+      return
+    end if
+
+    gtype = info%tensors(tidx)%ggml_type
+    select case (gtype)
+    case (GGML_TYPE_F32)
+      slice_bytes = 4_int64 * int(n0, int64) * int(n1, int64)
+    case (GGML_TYPE_F16, GGML_TYPE_BF16)
+      slice_bytes = 2_int64 * int(n0, int64) * int(n1, int64)
+    case (GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q5_0)
+      if (mod(n0, FT_QK8_0) /= 0) then
+        status = ft_status_err(FT_ERR_FORMAT, "MoE quantized tensor inner dim not multiple of 32: " // name)
+        return
+      end if
+      select case (gtype)
+      case (GGML_TYPE_Q8_0)
+        blk_bytes = int(FT_Q8_0_BYTES, int64)
+      case (GGML_TYPE_Q5_0)
+        blk_bytes = int(FT_Q5_0_BYTES, int64)
+      case default
+        blk_bytes = int(FT_Q4_0_BYTES, int64)
+      end select
+      slice_bytes = int(n0 / FT_QK5_0, int64) * blk_bytes * int(n1, int64)
+    case (GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K)
+      if (mod(n0, FT_QK_K) /= 0) then
+        status = ft_status_err(FT_ERR_FORMAT, "MoE K-quant tensor inner dim not multiple of 256: " // name)
+        return
+      end if
+      select case (gtype)
+      case (GGML_TYPE_Q4_K)
+        blk_bytes = int(FT_Q4_K_BYTES, int64)
+      case (GGML_TYPE_Q5_K)
+        blk_bytes = int(FT_Q5_K_BYTES, int64)
+      case default
+        blk_bytes = int(FT_Q6_K_BYTES, int64)
+      end select
+      slice_bytes = int(n0 / FT_QK_K, int64) * blk_bytes * int(n1, int64)
+    case default
+      status = ft_status_err(FT_ERR_UNSUPPORTED, &
+        "unsupported MoE weight type " // ft_ggml_type_name(gtype) // " for tensor: " // name)
+      return
+    end select
+
+    if (info%tensors(tidx)%n_bytes /= slice_bytes * int(n_exp, int64)) then
+      status = ft_status_err(FT_ERR_FORMAT, "unexpected byte size for 3D MoE tensor: " // name)
+      return
+    end if
+
+    allocate (w_exps(n_exp))
+    do e = 1, n_exp
+      w_exps(e)%ggml_type = gtype
+      w_exps(e)%n_in = n0
+      w_exps(e)%n_out = n1
+      w_exps(e)%is_le = info%is_little_endian
+      rel_off = int(e - 1, int64) * slice_bytes
+
+      if (gtype == GGML_TYPE_F32) then
+        call ft_gguf_read_tensor_range_bytes(info, tidx, rel_off, slice_bytes, raw_slice, status)
+        if (.not. ft_is_ok(status)) return
+        allocate (w_exps(e)%f32(n0, n1))
+        do j = 1, n1
+          elem_off = int(j - 1, int64) * int(n0, int64)
+          do i = 1, n0
+            w_exps(e)%f32(i, j) = ft_decode_f32(raw_slice, 4_int64 * (elem_off + int(i - 1, int64)) + 1_int64, &
+                                                info%is_little_endian)
+          end do
+        end do
+        deallocate (raw_slice)
+      else
+        call ft_gguf_read_tensor_range_bytes(info, tidx, rel_off, slice_bytes, w_exps(e)%raw, status)
+        if (.not. ft_is_ok(status)) return
+      end if
+    end do
+    status = ft_status_ok()
+  end subroutine load_weight_3d
 
 end module ft_model
