@@ -113,6 +113,7 @@ All numbers below are quoted verbatim from [docs/benchmarks.md](docs/benchmarks.
 | `Qwen3-0.6B-Q4_K_M.gguf` | Q4_K_M Qwen3 (QK-Norm, 16:8 GQA) | **9.7** / **4.0** (`gf` / `flang`) | **20.7 / 19.8** (`8.3 / 8.0 GB/s`) | 4.26 / 3.09 | 32/32 exact (`gfortran == flang 1T/16T == R2`) |
 | `Qwen3-0.6B-Q8_0.gguf` | Q8_0 Qwen3 (QK-Norm, 16:8 GQA) | **20.3** / 6.3 (`gfortran`) | **127.2 / 29.7** (`82.0 / 19.2 GB/s`) | 11.84 / 8.79 | **32/32 exact** (`-fa off -ctk f32 -ctv f32`) |
 | `Qwen3-1.7B-Q4_K_M.gguf` (Dec 2026) | Q4_K_M Qwen3 (2.03B, QK-Norm) | - | **8.1 / 9.8** (`9.0 / 10.9 GB/s`) | - | T3 verified (`pos=0` & `l0..5` exact; `PPL=26.18`) |
+| `OLMo-2-0425-1B-Instruct-Q4_K_M.gguf` (AllenAI) | Q4_K_M OLMo-2 (1.48B, post-norm) | - | **9.2 / 10.9** (`7.7 / 9.1 GB/s`) | - | T3 verified (10/10 exact to tie; `SHA-256` 64/64) |
 | `SwitchXL-Think-SmolLM3-3B.Q4_K_M.gguf` (Dec 2026) | Q4_K_M SmolLM3 (3.08B, NoPE) | - | **3.7 / 5.0** (`7.1 / 9.5 GB/s`) | - | **16/16 exact** vs R2 (`SHA-256` 64/64) |
 
 ## Latest validation screenshots
@@ -140,17 +141,18 @@ fpm run
 CLI subcommands (all 100% offline, zero network calls):
 
 ```
-fortransformer info [--split] [--sha256] <model.gguf>
+fortransformer info [--split] [--sha256] [--json] <model.gguf>
 fortransformer tokenize [--bos|--no-bos] [--special] [--ids|--count] [--file] <model.gguf> <text|file>
 fortransformer tokenize --decode [--special] <model.gguf> <id1,id2,...>
 fortransformer tokenize --vocab <model.gguf> <id|substring>
-fortransformer run [--max-tokens N] [--ctx C] [--temp T] [--seed S] [--chat auto|chatml|llama3] [--no-think] [--stop S] [--presence-penalty P] [--frequency-penalty F] [--save-kv F] [--load-kv F] [--kv-f16] [--opt|--par] [--deterministic] [--plain] <model.gguf> <prompt>
+fortransformer run [--max-tokens N] [--ctx C] [--temp T] [--seed S] [--draft M] [--draft-k K] [--chat auto|chatml|llama3] [--no-think] [--stop S] [--presence-penalty P] [--frequency-penalty F] [--save-kv F] [--load-kv F] [--kv-f16] [--opt|--par] [--deterministic] [--plain|--json] <model.gguf> <prompt>
 fortransformer chat [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--ctx C] [--temp T] [--seed S] [--kv-f16] [--opt|--par] [--plain] <model.gguf>
 fortransformer bench [--pp N] [--tg M] [--reps R] [--kv-f16] [--opt|--par|--compare] <model.gguf>
 fortransformer ppl [--file PATH] [--stride N] [--ctx C] [--kv-f16] [--opt|--par] <model.gguf> [text]
 fortransformer probs [--top-k K] [--logit-lens] [--chat auto|chatml|llama3] [--no-think] [--opt|--par] <model.gguf> <prompt>
 fortransformer embed [--pooling last|mean] [--ctx C] [--opt|--par] <model.gguf> <text1> [text2 ...]
 fortransformer diff [--ctx C] [--kv-f16] [--opt|--par] <modelA.gguf> <modelB.gguf> <prompt>
+fortransformer attn [--layer L] [--head H] [--ctx C] [--kv-f16] [--opt|--par] <model.gguf> <prompt>
 fortransformer doctor
 ```
 

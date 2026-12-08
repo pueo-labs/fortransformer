@@ -366,14 +366,20 @@ contains
         call load_optional_f32_1d_shards(shards, prefix // "attn_norm.weight", model%hp%n_embd, &
                                          model%layers(l)%attn_norm, status)
         if (.not. ft_is_ok(status)) goto 900
-        call load_f32_1d_shards(shards, prefix // "attn_post_norm.weight", model%hp%n_embd, &
-                                model%layers(l)%attn_post_norm, status)
+        call find_tensor_in_shards(shards, prefix // "post_attention_norm.weight", s_idx, t_idx)
+        if (t_idx > 0_int64) then
+          call load_f32_1d_shards(shards, prefix // "post_attention_norm.weight", model%hp%n_embd, &
+                                  model%layers(l)%attn_post_norm, status)
+        else
+          call load_f32_1d_shards(shards, prefix // "attn_post_norm.weight", model%hp%n_embd, &
+                                  model%layers(l)%attn_post_norm, status)
+        end if
         if (.not. ft_is_ok(status)) goto 900
       else
         call load_f32_1d_shards(shards, prefix // "attn_norm.weight", model%hp%n_embd, &
                                 model%layers(l)%attn_norm, status)
         if (.not. ft_is_ok(status)) goto 900
-        call load_optional_f32_1d_shards(shards, prefix // "attn_post_norm.weight", model%hp%n_embd, &
+        call load_optional_f32_1d_shards(shards, prefix // "post_attention_norm.weight", model%hp%n_embd, &
                                          model%layers(l)%attn_post_norm, status)
         if (.not. ft_is_ok(status)) goto 900
       end if
@@ -414,14 +420,20 @@ contains
         call load_optional_f32_1d_shards(shards, prefix // "ffn_norm.weight", model%hp%n_embd, &
                                          model%layers(l)%ffn_norm, status)
         if (.not. ft_is_ok(status)) goto 900
-        call load_f32_1d_shards(shards, prefix // "ffn_post_norm.weight", model%hp%n_embd, &
-                                model%layers(l)%ffn_post_norm, status)
+        call find_tensor_in_shards(shards, prefix // "post_ffw_norm.weight", s_idx, t_idx)
+        if (t_idx > 0_int64) then
+          call load_f32_1d_shards(shards, prefix // "post_ffw_norm.weight", model%hp%n_embd, &
+                                  model%layers(l)%ffn_post_norm, status)
+        else
+          call load_f32_1d_shards(shards, prefix // "ffn_post_norm.weight", model%hp%n_embd, &
+                                  model%layers(l)%ffn_post_norm, status)
+        end if
         if (.not. ft_is_ok(status)) goto 900
       else
         call load_f32_1d_shards(shards, prefix // "ffn_norm.weight", model%hp%n_embd, &
                                 model%layers(l)%ffn_norm, status)
         if (.not. ft_is_ok(status)) goto 900
-        call load_optional_f32_1d_shards(shards, prefix // "ffn_post_norm.weight", model%hp%n_embd, &
+        call load_optional_f32_1d_shards(shards, prefix // "post_ffw_norm.weight", model%hp%n_embd, &
                                          model%layers(l)%ffn_post_norm, status)
         if (.not. ft_is_ok(status)) goto 900
       end if

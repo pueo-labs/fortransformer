@@ -11,10 +11,10 @@ module ft_eval
   use ft_kinds, only: int32, int64, real32, real64
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
                        FT_ERR_INVALID_ARG, FT_ERR_LIMIT
-  use ft_f16, only: ft_f16_init_lut, ft_f16_lut_ready
+  use ft_f16, only: ft_f16_init_lut, ft_f16_lut_ready, ft_f16_bits_to_f32_fast
   use ft_sha256, only: ft_compiler_version_str, ft_compiler_options_str
   use ft_kernels_ref, only: ft_rmsnorm_f32_ref
-  use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_reset
+  use ft_kv_cache, only: FT_KV_F16, ft_kv_cache_t, ft_kv_cache_reset
   use ft_model, only: ft_model_t, ft_workspace_t
   use ft_forward, only: ft_forward_token_ref, ft_prefill_ref, ft_project_hidden_to_logits
   use ft_tokenizer, only: ft_tokenizer_t, ft_tokenizer_token_text
@@ -26,9 +26,10 @@ module ft_eval
             ft_logit_lens_row_t, ft_diff_result_t
   public :: ft_eval_perplexity, ft_eval_probs, ft_eval_logit_lens, &
             ft_eval_embed, ft_cosine_sim_f32, ft_eval_diff_logits, &
+            ft_eval_attn_map, ft_json_escape, &
             ft_print_ppl_report, ft_print_probs_report, &
             ft_print_logit_lens_report, ft_print_diff_report, &
-            ft_print_doctor_report
+            ft_print_attn_map_report, ft_print_doctor_report
 
   real(real64), parameter :: INV_LN2 = 1.44269504088896340736_real64
 
@@ -819,5 +820,202 @@ contains
     write (u, '(a)') "  language_rule  Fortran 2018 only (0 C, 0 OpenMP pragmas, 0 dependencies, 0 network)"
     write (u, '(a)') repeat("=", 78)
   end subroutine ft_print_doctor_report
+
+  !> Compute exact causal attention weight matrix attn_mat(i, j) (1 <= i,j <= N)
+  !> at layer_idx (1..n_layers) for head_idx (0 = mean across all heads, 1..H = single head).
+  subroutine ft_eval_attn_map(model, kv, ws, prompt_ids, layer_idx, head_idx, attn_mat, &
+                              status, use_opt, use_par, deterministic)
+    type(ft_model_t), intent(in) :: model
+    type(ft_kv_cache_t), intent(inout) :: kv
+    type(ft_workspace_t), intent(inout) :: ws
+    integer(int32), contiguous, intent(in) :: prompt_ids(:)
+    integer, intent(in) :: layer_idx, head_idx
+    real(real32), allocatable, intent(out) :: attn_mat(:, :)
+    type(ft_status_t), intent(out) :: status
+    logical, intent(in), optional :: use_opt, use_par, deterministic
+    logical :: do_opt, do_par, do_det
+    integer :: n_p, n_h, n_kv, d_h, g_sz, h_lo, h_hi, i, j, h, kv_h, q_off, k, win_s
+    real(real32), allocatable :: q_all(:, :)
+    real(real64), allocatable :: sc(:)
+    real(real64) :: inv_sqrt_d, dot_qk, vmax, s_exp, kv_v, w_scale
+    integer(int32) :: bits16
+
+    n_p = size(prompt_ids)
+    if (n_p <= 0 .or. n_p > kv%n_ctx) then
+      status = ft_status_err(FT_ERR_LIMIT, "prompt length out of active context range")
+      return
+    end if
+    if (layer_idx < 1 .or. layer_idx > model%hp%n_layers) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "layer_idx out of range")
+      return
+    end if
+    n_h = model%hp%n_heads
+    n_kv = model%hp%n_kv_heads
+    d_h = model%hp%d_head
+    if (head_idx < 0 .or. head_idx > n_h) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "head_idx out of range (0 = mean, 1..n_heads)")
+      return
+    end if
+
+    do_opt = .false.
+    if (present(use_opt)) do_opt = use_opt
+    do_par = .false.
+    if (present(use_par)) do_par = use_par
+    do_det = .false.
+    if (present(deterministic)) do_det = deterministic
+
+    call ft_kv_cache_reset(kv)
+    allocate (q_all(ws%q_dim, n_p), attn_mat(n_p, n_p), sc(n_p))
+    attn_mat = 0.0_real32
+
+    do i = 1, n_p
+      call ft_forward_token_ref(model, kv, ws, prompt_ids(i), i - 1, status, &
+                                use_opt=do_opt, use_par=do_par, deterministic=do_det, &
+                                compute_logits=.false., capture_q_layer=layer_idx, &
+                                q_capture=q_all(:, i))
+      if (.not. ft_is_ok(status)) then
+        deallocate (q_all, sc)
+        return
+      end if
+    end do
+
+    if (head_idx == 0) then
+      h_lo = 1; h_hi = n_h
+      w_scale = 1.0_real64 / real(n_h, real64)
+    else
+      h_lo = head_idx; h_hi = head_idx
+      w_scale = 1.0_real64
+    end if
+    g_sz = n_h / n_kv
+    inv_sqrt_d = 1.0_real64 / sqrt(real(d_h, real64))
+
+    do i = 1, n_p
+      win_s = 1
+      if (model%layers(layer_idx)%swa_window > 0) then
+        win_s = max(1, i - model%layers(layer_idx)%swa_window + 1)
+      end if
+      do h = h_lo, h_hi
+        kv_h = (h - 1) / g_sz + 1
+        q_off = (h - 1) * d_h
+        vmax = -huge(1.0_real64)
+        do j = win_s, i
+          dot_qk = 0.0_real64
+          if (kv%kv_type == FT_KV_F16) then
+            do k = 1, d_h
+              bits16 = iand(int(kv%k_f16(k, kv_h, j, layer_idx), int32), 65535_int32)
+              kv_v = real(ft_f16_bits_to_f32_fast(bits16), real64)
+              dot_qk = dot_qk + real(q_all(q_off + k, i), real64) * kv_v
+            end do
+          else
+            do k = 1, d_h
+              dot_qk = dot_qk + real(q_all(q_off + k, i), real64) * real(kv%k(k, kv_h, j, layer_idx), real64)
+            end do
+          end if
+          sc(j) = dot_qk * inv_sqrt_d
+          if (sc(j) > vmax) vmax = sc(j)
+        end do
+        s_exp = 0.0_real64
+        do j = win_s, i
+          sc(j) = exp(sc(j) - vmax)
+          s_exp = s_exp + sc(j)
+        end do
+        do j = win_s, i
+          attn_mat(i, j) = attn_mat(i, j) + real((sc(j) / s_exp) * w_scale, real32)
+        end do
+      end do
+    end do
+
+    deallocate (q_all, sc)
+    status = ft_status_ok()
+  end subroutine ft_eval_attn_map
+
+  !> Print causal attention weight ASCII heatmap and per-token top-attended source.
+  subroutine ft_print_attn_map_report(model_name, tok, prompt_ids, layer_idx, head_idx, attn_mat, unit)
+    character(len=*), intent(in) :: model_name
+    type(ft_tokenizer_t), intent(in) :: tok
+    integer(int32), intent(in) :: prompt_ids(:)
+    integer, intent(in) :: layer_idx, head_idx
+    real(real32), intent(in) :: attn_mat(:, :)
+    integer, intent(in), optional :: unit
+    character(len=10), parameter :: SHADE = " .:-=+*#%@"
+    integer :: u, n_p, i, j, lvl, best_j
+    real(real64) :: ent, p, best_p
+    character(len=:), allocatable :: raw_tok, ptxt, src_tok, stxt
+    type(ft_status_t) :: st
+
+    u = output_unit
+    if (present(unit)) u = unit
+    n_p = size(prompt_ids)
+    write (u, '(a)') repeat("=", 78)
+    write (u, '(a)') "FORTRANSFORMER CAUSAL ATTENTION HEATMAP (PURE FORTRAN 2018)"
+    write (u, '(a)') repeat("=", 78)
+    if (head_idx == 0) then
+      write (u, '(a,a,a,i0,a)') "  model          ", trim(model_name), "   layer=", layer_idx, "   head=mean"
+    else
+      write (u, '(a,a,a,i0,a,i0)') "  model          ", trim(model_name), "   layer=", layer_idx, "   head=", head_idx
+    end if
+    write (u, '(a)') "  scale          ' '=0%  '.'=10%  ':'=20%  '-'=30%  '='=40%  '+'=50%  '*'=60%  '#'=75%  '@'=90%+"
+    write (u, '(a)') repeat("-", 78)
+    do i = 1, n_p
+      call ft_tokenizer_token_text(tok, prompt_ids(i), raw_tok, st)
+      ptxt = escape_piece(raw_tok)
+      if (len(ptxt) > 12) ptxt = ptxt(1:12)
+      best_j = 1; best_p = -1.0_real64; ent = 0.0_real64
+      do j = 1, i
+        p = real(attn_mat(i, j), real64)
+        if (p > best_p) then
+          best_p = p; best_j = j
+        end if
+        if (p > 1.0e-30_real64) ent = ent - p * (log(p) * INV_LN2)
+      end do
+      call ft_tokenizer_token_text(tok, prompt_ids(best_j), src_tok, st)
+      stxt = escape_piece(src_tok)
+      if (len(stxt) > 10) stxt = stxt(1:10)
+      write (u, '(i3,1x,a12,1x,"|")', advance='no') i, ptxt
+      do j = 1, min(n_p, 24)
+        if (j > i) then
+          write (u, '(a)', advance='no') " "
+        else
+          lvl = min(10, max(1, int(attn_mat(i, j) * 9.99_real32) + 1))
+          write (u, '(a)', advance='no') SHADE(lvl:lvl)
+        end if
+      end do
+      write (u, '(a,f5.2,a,i0,a,a,a,f5.1,a)') "| H=", ent, " top=[", best_j, ":", stxt, " ", best_p * 100.0_real64, "%]"
+    end do
+    write (u, '(a)') repeat("=", 78)
+  end subroutine ft_print_attn_map_report
+
+  !> Escape arbitrary UTF-8 string into a strict RFC 8259 JSON string body.
+  pure function ft_json_escape(text) result(out)
+    character(len=*), intent(in) :: text
+    character(len=:), allocatable :: out
+    integer :: i, c
+    character(len=2) :: hx
+
+    out = ""
+    do i = 1, len(text)
+      c = iachar(text(i:i))
+      if (c == 34) then
+        out = out // '\"'
+      else if (c == 92) then
+        out = out // '\\'
+      else if (c == 8) then
+        out = out // '\b'
+      else if (c == 12) then
+        out = out // '\f'
+      else if (c == 10) then
+        out = out // '\n'
+      else if (c == 13) then
+        out = out // '\r'
+      else if (c == 9) then
+        out = out // '\t'
+      else if (c < 32) then
+        write (hx, '(z2.2)') c
+        out = out // '\u00' // hx
+      else
+        out = out // text(i:i)
+      end if
+    end do
+  end function ft_json_escape
 
 end module ft_eval

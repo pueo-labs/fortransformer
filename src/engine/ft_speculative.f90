@@ -1,0 +1,433 @@
+!> Pure standard Fortran 2018 exact speculative decoding (Leviathan et al. 2023):
+!>   - Batched target verification (reads target weights once for K draft tokens)
+!>   - Exact greedy fast path (temp <= 0) guaranteed 100% token-for-token identical
+!>     to target-only decoding
+!>   - Exact real64 rejection sampling with residual distribution max(0, p - q)
+!>     for stochastic sampling (temp > 0)
+!>   - Exact KV-cache rollback and synchronization on both draft and target models
+module ft_speculative
+  use ft_kinds, only: int32, int64, real32, real64
+  use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
+                       FT_ERR_INVALID_ARG, FT_ERR_LIMIT
+  use ft_kernels_ref, only: ft_argmax_f32_ref
+  use ft_kv_cache, only: ft_kv_cache_t
+  use ft_model, only: ft_model_t, ft_workspace_t
+  use ft_rng, only: ft_rng_t, ft_rng_uniform_f32
+  use ft_tokenizer, only: ft_detok_stream_t, ft_detok_stream_init, &
+                          ft_detok_stream_push, ft_detok_stream_flush, &
+                          ft_tokenizer_is_eog
+  use ft_forward, only: ft_token_cb_iface, ft_forward_token_ref, &
+                        ft_forward_batch_logits, ft_prefill_ref
+  implicit none
+  private
+
+  public :: ft_spec_stats_t, ft_generate_speculative
+
+  type :: ft_spec_stats_t
+    integer :: n_prompt = 0
+    integer :: n_generated = 0
+    integer :: n_drafted = 0
+    integer :: n_accepted = 0
+    integer :: n_rounds = 0
+    real(real64) :: accept_rate = 0.0_real64
+    real(real64) :: prefill_secs = 0.0_real64
+    real(real64) :: decode_secs = 0.0_real64
+    real(real64) :: ttft_secs = 0.0_real64
+    real(real64) :: prefill_tok_s = 0.0_real64
+    real(real64) :: decode_tok_s = 0.0_real64
+    logical :: stopped_by_eog = .false.
+    logical :: stopped_by_cb = .false.
+  end type ft_spec_stats_t
+
+contains
+
+  !> Exact softmax in real64 with temperature scaling.
+  pure subroutine softmax_temp_f64(logits, n_v, temp, probs)
+    real(real32), contiguous, intent(in) :: logits(:)
+    integer, intent(in) :: n_v
+    real(real32), intent(in) :: temp
+    real(real64), contiguous, intent(out) :: probs(:)
+    integer :: v
+    real(real64) :: inv_t, max_z, z, s, inv_s
+
+    inv_t = 1.0_real64 / max(real(temp, real64), 1.0e-6_real64)
+    max_z = real(logits(1), real64) * inv_t
+    do v = 2, n_v
+      z = real(logits(v), real64) * inv_t
+      if (z > max_z) max_z = z
+    end do
+    s = 0.0_real64
+    do v = 1, n_v
+      probs(v) = exp(real(logits(v), real64) * inv_t - max_z)
+      s = s + probs(v)
+    end do
+    inv_s = 1.0_real64 / max(s, 1.0e-30_real64)
+    do v = 1, n_v
+      probs(v) = probs(v) * inv_s
+    end do
+  end subroutine softmax_temp_f64
+
+  !> Categorical draw from a normalized real64 probability vector using rng.
+  subroutine sample_categorical_f64(probs, n_v, rng, tok_id)
+    real(real64), contiguous, intent(in) :: probs(:)
+    integer, intent(in) :: n_v
+    type(ft_rng_t), intent(inout) :: rng
+    integer(int32), intent(out) :: tok_id
+    real(real32) :: u32
+    real(real64) :: u, cdf
+    integer :: v
+
+    call ft_rng_uniform_f32(rng, u32)
+    u = real(u32, real64)
+    cdf = 0.0_real64
+    tok_id = int(n_v - 1, int32)
+    do v = 1, n_v
+      cdf = cdf + probs(v)
+      if (u <= cdf) then
+        tok_id = int(v - 1, int32)
+        return
+      end if
+    end do
+  end subroutine sample_categorical_f64
+
+  !> Sample from normalized residual distribution max(0, p - q).
+  subroutine sample_residual_f64(p, q, n_v, rng, tok_id)
+    real(real64), contiguous, intent(in) :: p(:), q(:)
+    integer, intent(in) :: n_v
+    type(ft_rng_t), intent(inout) :: rng
+    integer(int32), intent(out) :: tok_id
+    real(real32) :: u32
+    real(real64) :: s, diff, u, cdf
+    integer :: v
+
+    s = 0.0_real64
+    do v = 1, n_v
+      diff = p(v) - q(v)
+      if (diff > 0.0_real64) s = s + diff
+    end do
+    if (s <= 1.0e-30_real64) then
+      call sample_categorical_f64(p, n_v, rng, tok_id)
+      return
+    end if
+
+    call ft_rng_uniform_f32(rng, u32)
+    u = real(u32, real64) * s
+    cdf = 0.0_real64
+    tok_id = int(n_v - 1, int32)
+    do v = 1, n_v
+      diff = p(v) - q(v)
+      if (diff > 0.0_real64) then
+        cdf = cdf + diff
+        if (u <= cdf) then
+          tok_id = int(v - 1, int32)
+          return
+        end if
+      end if
+    end do
+  end subroutine sample_residual_f64
+
+  !> Exact lossless speculative decoding pairing a smaller draft model with a
+  !> larger target model sharing the same vocabulary.
+  subroutine ft_generate_speculative(target_m, target_kv, target_ws, &
+                                     draft_m, draft_kv, draft_ws, &
+                                     prompt_ids, max_new_tokens, draft_k, &
+                                     temperature, rng, gen_ids, status, &
+                                     stop_on_eos, use_opt, use_par, deterministic, &
+                                     on_token, spec_stats)
+    type(ft_model_t), intent(in) :: target_m, draft_m
+    type(ft_kv_cache_t), intent(inout) :: target_kv, draft_kv
+    type(ft_workspace_t), intent(inout) :: target_ws, draft_ws
+    integer(int32), contiguous, intent(in) :: prompt_ids(:)
+    integer, intent(in) :: max_new_tokens, draft_k
+    real(real32), intent(in) :: temperature
+    type(ft_rng_t), intent(inout) :: rng
+    integer(int32), allocatable, intent(out) :: gen_ids(:)
+    type(ft_status_t), intent(out) :: status
+    logical, intent(in), optional :: stop_on_eos, use_opt, use_par, deterministic
+    procedure(ft_token_cb_iface), optional :: on_token
+    type(ft_spec_stats_t), intent(out), optional :: spec_stats
+
+    logical :: do_eos, do_opt, do_par, do_det, do_cb, greedy, rejected, stop_now, cancel_cb
+    integer :: n_p, n_v, k_max, kv_cap, cur_pos, n_gen, k_step, i, j, n_acc, n_emit
+    integer :: n_drafted, n_accepted, n_rounds
+    integer(int32) :: t_pick, corr_tok, final_tok, dum_id
+    integer(int32), allocatable :: buf(:), cand(:)
+    real(real32) :: dum_l1, dum_l2, u32
+    real(real32), allocatable :: d_logits(:, :), t_logits(:, :)
+    real(real64), allocatable :: p_vec(:), q_vec(:)
+    real(real64) :: u_acc, ratio, prefill_s, decode_s, ttft_s
+    integer(int64) :: c_start, c_pre, c_first, c_end, crate
+    logical :: have_first
+    type(ft_detok_stream_t) :: dstream
+    character(len=:), allocatable :: piece
+    type(ft_spec_stats_t) :: st_local
+
+    if (.not. target_m%loaded .or. .not. draft_m%loaded) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "target and draft models must be loaded")
+      return
+    end if
+    if (target_m%hp%n_vocab /= draft_m%hp%n_vocab) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "target and draft models must share the same vocab size")
+      return
+    end if
+    n_p = size(prompt_ids)
+    n_v = target_m%hp%n_vocab
+    kv_cap = min(target_kv%n_ctx, draft_kv%n_ctx)
+    if (n_p <= 0 .or. max_new_tokens < 0) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "invalid prompt length or max_new_tokens")
+      return
+    end if
+    if (n_p + max_new_tokens > kv_cap) then
+      status = ft_status_err(FT_ERR_LIMIT, "prompt + max_new_tokens exceeds active KV context")
+      return
+    end if
+
+    k_max = max(1, min(draft_k, 8))
+    do_eos = .true.
+    if (present(stop_on_eos)) do_eos = stop_on_eos
+    do_opt = .false.
+    if (present(use_opt)) do_opt = use_opt
+    do_par = .false.
+    if (present(use_par)) do_par = use_par
+    do_det = .false.
+    if (present(deterministic)) do_det = deterministic
+    do_cb = present(on_token)
+    greedy = (temperature <= 0.0_real32)
+
+    st_local = ft_spec_stats_t()
+    st_local%n_prompt = n_p
+    allocate (buf(max(1, max_new_tokens)), cand(k_max))
+    allocate (d_logits(n_v, k_max), t_logits(n_v, k_max + 1))
+    if (.not. greedy) allocate (p_vec(n_v), q_vec(n_v))
+    if (do_cb) call ft_detok_stream_init(dstream, .false.)
+
+    call system_clock(c_start, crate)
+
+    ! Prefill both target and draft models on prompt_ids
+    call ft_prefill_ref(target_m, target_kv, target_ws, prompt_ids, status, &
+                        use_opt=do_opt, use_par=do_par, deterministic=do_det)
+    if (.not. ft_is_ok(status)) goto 900
+    call ft_prefill_ref(draft_m, draft_kv, draft_ws, prompt_ids, status, &
+                        use_opt=do_opt, use_par=do_par, deterministic=do_det)
+    if (.not. ft_is_ok(status)) goto 900
+
+    call system_clock(c_pre)
+    have_first = .false.
+    c_first = c_pre
+
+    cur_pos = n_p
+    n_gen = 0
+    n_drafted = 0
+    n_accepted = 0
+    n_rounds = 0
+    stop_now = .false.
+
+    do while (n_gen < max_new_tokens .and. .not. stop_now)
+      n_rounds = n_rounds + 1
+      k_step = min(k_max, max_new_tokens - n_gen)
+      ! Ensure cur_pos + k_step stays within KV capacity
+      if (cur_pos + k_step > kv_cap) k_step = max(0, kv_cap - cur_pos)
+
+      if (k_step <= 1) then
+        ! Final single token directly from target_ws%logits
+        if (greedy) then
+          call ft_argmax_f32_ref(target_ws%logits, n_v, final_tok, dum_l1, dum_id, dum_l2)
+        else
+          call softmax_temp_f64(target_ws%logits, n_v, temperature, p_vec)
+          call sample_categorical_f64(p_vec, n_v, rng, final_tok)
+        end if
+        call emit_token(final_tok, stop_now)
+        if (.not. stop_now .and. n_gen < max_new_tokens) then
+          call ft_forward_token_ref(target_m, target_kv, target_ws, final_tok, cur_pos, status, &
+                                    use_opt=do_opt, use_par=do_par, deterministic=do_det)
+          if (.not. ft_is_ok(status)) goto 900
+          call ft_forward_token_ref(draft_m, draft_kv, draft_ws, final_tok, cur_pos, status, &
+                                    use_opt=do_opt, use_par=do_par, deterministic=do_det)
+          if (.not. ft_is_ok(status)) goto 900
+          cur_pos = cur_pos + 1
+        end if
+        cycle
+      end if
+
+      ! 1. Draft k_step candidate tokens sequentially with the fast draft model
+      d_logits(:, 1) = draft_ws%logits(1:n_v)
+      if (greedy) then
+        call ft_argmax_f32_ref(d_logits(:, 1), n_v, cand(1), dum_l1, dum_id, dum_l2)
+      else
+        call softmax_temp_f64(d_logits(:, 1), n_v, temperature, q_vec)
+        call sample_categorical_f64(q_vec, n_v, rng, cand(1))
+      end if
+      do j = 2, k_step
+        call ft_forward_token_ref(draft_m, draft_kv, draft_ws, cand(j - 1), cur_pos + j - 2, status, &
+                                  use_opt=do_opt, use_par=do_par, deterministic=do_det)
+        if (.not. ft_is_ok(status)) goto 900
+        d_logits(:, j) = draft_ws%logits(1:n_v)
+        if (greedy) then
+          call ft_argmax_f32_ref(d_logits(:, j), n_v, cand(j), dum_l1, dum_id, dum_l2)
+        else
+          call softmax_temp_f64(d_logits(:, j), n_v, temperature, q_vec)
+          call sample_categorical_f64(q_vec, n_v, rng, cand(j))
+        end if
+      end do
+      n_drafted = n_drafted + k_step
+
+      ! 2. Verify all k_step draft tokens in ONE batched target forward pass
+      t_logits(:, 1) = target_ws%logits(1:n_v)
+      call ft_forward_batch_logits(target_m, target_kv, target_ws, cand(1:k_step), cur_pos, &
+                                   t_logits(:, 2:k_step + 1), status, &
+                                   use_opt=do_opt, use_par=do_par, deterministic=do_det)
+      if (.not. ft_is_ok(status)) goto 900
+
+      ! 3. Exact rejection sampling / greedy verification
+      n_acc = 0
+      rejected = .false.
+      corr_tok = 0_int32
+      do i = 1, k_step
+        if (greedy) then
+          call ft_argmax_f32_ref(t_logits(:, i), n_v, t_pick, dum_l1, dum_id, dum_l2)
+          if (cand(i) == t_pick) then
+            n_acc = n_acc + 1
+          else
+            corr_tok = t_pick
+            rejected = .true.
+            exit
+          end if
+        else
+          call softmax_temp_f64(t_logits(:, i), n_v, temperature, p_vec)
+          call softmax_temp_f64(d_logits(:, i), n_v, temperature, q_vec)
+          ratio = p_vec(int(cand(i)) + 1) / max(q_vec(int(cand(i)) + 1), 1.0e-30_real64)
+          call ft_rng_uniform_f32(rng, u32)
+          u_acc = real(u32, real64)
+          if (u_acc <= min(1.0_real64, ratio)) then
+            n_acc = n_acc + 1
+          else
+            call sample_residual_f64(p_vec, q_vec, n_v, rng, corr_tok)
+            rejected = .true.
+            exit
+          end if
+        end if
+      end do
+      n_accepted = n_accepted + n_acc
+
+      ! 4. Emit accepted draft tokens
+      n_emit = 0
+      do i = 1, n_acc
+        if (n_gen >= max_new_tokens .or. stop_now) exit
+        call emit_token(cand(i), stop_now)
+        n_emit = n_emit + 1
+      end do
+
+      ! 5. Emit correction token (on rejection) or bonus token (when all k_step accepted)
+      if (.not. stop_now .and. n_gen < max_new_tokens) then
+        if (rejected) then
+          final_tok = corr_tok
+        else
+          if (greedy) then
+            call ft_argmax_f32_ref(t_logits(:, k_step + 1), n_v, final_tok, dum_l1, dum_id, dum_l2)
+          else
+            call softmax_temp_f64(t_logits(:, k_step + 1), n_v, temperature, p_vec)
+            call sample_categorical_f64(p_vec, n_v, rng, final_tok)
+          end if
+        end if
+        call emit_token(final_tok, stop_now)
+
+        ! 6. Roll back and synchronize both KV caches for the next round
+        if (.not. stop_now .and. n_gen < max_new_tokens) then
+          target_kv%n_used = cur_pos + n_acc
+          call ft_forward_token_ref(target_m, target_kv, target_ws, final_tok, cur_pos + n_acc, status, &
+                                    use_opt=do_opt, use_par=do_par, deterministic=do_det)
+          if (.not. ft_is_ok(status)) goto 900
+
+          if (n_acc == k_step) then
+            ! Draft already has c(1..k_step-1); advance with c(k_step) then final_tok
+            draft_kv%n_used = cur_pos + k_step - 1
+            call ft_forward_token_ref(draft_m, draft_kv, draft_ws, cand(k_step), cur_pos + k_step - 1, status, &
+                                      use_opt=do_opt, use_par=do_par, deterministic=do_det, &
+                                      compute_logits=.false.)
+            if (.not. ft_is_ok(status)) goto 900
+            call ft_forward_token_ref(draft_m, draft_kv, draft_ws, final_tok, cur_pos + k_step, status, &
+                                      use_opt=do_opt, use_par=do_par, deterministic=do_det)
+            if (.not. ft_is_ok(status)) goto 900
+          else
+            draft_kv%n_used = cur_pos + n_acc
+            call ft_forward_token_ref(draft_m, draft_kv, draft_ws, final_tok, cur_pos + n_acc, status, &
+                                      use_opt=do_opt, use_par=do_par, deterministic=do_det)
+            if (.not. ft_is_ok(status)) goto 900
+          end if
+          cur_pos = cur_pos + n_acc + 1
+        end if
+      end if
+    end do
+
+    if (do_cb) then
+      call ft_detok_stream_flush(dstream, piece)
+      if (len(piece) > 0) then
+        cancel_cb = .false.
+        call on_token(-1_int32, piece, cancel_cb)
+      end if
+    end if
+
+    call system_clock(c_end)
+    prefill_s = 0.0_real64; decode_s = 0.0_real64; ttft_s = 0.0_real64
+    if (crate > 0_int64) then
+      if (c_pre > c_start) prefill_s = real(c_pre - c_start, real64) / real(crate, real64)
+      if (c_end > c_pre)   decode_s  = real(c_end - c_pre, real64) / real(crate, real64)
+      if (c_first > c_start) ttft_s  = real(c_first - c_start, real64) / real(crate, real64)
+    end if
+
+    allocate (gen_ids(n_gen))
+    if (n_gen > 0) gen_ids(1:n_gen) = buf(1:n_gen)
+
+    st_local%n_generated = n_gen
+    st_local%n_drafted = n_drafted
+    st_local%n_accepted = n_accepted
+    st_local%n_rounds = n_rounds
+    if (n_drafted > 0) st_local%accept_rate = real(n_accepted, real64) / real(n_drafted, real64)
+    st_local%prefill_secs = prefill_s
+    st_local%decode_secs = decode_s
+    st_local%ttft_secs = ttft_s
+    if (prefill_s > 0.0_real64) st_local%prefill_tok_s = real(n_p, real64) / prefill_s
+    if (decode_s > 0.0_real64 .and. n_gen > 0) st_local%decode_tok_s = real(n_gen, real64) / decode_s
+    if (present(spec_stats)) spec_stats = st_local
+
+    status = ft_status_ok()
+
+900 continue
+    if (allocated(buf)) deallocate (buf)
+    if (allocated(cand)) deallocate (cand)
+    if (allocated(d_logits)) deallocate (d_logits)
+    if (allocated(t_logits)) deallocate (t_logits)
+    if (allocated(p_vec)) deallocate (p_vec)
+    if (allocated(q_vec)) deallocate (q_vec)
+
+  contains
+
+    subroutine emit_token(tid, stopped)
+      integer(int32), intent(in) :: tid
+      logical, intent(inout) :: stopped
+
+      if (do_eos .and. ft_tokenizer_is_eog(target_m%tok, tid)) then
+        st_local%stopped_by_eog = .true.
+        stopped = .true.
+        return
+      end if
+      n_gen = n_gen + 1
+      buf(n_gen) = tid
+      if (.not. have_first) then
+        call system_clock(c_first)
+        have_first = .true.
+      end if
+      if (do_cb) then
+        call ft_detok_stream_push(target_m%tok, dstream, tid, piece, status)
+        cancel_cb = .false.
+        call on_token(tid, piece, cancel_cb)
+        if (cancel_cb) then
+          st_local%stopped_by_cb = .true.
+          stopped = .true.
+        end if
+      end if
+    end subroutine emit_token
+
+  end subroutine ft_generate_speculative
+
+end module ft_speculative

@@ -16,6 +16,7 @@
 !>   fortransformer probs [--top-k K] [--logit-lens] [--chat auto|chatml|llama3] [--no-think] [--ctx C] [--opt|--par] <model.gguf> <prompt>
 !>   fortransformer embed [--pooling last|mean] [--ctx C] [--opt|--par] <model.gguf> <text1> [text2 ...]
 !>   fortransformer diff [--ctx C] [--kv-f16] [--opt|--par] <modelA.gguf> <modelB.gguf> <prompt>
+!>   fortransformer attn [--layer L] [--head H] [--ctx C] [--kv-f16] [--opt|--par] <model.gguf> <prompt>
 !>   fortransformer doctor
 program main
   use, intrinsic :: iso_fortran_env, only: input_unit, output_unit, error_unit
@@ -32,6 +33,7 @@ program main
                             ft_model_t, ft_kv_cache_t, &
                             FT_KV_F32, FT_KV_F16, &
                             ft_workspace_t, ft_token_trace_t, ft_gen_stats_t, &
+                            ft_spec_stats_t, ft_generate_speculative, &
                             ft_model_load, ft_model_free, ft_kv_cache_init, &
                             ft_kv_cache_reset, ft_kv_cache_free, ft_kv_cache_save, &
                             ft_kv_cache_load, ft_workspace_init, ft_workspace_free, &
@@ -51,9 +53,10 @@ program main
                             ft_logit_lens_row_t, ft_diff_result_t, &
                             ft_eval_perplexity, ft_eval_probs, ft_eval_logit_lens, &
                             ft_eval_embed, ft_cosine_sim_f32, ft_eval_diff_logits, &
+                            ft_eval_attn_map, ft_json_escape, &
                             ft_print_ppl_report, ft_print_probs_report, &
                             ft_print_logit_lens_report, ft_print_diff_report, &
-                            ft_print_doctor_report, &
+                            ft_print_attn_map_report, ft_print_doctor_report, &
                             ft_ggml_type_name, int32, int64, real32, real64
   implicit none
 
@@ -77,6 +80,7 @@ program main
     print '(a)', "  fortransformer probs [--top-k K] [--logit-lens] [--opt|--par] <model.gguf> <prompt>"
     print '(a)', "  fortransformer embed [--pooling last|mean] [--opt|--par] <model.gguf> <text1> [text2 ...]"
     print '(a)', "  fortransformer diff [--ctx C] [--opt|--par] <modelA.gguf> <modelB.gguf> <prompt>"
+    print '(a)', "  fortransformer attn [--layer L] [--head H] [--opt|--par] <model.gguf> <prompt>"
     print '(a)', "  fortransformer doctor"
     print '(a)', "This program never uses the network."
     stop
@@ -102,6 +106,8 @@ program main
     call run_embed_cmd(n_args)
   case ("diff")
     call run_diff_cmd(n_args)
+  case ("attn")
+    call run_attn_cmd(n_args)
   case ("doctor")
     call ft_print_doctor_report(output_unit)
   case ("-v", "--version", "version")
@@ -109,18 +115,19 @@ program main
   case ("-h", "--help", "help")
     print '(a)', banner()
     print '(a)', "Usage:"
-    print '(a)', "  fortransformer info [--split] [--sha256] <model.gguf>"
+    print '(a)', "  fortransformer info [--split] [--sha256] [--json] <model.gguf>"
     print '(a)', "  fortransformer tokenize [--bos|--no-bos] [--special] [--ids|--count|--file] <model.gguf> <arg>"
     print '(a)', "  fortransformer tokenize --decode [--special] <model.gguf> <id1,id2,...>"
     print '(a)', "  fortransformer tokenize --vocab <model.gguf> <id|substring>"
-    print '(a)', "  fortransformer run [--max-tokens N] [--temp T] [--top-k K] [--seed S] &
-      &[--chat auto|chatml|llama3] [--no-think] [--stop S] [--save-kv F] [--load-kv F] <model.gguf> <prompt>"
+    print '(a)', "  fortransformer run [--max-tokens N] [--temp T] [--seed S] [--draft M] [--draft-k K] &
+      &[--chat auto|chatml|llama3] [--no-think] [--stop S] [--save-kv F] [--load-kv F] [--json] <model.gguf> <prompt>"
     print '(a)', "  fortransformer chat [--chat auto|chatml|llama3] [--no-think] [--temp T] [--seed S] <model.gguf>"
     print '(a)', "  fortransformer bench [--pp N] [--tg M] [--reps R] [--kv-f16] [--opt|--par|--compare] <model.gguf>"
     print '(a)', "  fortransformer ppl [--file PATH] [--stride N] [--ctx C] [--kv-f16] [--opt|--par] <model.gguf> [text]"
     print '(a)', "  fortransformer probs [--top-k K] [--logit-lens] [--chat auto|chatml|llama3] <model.gguf> <prompt>"
     print '(a)', "  fortransformer embed [--pooling last|mean] [--ctx C] [--opt|--par] <model.gguf> <text1> [text2 ...]"
     print '(a)', "  fortransformer diff [--ctx C] [--kv-f16] [--opt|--par] <modelA.gguf> <modelB.gguf> <prompt>"
+    print '(a)', "  fortransformer attn [--layer L] [--head H] [--ctx C] [--opt|--par] <model.gguf> <prompt>"
     print '(a)', "  fortransformer doctor"
     print '(a)', "  fortransformer --version"
   case default
@@ -145,9 +152,9 @@ contains
   subroutine run_info_cmd(total_args)
     integer, intent(in) :: total_args
     integer :: idx
-    integer(int64) :: k
-    logical :: do_split, do_sha
-    character(len=:), allocatable :: a, model_path
+    integer(int64) :: k, n_ctx_v, n_embd_v, n_lay_v
+    logical :: do_split, do_sha, do_json, fnd
+    character(len=:), allocatable :: a, model_path, arch_s, name_s
     character(len=64) :: digest
     type(ft_gguf_info_t) :: info
     type(ft_gguf_split_t) :: split_info
@@ -155,6 +162,7 @@ contains
 
     do_split = .false.
     do_sha = .false.
+    do_json = .false.
     idx = 2
     do while (idx <= total_args)
       call get_arg_alloc(idx, a)
@@ -162,12 +170,42 @@ contains
         do_split = .true.; idx = idx + 1
       else if (a == "--sha256") then
         do_sha = .true.; idx = idx + 1
+      else if (a == "--json") then
+        do_json = .true.; idx = idx + 1
       else
         exit
       end if
     end do
     if (idx /= total_args) call print_usage_and_fail()
     call get_arg_alloc(idx, model_path)
+
+    if (do_json .and. .not. do_split) then
+      call ft_gguf_inspect(model_path, info, st)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+      call ft_gguf_get_string(info, "general.architecture", arch_s, fnd)
+      if (.not. fnd) arch_s = ""
+      call ft_gguf_get_string(info, "general.name", name_s, fnd)
+      if (.not. fnd) name_s = model_path
+      n_ctx_v = 0_int64; n_embd_v = 0_int64; n_lay_v = 0_int64
+      if (len(arch_s) > 0) then
+        call ft_gguf_get_int64(info, arch_s // ".context_length", n_ctx_v, fnd)
+        call ft_gguf_get_int64(info, arch_s // ".embedding_length", n_embd_v, fnd)
+        call ft_gguf_get_int64(info, arch_s // ".block_count", n_lay_v, fnd)
+      end if
+      digest = ""
+      if (do_sha) then
+        call ft_sha256_file(model_path, digest, st)
+        if (.not. ft_is_ok(st)) call fail_status(st)
+      end if
+      write (output_unit, '(a,a,a,a,a,a,a,i0,a,i0,a,i0,a,i0,a,i0,a,i0,a,a,a)') &
+        '{"file":"', ft_json_escape(model_path), '","name":"', ft_json_escape(name_s), &
+        '","arch":"', ft_json_escape(arch_s), '","size_bytes":', info%file_size, &
+        ',"kv_count":', info%kv_count, ',"tensor_count":', info%tensor_count, &
+        ',"context_length":', n_ctx_v, ',"embedding_length":', n_embd_v, &
+        ',"block_count":', n_lay_v, ',"sha256":"', trim(digest), '"}'
+      call ft_gguf_free(info)
+      return
+    end if
 
     if (do_split) then
       call ft_gguf_inspect_split(model_path, split_info, st)
@@ -449,13 +487,16 @@ contains
     logical :: use_chat, no_think, stream_mode, do_sha, has_save_kv, has_load_kv
     character(len=:), allocatable :: a, val_s, model_path, prompt_text, sys_msg
     character(len=:), allocatable :: p1, p2, detok_gen, detok_all, stop_seq
-    character(len=:), allocatable :: save_kv_path, load_kv_path
+    character(len=:), allocatable :: save_kv_path, load_kv_path, draft_path
     character(len=64) :: model_sha
+    logical :: has_draft, json_mode
+    integer :: draft_k
     type(ft_model_t) :: model
     type(ft_kv_cache_t) :: kv
     type(ft_workspace_t) :: ws
     type(ft_token_trace_t) :: trace
     type(ft_gen_stats_t) :: gstats
+    type(ft_spec_stats_t) :: sstats
     type(ft_sampler_params_t) :: sp
     type(ft_rng_t) :: rng
     type(ft_chat_msg_t), allocatable :: msgs(:)
@@ -477,7 +518,10 @@ contains
     do_sha = .false.
     has_save_kv = .false.
     has_load_kv = .false.
-    allocate (character(len=0) :: stop_seq)
+    has_draft = .false.
+    json_mode = .false.
+    draft_k = 4
+    allocate (character(len=0) :: stop_seq, draft_path)
     chat_fmt = 0
     kv_mode = FT_KV_F32
     max_new = 16
@@ -504,6 +548,18 @@ contains
         sp%use_gumbel = .true.; idx = idx + 1
       else if (a == "--plain") then
         plain_mode = .true.; idx = idx + 1
+      else if (a == "--json") then
+        json_mode = .true.; idx = idx + 1
+      else if (a == "--draft") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, draft_path)
+        has_draft = .true.; idx = idx + 2
+      else if (a == "--draft-k") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) draft_k
+        if (ios /= 0 .or. draft_k < 1 .or. draft_k > 8) call print_usage_and_fail()
+        idx = idx + 2
       else if (a == "--stream") then
         stream_mode = .true.; idx = idx + 1
       else if (a == "--sha256") then
@@ -681,7 +737,7 @@ contains
     delta_ids = prompt_ids(start_p0 + 1:)
 
     call ft_rng_seed(rng, seed)
-    if (.not. plain_mode .and. .not. dump_ops) then
+    if (.not. plain_mode .and. .not. dump_ops .and. .not. json_mode) then
       write (output_unit, '(a)') "=============================================================================="
       if (use_par) then
         write (output_unit, '(a)') "FORTRANSFORMER INFERENCE (Wave 9 do concurrent path)"
@@ -698,6 +754,7 @@ contains
         ":", model%hp%n_kv_heads, "  d_ff=", model%hp%n_ff, "  ctx=", run_ctx
       write (output_unit, '(a,f5.2,a,i0,a,f4.2,a,i0)') "  sampler        temp=", &
         sp%temperature, "  top_k=", sp%top_k, "  top_p=", sp%top_p, "  seed=", seed
+      if (has_draft) write (output_unit, '(a,a,a,i0)') "  speculative    draft=", draft_path, "   k=", draft_k
       if (do_sha) write (output_unit, '(a,a)') "  sha256         ", model_sha
       write (output_unit, '(a,a)') "  compiler       ", ft_compiler_version_str()
       write (output_unit, '(a,a)') "  prompt         ", prompt_text
@@ -705,12 +762,25 @@ contains
       flush (output_unit)
     end if
 
-    if (dump_ops) then
+    if (has_draft) then
+      call run_speculative_helper(model, kv, ws, draft_path, prompt_ids, max_new, draft_k, &
+                                  sp%temperature, rng, run_ctx, kv_mode, use_opt, use_par, &
+                                  det_mode, (stream_mode .or. (.not. plain_mode .and. .not. json_mode)), &
+                                  gen_ids, sstats, st)
+      gstats%n_prompt = sstats%n_prompt
+      gstats%n_cached = 0
+      gstats%n_generated = sstats%n_generated
+      gstats%prefill_secs = sstats%prefill_secs
+      gstats%decode_secs = sstats%decode_secs
+      gstats%ttft_secs = sstats%ttft_secs
+      gstats%prefill_tok_s = sstats%prefill_tok_s
+      gstats%decode_tok_s = sstats%decode_tok_s
+    else if (dump_ops) then
       call ft_generate_sampled_ref(model, kv, ws, delta_ids, max_new, sp, rng, gen_ids, st, &
                                    dump_unit=output_unit, first_trace=trace, &
                                    use_opt=use_opt, use_par=use_par, deterministic=det_mode, &
                                    start_pos0=start_p0, stop_str=stop_seq, gen_stats=gstats)
-    else if (stream_mode .or. (.not. plain_mode)) then
+    else if (stream_mode .or. (.not. plain_mode .and. .not. json_mode)) then
       call ft_generate_sampled_ref(model, kv, ws, delta_ids, max_new, sp, rng, gen_ids, st, &
                                    first_trace=trace, use_opt=use_opt, use_par=use_par, &
                                    deterministic=det_mode, start_pos0=start_p0, &
@@ -740,7 +810,26 @@ contains
 
     call ft_tokenizer_detokenize(model%tok, gen_ids, detok_gen, st)
     if (.not. ft_is_ok(st)) detok_gen = ""
-    if (plain_mode) then
+    if (json_mode) then
+      if (has_draft) then
+        write (output_unit, '(a,a,a,a,a,a,a,a,a,i0,a,i0,a,f8.2,a,f8.2,a,f8.2,a,i0,a,i0,a,f6.4,a)') &
+          '{"model":"', ft_json_escape(model%hp%name), '","arch":"', ft_json_escape(model%hp%arch), &
+          '","prompt":"', ft_json_escape(prompt_text), '","continuation":"', ft_json_escape(detok_gen), &
+          '","prompt_tokens":', size(prompt_ids), ',"generated_tokens":', gstats%n_generated, &
+          ',"ttft_ms":', gstats%ttft_secs * 1000.0_real64, &
+          ',"prefill_tok_s":', gstats%prefill_tok_s, ',"decode_tok_s":', gstats%decode_tok_s, &
+          ',"spec_drafted":', sstats%n_drafted, ',"spec_accepted":', sstats%n_accepted, &
+          ',"spec_accept_rate":', sstats%accept_rate, '}'
+      else
+        write (output_unit, '(a,a,a,a,a,a,a,a,a,i0,a,i0,a,i0,a,f8.2,a,f8.2,a,f8.2,a)') &
+          '{"model":"', ft_json_escape(model%hp%name), '","arch":"', ft_json_escape(model%hp%arch), &
+          '","prompt":"', ft_json_escape(prompt_text), '","continuation":"', ft_json_escape(detok_gen), &
+          '","prompt_tokens":', size(prompt_ids), ',"cached_tokens":', gstats%n_cached, &
+          ',"generated_tokens":', gstats%n_generated, &
+          ',"ttft_ms":', gstats%ttft_secs * 1000.0_real64, &
+          ',"prefill_tok_s":', gstats%prefill_tok_s, ',"decode_tok_s":', gstats%decode_tok_s, '}'
+      end if
+    else if (plain_mode) then
       if (stream_mode) then
         write (output_unit, '(a)') ""
       else
@@ -759,6 +848,11 @@ contains
       end if
       write (output_unit, '(a,i0,a,i0,a,i0)') "  tokens         prompt=", size(prompt_ids), &
         " (cached=", gstats%n_cached, ")   generated=", gstats%n_generated
+      if (has_draft) then
+        write (output_unit, '(a,i0,a,i0,a,f5.1,a,i0)') "  speculative    accepted=", &
+          sstats%n_accepted, "/", sstats%n_drafted, " (", sstats%accept_rate * 100.0_real64, &
+          "%)   rounds=", sstats%n_rounds
+      end if
       write (output_unit, '(a,f8.1,a,f7.1,a,f7.1,a)') "  telemetry      ttft=", &
         gstats%ttft_secs * 1000.0_real64, " ms   prefill=", gstats%prefill_tok_s, &
         " tok/s   decode=", gstats%decode_tok_s, " tok/s"
@@ -777,6 +871,49 @@ contains
     call ft_kv_cache_free(kv)
     call ft_model_free(model)
   end subroutine run_generate_cmd
+
+  subroutine run_speculative_helper(target_m, target_kv, target_ws, draft_path, prompt_ids, &
+                                    max_new, draft_k, temp, rng, run_ctx, kv_mode, &
+                                    use_opt, use_par, det_mode, do_stream, gen_ids, sstats, st)
+    type(ft_model_t), intent(in) :: target_m
+    type(ft_kv_cache_t), intent(inout) :: target_kv
+    type(ft_workspace_t), intent(inout) :: target_ws
+    character(len=*), intent(in) :: draft_path
+    integer(int32), contiguous, intent(in) :: prompt_ids(:)
+    integer, intent(in) :: max_new, draft_k, run_ctx
+    real(real32), intent(in) :: temp
+    type(ft_rng_t), intent(inout) :: rng
+    integer(int32), intent(in) :: kv_mode
+    logical, intent(in) :: use_opt, use_par, det_mode, do_stream
+    integer(int32), allocatable, intent(out) :: gen_ids(:)
+    type(ft_spec_stats_t), intent(out) :: sstats
+    type(ft_status_t), intent(out) :: st
+    type(ft_model_t) :: draft_model
+    type(ft_kv_cache_t) :: draft_kv
+    type(ft_workspace_t) :: draft_ws
+
+    call ft_model_load(draft_path, draft_model, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    call ft_kv_cache_init(draft_kv, draft_model%hp%n_layers, draft_model%hp%n_kv_heads, &
+                          draft_model%hp%d_head, min(run_ctx, draft_model%hp%n_ctx), st, kv_mode)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    call ft_workspace_init(draft_ws, draft_model%hp, st, min(run_ctx, draft_model%hp%n_ctx))
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    if (do_stream) then
+      call ft_generate_speculative(target_m, target_kv, target_ws, draft_model, draft_kv, draft_ws, &
+                                   prompt_ids, max_new, draft_k, temp, rng, gen_ids, st, &
+                                   use_opt=use_opt, use_par=use_par, deterministic=det_mode, &
+                                   on_token=stream_stdout_cb, spec_stats=sstats)
+    else
+      call ft_generate_speculative(target_m, target_kv, target_ws, draft_model, draft_kv, draft_ws, &
+                                   prompt_ids, max_new, draft_k, temp, rng, gen_ids, st, &
+                                   use_opt=use_opt, use_par=use_par, deterministic=det_mode, &
+                                   spec_stats=sstats)
+    end if
+    call ft_workspace_free(draft_ws)
+    call ft_kv_cache_free(draft_kv)
+    call ft_model_free(draft_model)
+  end subroutine run_speculative_helper
 
   !> Interactive offline chat REPL with auto-template detection, live streaming,
   !> multi-turn KV prefix reuse, and interactive slash commands (/reset, /stats, /kv, /temp, /system, /save, /help, /quit).
@@ -1756,6 +1893,79 @@ contains
     call ft_model_free(ma); call ft_model_free(mb)
   end subroutine run_diff_cmd
 
+  subroutine run_attn_cmd(total_args)
+    integer, intent(in) :: total_args
+    integer :: idx, layer_idx, head_idx, ctx_cap, kv_type, ios
+    logical :: use_opt, use_par, use_det
+    character(len=:), allocatable :: a, v, model_path, prompt_text
+    type(ft_model_t) :: model
+    type(ft_kv_cache_t) :: kv
+    type(ft_workspace_t) :: ws
+    type(ft_status_t) :: st
+    integer(int32), allocatable :: ids(:)
+    real(real32), allocatable :: attn_mat(:, :)
+
+    layer_idx = 0
+    head_idx = 0
+    ctx_cap = 2048
+    kv_type = FT_KV_F32
+    use_opt = .false.; use_par = .false.; use_det = .false.
+    idx = 2
+    do while (idx <= total_args)
+      call get_arg_alloc(idx, a)
+      if (a == "--layer" .and. idx + 1 <= total_args) then
+        call get_arg_alloc(idx + 1, v)
+        read (v, *, iostat=ios) layer_idx
+        if (ios /= 0 .or. layer_idx < 1) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--head" .and. idx + 1 <= total_args) then
+        call get_arg_alloc(idx + 1, v)
+        read (v, *, iostat=ios) head_idx
+        if (ios /= 0 .or. head_idx < 0) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--ctx" .and. idx + 1 <= total_args) then
+        call get_arg_alloc(idx + 1, v)
+        read (v, *, iostat=ios) ctx_cap
+        if (ios /= 0 .or. ctx_cap < 1) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--kv-f16") then
+        kv_type = FT_KV_F16; idx = idx + 1
+      else if (a == "--opt") then
+        use_opt = .true.; use_par = .false.; idx = idx + 1
+      else if (a == "--par") then
+        use_par = .true.; use_opt = .false.; idx = idx + 1
+      else if (a == "--deterministic") then
+        use_det = .true.; idx = idx + 1
+      else
+        exit
+      end if
+    end do
+
+    if (idx + 1 /= total_args) call print_usage_and_fail()
+    call get_arg_alloc(idx, model_path)
+    call get_arg_alloc(idx + 1, prompt_text)
+
+    call ft_model_load(model_path, model, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    if (layer_idx == 0) layer_idx = model%hp%n_layers
+    ctx_cap = min(ctx_cap, model%hp%n_ctx)
+    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, ctx_cap, st, kv_type)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    call ft_workspace_init(ws, model%hp, st, ctx_cap)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+
+    call ft_tokenizer_encode(model%tok, prompt_text, model%tok%add_bos_default, .false., ids, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+
+    call ft_eval_attn_map(model, kv, ws, ids, layer_idx, head_idx, attn_mat, st, &
+                          use_opt=use_opt, use_par=use_par, deterministic=use_det)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    call ft_print_attn_map_report(model%hp%name, model%tok, ids, layer_idx, head_idx, attn_mat, output_unit)
+
+    deallocate (ids, attn_mat)
+    call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(model)
+  end subroutine run_attn_cmd
+
   subroutine read_entire_file(path, text, st)
     character(len=*), intent(in) :: path
     character(len=:), allocatable, intent(out) :: text
@@ -1795,7 +2005,7 @@ contains
 
   subroutine print_usage_and_fail()
     write (error_unit, '(a)') &
-      "usage: fortransformer info|tokenize|run|chat|bench|ppl|probs|embed|diff|doctor [options]"
+      "usage: fortransformer info|tokenize|run|chat|bench|ppl|probs|embed|diff|attn|doctor [options]"
     stop 2
   end subroutine print_usage_and_fail
 

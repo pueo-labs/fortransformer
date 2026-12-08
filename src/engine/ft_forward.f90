@@ -49,7 +49,8 @@ module ft_forward
   private
 
   public :: ft_token_trace_t, ft_gen_stats_t, ft_token_cb_iface
-  public :: ft_forward_token_ref, ft_project_hidden_to_logits, ft_prefill_ref, &
+  public :: ft_forward_token_ref, ft_forward_batch_logits, &
+            ft_project_hidden_to_logits, ft_prefill_ref, &
             ft_generate_greedy_ref, ft_generate_sampled_ref, ft_print_token_trace
 
   !> Abstract callback invoked as each generated token decodes to UTF-8 text.
@@ -102,19 +103,20 @@ contains
   !> Evaluate one token at 0-based position pos0 using the reference or Wave 8 optimized path.
   !> Performs zero heap allocations in the forward loop when dump_unit is omitted.
   subroutine ft_forward_token_ref(model, kv, ws, token_id, pos0, status, dump_unit, trace, &
-                                  use_opt, use_par, deterministic, compute_logits, layer_states)
+                                  use_opt, use_par, deterministic, compute_logits, layer_states, &
+                                  capture_q_layer, q_capture)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
     integer(int32), intent(in) :: token_id
     integer, intent(in) :: pos0
     type(ft_status_t), intent(out) :: status
-    integer, intent(in), optional :: dump_unit
+    integer, intent(in), optional :: dump_unit, capture_q_layer
     type(ft_token_trace_t), intent(out), optional :: trace
     logical, intent(in), optional :: use_opt, use_par, deterministic, compute_logits
-    real(real32), intent(out), optional :: layer_states(:, :)
-    logical :: do_dump, do_trace, do_opt, do_par, do_det, do_logits, do_cap
-    integer :: l, n_pos, d, n_ff, q_dim, kv_dim, du, tq, tk, tv, tg, tu, win_s
+    real(real32), intent(out), optional :: layer_states(:, :), q_capture(:)
+    logical :: do_dump, do_trace, do_opt, do_par, do_det, do_logits, do_cap, do_qcap
+    integer :: l, n_pos, d, n_ff, q_dim, kv_dim, du, tq, tk, tv, tg, tu, win_s, qcap_l
 
     if (.not. model%loaded) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "model is not loaded")
@@ -159,6 +161,15 @@ contains
     if (do_cap) then
       if (size(layer_states, 1) < model%hp%n_embd .or. size(layer_states, 2) < model%hp%n_layers) then
         status = ft_status_err(FT_ERR_INVALID_ARG, "layer_states buffer too small")
+        return
+      end if
+    end if
+    do_qcap = (present(capture_q_layer) .and. present(q_capture))
+    qcap_l = 0
+    if (do_qcap) then
+      qcap_l = capture_q_layer
+      if (size(q_capture) < ws%q_dim) then
+        status = ft_status_err(FT_ERR_INVALID_ARG, "q_capture buffer too small")
         return
       end if
     end if
@@ -273,6 +284,7 @@ contains
         call dump_op(du, "Kcur", l - 1, pos0, ws%k, kv_dim)
         call dump_op(du, "Vcur", l - 1, pos0, ws%v, kv_dim)
       end if
+      if (do_qcap .and. l == qcap_l) q_capture(1:q_dim) = ws%q(1:q_dim)
       if (do_trace .and. l == 1) trace%l0_q_l2 = vec_l2_f64(ws%q, q_dim)
 
       ! K10: store K and V at position pos0
@@ -515,10 +527,66 @@ contains
     status = ft_status_ok()
   end subroutine ft_prefill_ref
 
+  !> Evaluate a contiguous batch of tokens token_ids(1:n) at positions
+  !> start_pos0..start_pos0+n-1 and return full-vocabulary logits for EVERY
+  !> position in all_logits(1:n_vocab, 1:n). Uses batched weight matmuls
+  !> (including batched lm_head) under use_opt/use_par so verifying K draft
+  !> tokens reads model weights only once per chunk.
+  subroutine ft_forward_batch_logits(model, kv, ws, token_ids, start_pos0, all_logits, &
+                                     status, use_opt, use_par, deterministic)
+    type(ft_model_t), intent(in) :: model
+    type(ft_kv_cache_t), intent(inout) :: kv
+    type(ft_workspace_t), intent(inout) :: ws
+    integer(int32), contiguous, intent(in) :: token_ids(:)
+    integer, intent(in) :: start_pos0
+    real(real32), contiguous, intent(out) :: all_logits(:, :)
+    type(ft_status_t), intent(out) :: status
+    logical, intent(in), optional :: use_opt, use_par, deterministic
+    logical :: do_opt, do_par, do_det
+    integer :: n_tok, i
+
+    n_tok = size(token_ids)
+    if (n_tok <= 0) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "token_ids must not be empty")
+      return
+    end if
+    if (size(all_logits, 1) < model%hp%n_vocab .or. size(all_logits, 2) < n_tok) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "all_logits buffer too small")
+      return
+    end if
+    if (start_pos0 < 0 .or. start_pos0 + n_tok > kv%n_ctx) then
+      status = ft_status_err(FT_ERR_LIMIT, "batch positions exceed active context_length")
+      return
+    end if
+
+    do_opt = .false.
+    if (present(use_opt)) do_opt = use_opt
+    do_par = .false.
+    if (present(use_par)) do_par = use_par
+    do_det = .false.
+    if (present(deterministic)) do_det = deterministic
+
+    if ((do_opt .or. do_par) .and. n_tok >= 2) then
+      call prefill_batched(model, kv, ws, token_ids, status, do_opt=do_opt, &
+                           do_par=do_par, do_det=do_det, p0=start_pos0, all_logits=all_logits)
+      return
+    end if
+
+    do i = 1, n_tok
+      call ft_forward_token_ref(model, kv, ws, token_ids(i), start_pos0 + i - 1, status, &
+                                use_opt=do_opt, use_par=do_par, deterministic=do_det, &
+                                compute_logits=.true.)
+      if (.not. ft_is_ok(status)) return
+      all_logits(1:model%hp%n_vocab, i) = ws%logits(1:model%hp%n_vocab)
+    end do
+    status = ft_status_ok()
+  end subroutine ft_forward_batch_logits
+
   !> Multi-token batched prompt prefill (chunks of up to FT_PREFILL_TBLK=8 tokens).
   !> Bit-identical to token-by-token prefill under use_opt / use_par while cutting
-  !> DRAM weight traffic up to 8x and skipping unused non-final lm_head projections.
-  subroutine prefill_batched(model, kv, ws, prompt_ids, status, last_trace, do_opt, do_par, do_det, p0)
+  !> DRAM weight traffic up to 8x and skipping unused non-final lm_head projections
+  !> unless all_logits is requested (e.g. speculative decoding verification).
+  subroutine prefill_batched(model, kv, ws, prompt_ids, status, last_trace, do_opt, do_par, do_det, p0, all_logits)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
@@ -527,15 +595,16 @@ contains
     type(ft_token_trace_t), intent(out), optional :: last_trace
     logical, intent(in) :: do_opt, do_par, do_det
     integer, intent(in) :: p0
+    real(real32), contiguous, intent(out), optional :: all_logits(:, :)
     integer :: n_prompt, d, n_ff, q_dim, kv_dim, n_rot, max_dim, n_q8_blk, n_qk_sb
     integer :: start_idx, nb, t, l, pos0, n_pos, win_s
     integer :: tq, tk, tv, tg, tu
-    logical :: do_trace, is_last_chunk
+    logical :: do_trace, is_last_chunk, do_all_logits
     real(real32), allocatable :: x_blk(:, :), xb_blk(:, :), xb2_blk(:, :)
     real(real32), allocatable :: q_blk(:, :), k_blk(:, :), v_blk(:, :), att_blk(:, :)
     real(real32), allocatable :: hb_blk(:, :), hb2_blk(:, :), hbo_blk(:, :)
     real(real32), allocatable :: cs_blk(:, :), sn_blk(:, :)
-    real(real32), allocatable :: q8_sc(:, :), qk_sc(:, :)
+    real(real32), allocatable :: q8_sc(:, :), qk_sc(:, :), lm_blk(:, :)
     integer(int8), allocatable :: q8_q(:, :), qk_q(:, :)
     integer(int32), allocatable :: qk_bs(:, :)
 
@@ -575,6 +644,7 @@ contains
     n_q8_blk = max(1, (max_dim + FT_QK8_0 - 1) / FT_QK8_0)
     n_qk_sb  = max(1, (max_dim + FT_QK_K - 1) / FT_QK_K)
     do_trace = present(last_trace)
+    do_all_logits = present(all_logits)
 
     allocate (x_blk(d, FT_PREFILL_TBLK), xb_blk(d, FT_PREFILL_TBLK), xb2_blk(d, FT_PREFILL_TBLK))
     allocate (q_blk(q_dim, FT_PREFILL_TBLK), k_blk(kv_dim, FT_PREFILL_TBLK), v_blk(kv_dim, FT_PREFILL_TBLK))
@@ -584,6 +654,7 @@ contains
     allocate (q8_sc(n_q8_blk, FT_PREFILL_TBLK), q8_q(max_dim, FT_PREFILL_TBLK))
     allocate (qk_sc(n_qk_sb, FT_PREFILL_TBLK), qk_q(max_dim, FT_PREFILL_TBLK))
     allocate (qk_bs(16 * n_qk_sb, FT_PREFILL_TBLK))
+    if (do_all_logits) allocate (lm_blk(model%hp%n_vocab, FT_PREFILL_TBLK))
 
     do start_idx = 1, n_prompt, FT_PREFILL_TBLK
       nb = min(FT_PREFILL_TBLK, n_prompt - start_idx + 1)
@@ -773,21 +844,42 @@ contains
         end if
       end do
 
-      if (is_last_chunk) then
+      if (do_all_logits) then
+        do t = 1, nb
+          call ft_rmsnorm_f32_ref(xb_blk(:, t), x_blk(:, t), model%output_norm, model%hp%rms_eps)
+        end do
+        if (model%hp%tied_embeddings) then
+          call matmul_weight_dispatch(lm_blk, model%token_embd, xb_blk, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
+        else
+          call matmul_weight_dispatch(lm_blk, model%output_weight, xb_blk, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
+        end if
+        do t = 1, nb
+          all_logits(1:model%hp%n_vocab, start_idx + t - 1) = lm_blk(1:model%hp%n_vocab, t)
+        end do
+        if (is_last_chunk) then
+          ws%x(1:d) = x_blk(1:d, nb)
+          ws%xb(1:d) = xb_blk(1:d, nb)
+          ws%logits(1:model%hp%n_vocab) = lm_blk(1:model%hp%n_vocab, nb)
+        end if
+      else if (is_last_chunk) then
         ws%x(1:d) = x_blk(1:d, nb)
       end if
     end do
 
-    ! K13: final RMSNorm + logits projection ONLY on final prompt token
-    call ft_rmsnorm_f32_ref(ws%xb, ws%x, model%output_norm, model%hp%rms_eps)
-    if (do_trace) last_trace%final_norm_l2 = vec_l2_f64(ws%xb, d)
+    if (.not. do_all_logits) then
+      ! K13: final RMSNorm + logits projection ONLY on final prompt token
+      call ft_rmsnorm_f32_ref(ws%xb, ws%x, model%output_norm, model%hp%rms_eps)
+      if (do_trace) last_trace%final_norm_l2 = vec_l2_f64(ws%xb, d)
 
-    if (model%hp%tied_embeddings) then
-      call matvec_weight_dispatch(ws%logits, model%token_embd, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
-                                  ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
-    else
-      call matvec_weight_dispatch(ws%logits, model%output_weight, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
-                                  ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
+      if (model%hp%tied_embeddings) then
+        call matvec_weight_dispatch(ws%logits, model%token_embd, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
+                                    ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
+      else
+        call matvec_weight_dispatch(ws%logits, model%output_weight, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
+                                    ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
+      end if
+    else if (do_trace) then
+      last_trace%final_norm_l2 = vec_l2_f64(ws%xb, d)
     end if
 
     if (do_trace) then
@@ -796,6 +888,7 @@ contains
       last_trace%margin = last_trace%top1_logit - last_trace%top2_logit
     end if
 
+    if (allocated(lm_blk)) deallocate (lm_blk)
     deallocate (x_blk, xb_blk, xb2_blk, q_blk, k_blk, v_blk, att_blk, hb_blk, hb2_blk, hbo_blk)
     deallocate (cs_blk, sn_blk, q8_sc, q8_q, qk_sc, qk_q, qk_bs)
     status = ft_status_ok()
