@@ -2,7 +2,7 @@
 
 A transformer inference, interpretability, and local agent engine written in 100% standard Fortran 2018: a deeply crafted passion project built to honor seven decades of numerical Fortran with a modern take. Verified against pinned `llama.cpp`, run on every CPU and GPU its compilers can target, and kept clean enough to read end to end.
 
-**Status: `1.0.0-rc5` (CPU engine, Sparse MoE, Gated DeltaNet recurrent attention, Safetensors v1 inspector, modern sampling & KV suite, Math/AI workbench, FIPS 202/205 post-quantum integrity, pure-Fortran agent/MCP/A2A/CSR-graph harness, 4 standalone offline companion packages, GPU-offload-pure `do concurrent` kernels across all 9 quant formats, turnkey `packaging/` recipes, automated Linux/macOS/Windows release builds, and RTX 4090 F32 GPU spike CI-verified across 31 core + 4 companion offline test suites).** Runs real open-weight GGUF models from `260K` through `6.92B` Sparse MoE (`llama`, `qwen2`, `qwen3`, `smollm3`, `olmo2`, `olmoe`, `qwen3moe`) across 9 quantization formats with zero C, zero OpenMP pragmas in source, zero external dependencies, and zero network calls. Full status, parity receipts, compiler matrix, and open GPU/packaging items live in [ROADMAP.md](ROADMAP.md), [docs/parity.md](docs/parity.md), [docs/benchmarks.md](docs/benchmarks.md), and [docs/guide.md](docs/guide.md).
+**Status: `1.0.0-rc6` (CPU engine, Sparse MoE, Gated DeltaNet recurrent attention, Safetensors v1 inspector, modern sampling & KV suite, Math/AI workbench, FIPS 202/205 post-quantum integrity, pure-Fortran agent/MCP/A2A/CSR-graph harness, 4 standalone offline companion packages, GPU-offload-pure `do concurrent` kernels across all 9 quant formats, modern 2026+ zero-ceremony CLI UI/X with `NO_COLOR`-safe styling, turnkey `packaging/` recipes, automated Linux/macOS/Windows release builds, and RTX 4090 F32 GPU spike CI-verified across 32 core + 4 companion offline test suites).** Runs real open-weight GGUF models from `260K` through `6.92B` Sparse MoE (`llama`, `qwen2`, `qwen3`, `smollm3`, `olmo2`, `olmoe`, `qwen3moe`) across 9 quantization formats with zero C, zero OpenMP pragmas in source, zero external dependencies, and zero network calls. Full status, parity receipts, compiler matrix, and open GPU/packaging items live in [ROADMAP.md](ROADMAP.md), [docs/parity.md](docs/parity.md), [docs/benchmarks.md](docs/benchmarks.md), and [docs/guide.md](docs/guide.md).
 
 ```
 > be FORTRAN
@@ -53,7 +53,7 @@ Verified CPU rows were measured on an AMD Ryzen 9 5950X (Linux x86-64 WSL2) and 
 | x86-64 CPU (1T) | `gfortran 16.2.0`, `flang 23.1.7` | `-std=f2018 -O3 -funroll-loops` / `-O3` | **verified** (`gfortran == flang == llama.cpp` R2) |
 | Multi-core CPU (`do concurrent`) | LLVM `flang 23.1.7` | `-O3 -fopenmp -fdo-concurrent-to-openmp=host` | **verified** (up to 16T, `4.1x-6.2x` scaling) |
 | NVIDIA GPU (`do concurrent`) | `nvfortran 26.3-0` | `-O3 -Mnofma -stdpar=gpu -gpu=cc89,mem:managed` | **verified F32 spike on RTX 4090** (`nsys` `2.10x` coalesced speedup; all 3 quantized blockers resolved in Wave 20 source, awaiting live re-run in [#13](https://github.com/pueo-labs/fortransformer/issues/13)) |
-| macOS arm64 & Windows x86_64 CPU | `gfortran` (Homebrew GCC / MSYS2 UCRT64) | `-std=f2018 -O3 -funroll-loops` | **verified in Release CI** (`v1.0.0-rc5`, 31/31 offline suites + static Windows `.exe` & macOS arm64 binaries) |
+| macOS arm64 & Windows x86_64 CPU | `gfortran` (Homebrew GCC / MSYS2 UCRT64) | `-std=f2018 -O3 -funroll-loops` | **verified in Release CI** (`v1.0.0-rc6`, 32/32 offline suites + static Windows `.exe` & macOS arm64 binaries) |
 | Coarrays | `gfortran 16`, `ifx`, `nvfortran` | `-fcoarray=lib -lcaf_shmem`; `-parallel`; `-stdpar=multicore` | spike tested (`-fcoarray=single`); multi-image runs planned |
 | AMD / Intel GPU | `amdflang`, `ifx` | `-fdo-concurrent-to-openmp=device`; `-fopenmp-target-do-concurrent` | open hardware spikes ([#14](https://github.com/pueo-labs/fortransformer/issues/14), [#15](https://github.com/pueo-labs/fortransformer/issues/15)) |
 
@@ -80,7 +80,7 @@ Curated highlights (max 4 cards; vector SVGs rendered in pure Fortran 2018; full
 
 ![fortransformer Wave 13 K18 roofline, KL drift matrix and multi-core flang 23 scaling](docs/screenshots/wave13-bench-compare.svg)
 
-![fortransformer v1.0.0-rc3 Wave 16-18 doctor, Safetensors v1 inspector, FIPS 205 PQC, Q8_0 KV, DeltaNet and Linux/macOS Release CI](docs/screenshots/wave18-rc3-highlights.svg)
+![fortransformer v1.0.0-rc6 Wave 21 modern 2026+ CLI UI/X, zero-ceremony shorthand, typo suggestions and interactive chat REPL](docs/screenshots/wave21-modern-cli-rc6.svg)
 
 ![fortransformer v1.0.0-rc4 Wave 19 offline companions corpus_preflight, handoff_investigator and model_foundry verified in pinned llama.cpp](docs/screenshots/wave19-companions-rc4.svg)
 
@@ -94,32 +94,33 @@ fpm test
 fpm run
 ```
 
-Common workflows (all 100% offline; full CLI reference and flag catalog in [docs/guide.md](docs/guide.md)):
+Common workflows (100% offline, `NO_COLOR`-aware ANSI styling, Levenshtein "Did you mean?" hints, and smart `--par` + auto chat-template defaults; full flag catalog in [docs/guide.md](docs/guide.md)):
 
 ```sh
-# Inspect GGUF or Safetensors weights with CNSA 2.0 SHA-512 & FIPS 202 SHA3-512, or sign/verify with FIPS 205 SLH-DSA
-fortransformer info --sha256 --sha512 --sha3-512 model.gguf
-fortransformer info --sha256 model.safetensors
-fortransformer models --sha3-512 /path/to/models/*.gguf
-fortransformer sign --passphrase-stdin model.gguf model.ftsig && fortransformer verify --trust-embedded-key model.gguf model.ftsig
+# 1. Zero-ceremony chat or one-shot prompt (auto chat template, live streaming, multi-core)
+fortransformer model.gguf
+fortransformer model.gguf "Explain RMSNorm concisely."
 
-# Generate, chat, or decode with logit-level schema constraints (--choices / --json-object / --namelist)
-fortransformer run --par --chat auto --no-think model.gguf "Explain RMSNorm concisely."
-fortransformer run --par --choices "Paris,London,Berlin,Tokyo" --json model.gguf "Capital of France: "
-fortransformer chat --par --chat auto model.gguf
+# 2. Set a default model once, then just ask or chat
+export FORTRANSFORMER_MODEL=model.gguf
+fortransformer ask "Explain Fortran column-major layout in two sentences."
+fortransformer chat                     # /help  /kv  /stats  /temp  /think  /save transcript.md
 
-# Math/AI workbench & K18 roofline benchmark
-fortransformer bench --par --compare model.gguf
+# 3. Structured & constrained decoding (JSON object, closed-set choices, or Fortran namelist)
+fortransformer ask --choices "Paris,London,Berlin,Tokyo" --json "Capital of France:"
+fortransformer ask --json-object "Return name and release year of Fortran."
+
+# 4. Inspect, benchmark, or post-quantum sign/verify any local model
+fortransformer info model.gguf          # also auto-inspects model.safetensors
+fortransformer bench --compare model.gguf
+fortransformer sign --passphrase-stdin model.gguf model.ftsig
+
+# 5. Math/AI workbench & pure-Fortran agentic/protocol tools
 fortransformer probs --logit-lens model.gguf "Fortran was created in"
 fortransformer diff model_q8.gguf model_q4km.gguf "The quick brown fox"
-
-# Pure-Fortran agentic, ontology, and stdio protocol ecosystem
-fortransformer agent --par --no-think model.gguf "Compute sqrt(1957^2 + 2026^2)."
-fortransformer team --par --no-think model.gguf "Verify the RMSNorm scaling factor for d=64."
+fortransformer agent --no-think model.gguf "Compute sqrt(1957^2 + 2026^2)."
 fortransformer graph --hops 2 --query ft_model src/engine/*.f90
-fortransformer pi --par model.gguf
-fortransformer mcp [model.gguf]
-fortransformer a2a --card [model.gguf]
+fortransformer mcp [model.gguf]         # stdio JSON-RPC 2.0 (also: a2a --card, team, pi)
 ```
 
 Use as a reusable `fpm` library in another Fortran project (see [samples/maintenance_extract](samples/maintenance_extract/README.md) for a full external consumer and [#35](https://github.com/pueo-labs/fortransformer/issues/35) for registry publishing):

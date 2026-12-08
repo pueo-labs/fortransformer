@@ -39,22 +39,26 @@ echo "your-secret-passphrase" | fortransformer sign --passphrase-stdin /path/to/
 fortransformer verify /path/to/model.gguf /path/to/model.gguf.ftsig <expected_pk_hex>
 ```
 
-### Stream generation, save/resume KV snapshots, radix prefix cache, and chat interactively
+### Zero-ceremony chat, one-shot `ask`, KV snapshots, and radix prefix cache
 
 ```sh
-# Live token streaming with auto-detected chat template and TTFT/pp/tg telemetry:
-fortransformer run --par --chat auto --no-think --temp 0 /path/to/model.gguf "Explain Fortran column-major layout."
+# Zero-ceremony shorthand (auto chat template, live streaming, multi-core par-dc):
+fortransformer /path/to/model.gguf
+fortransformer /path/to/model.gguf "Explain Fortran column-major layout."
 
-# Save a SHA-256-verified binary KV prefix snapshot (FTKV0001), then resume with instant TTFT:
+# Set FORTRANSFORMER_MODEL once, then omit the path across ask, chat, and info:
+export FORTRANSFORMER_MODEL=/path/to/model.gguf
+fortransformer ask --no-think "Explain RMSNorm in two sentences."
+fortransformer ask --choices "1957,1972,1995" --json "What year was Fortran first released?"
+
+# Interactive chat with framed header, live speed/context footer, and slash commands
+# (/help, /stats, /kv, /temp, /top-p, /think on|off, /system, /save <file.md|.ftkv>, /reset, /quit):
+fortransformer chat --no-think /path/to/model.gguf
+
+# Low-level parity/repro controls with explicit KV snapshots (FTKV0001) or SHA3-256 radix cache:
 fortransformer run --par --save-kv prefix.ftkv --max-tokens 16 /path/to/model.gguf "Long system prompt..."
 fortransformer run --par --load-kv prefix.ftkv --max-tokens 32 /path/to/model.gguf "Long system prompt... Follow-up question:"
-
-# Content-addressed SHA3-256 on-disk radix KV-prefix cache (auto-reuses longest cached prompt prefix):
 fortransformer run --par --kv-dir ./kv_cache --max-tokens 32 /path/to/model.gguf "Shared system prompt... Question:"
-
-# Multi-turn interactive chat with live KV prefix reuse and slash commands
-# (/help, /reset, /stats, /kv, /temp, /system, /save, /quit):
-fortransformer chat --par --chat auto --no-think /path/to/model.gguf
 ```
 
 ### Pure-Fortran Math and AI Evaluation Workbench

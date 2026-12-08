@@ -62,4 +62,8 @@ Verified terminal output cards captured directly from CI runs on GCC 16.2.0 and 
 
 ![fortransformer v1.0.0-rc4 Wave 19 offline companions corpus_preflight, handoff_investigator and model_foundry verified in pinned llama.cpp](screenshots/wave19-companions-rc4.svg)
 
-*(Wave 19 added three standalone Fortran 2018 companions under `samples/` (`corpus_preflight`, `handoff_investigator`, and opt-in `model_foundry`), keeping core `src/` and `app/` strictly inference-only across 31 core + 4 companion offline test suites.)*
+## Wave 21 (`v1.0.0-rc6`): Modern 2026+ CLI UI/X & Zero-Ceremony Ergonomics
+
+![fortransformer v1.0.0-rc6 Wave 21 modern 2026+ CLI UI/X, zero-ceremony shorthand, typo suggestions and interactive chat REPL](screenshots/wave21-modern-cli-rc6.svg)
+
+*(Wave 21 added `ft_ui.f90` with `NO_COLOR`-compliant ANSI SGR styling, Levenshtein "Did you mean?" command suggestions, `FORTRANSFORMER_MODEL` env resolution, zero-ceremony `<model.gguf>` / `ask` commands, and an upgraded interactive `chat` REPL with live turn telemetry, `/kv` meter, `/think`, `/top-p`, and Markdown transcript export across 32 core + 4 companion offline test suites.)*
