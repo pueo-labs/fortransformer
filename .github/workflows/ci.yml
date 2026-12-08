@@ -153,3 +153,8 @@ jobs:
         shell: bash
         run: |
           (cd samples/corpus_preflight && fpm test --profile strict && fpm run -- --fixture)
+
+      - name: Offline handoff investigator agent companion (Issue #53)
+        shell: bash
+        run: |
+          (cd samples/handoff_investigator && fpm test --profile strict && fpm run -- --compare)
