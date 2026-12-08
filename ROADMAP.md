@@ -119,17 +119,17 @@ Every wave from 3 onward is checked up the same ladder, in this order. Comparing
 
 ## Wave 9: multi-core with standard Fortran only (done: verified on LLVM flang 23.1.7 up to 16 threads)
 
-- A spike comes first (see the open item below): does `do concurrent` actually run on several threads under each compiler, with which flags, and what does a coarray version cost?
+- Evaluated in Issue [#9](https://github.com/pueo-labs/fortransformer/issues/9) ([docs/benchmarks.md](docs/benchmarks.md) section 2.2): verified `do concurrent` thread scaling under LLVM `flang 23.1.7` (`-fopenmp -fdo-concurrent-to-openmp=host`) up to 16 threads and prototyped single-machine coarray tensor parallelism in `docs/spikes/coarray_tp_spike.f90`.
 - Then threads partition output rows and never an inner reduction, so no `reduce` is needed.
 - `do concurrent` and single-machine coarrays compared against each other.
 
 **Exit:** the Wave 8 table is extended with threads-versus-tokens-per-second curves for both variants and for llama.cpp, with the share of llama.cpp shown at every thread count, and parity re-verified for each variant and compiler. The same write-up includes a fixed-size and a growing-size series, a single-thread baseline in absolute time, and spread.
 
-## Wave 10: GPU backends from the same source (open hardware spikes: #13 NVIDIA, #14 AMD, #15 Intel)
+## Wave 10: GPU backends from the same source (NVIDIA RTX 4090 F32 spike verified in #13; quantized blockers, GB10, #14 AMD, #15 Intel open)
 
 The language rule does not change. The source stays standard Fortran 2018 with `do concurrent` and coarrays. GPU support comes only from compile-only flags that make a compiler offload standard `do concurrent`: no CUDA Fortran, no OpenACC or OpenMP directives, no C, no vendor library. The flags and their sources, with what is verified and what is not, are in [docs/research.md](docs/research.md), section 8. One spike per vendor, each its own issue:
 
-- **NVIDIA:** nvfortran `-stdpar=gpu`. Includes a DGX Spark (GB10) run, where CPU and GPU share one memory.
+- **NVIDIA ([#13](https://github.com/pueo-labs/fortransformer/issues/13)):** nvfortran `-stdpar=gpu -gpu=cc89,mem:managed`. Live RTX 4090 F32 spike (`docs/spikes/gpu_offload_spike.f90`) and 4 F32 engine kernels in `ft_kernels_par.f90` verified via `nsys` (`2.10x` coalesced kernel speedup, T0 `0` bit diffs under `-Mnofma`; [docs/benchmarks.md](docs/benchmarks.md) section 2.7); three `nvfortran 26.3-0` compiler blockers on quantized/cross-module loops and a DGX Spark (GB10) run remain open.
 - **AMD:** amdflang with `-fopenmp -fdo-concurrent-to-openmp=device`. The compiler is a pre-production drop and unified memory is documented for data-center parts only, so record per GPU what works, including whether a Strix Halo (gfx1151) machine does.
 - **Intel:** ifx with `-fiopenmp -fopenmp-targets=spir64 -fopenmp-target-do-concurrent`, on whichever Intel GPU is available.
 - **gfortran and Apple GPUs:** no supported path today (see research). Re-check each release; do not write code for either.
@@ -175,7 +175,7 @@ Design decisions, each stated up front so a spike can disprove it:
 
 Dense decoder models (`llama`, `qwen2`, `qwen3`, `smollm3` NoPE, and `olmo2` / OLMo-3 post-norm + SWA) and Sparse Mixture-of-Experts models (`olmoe` and `qwen3moe`) are supported and verified in 100% standard Fortran 2018:
 
-- **Done (Sparse MoE):** 3D stacked expert streaming loader (zero extra peak RAM copy across all 9 quant formats), `real64` softmax router + stable top-k selection + optional F16-clamped weight renormalization (`qwen3moe`) + active-vs-total K18 roofline accounting. Verified offline (`test_moe`: T0 bit-exact `ref == opt == par` on quantized `olmoe` and `qwen3moe`) and live on official AllenAI `OLMoE-1B-7B-0125-Instruct-Q4_K_M.gguf` (`6.92B` total / `1.18B` active, `64` experts top-8, `8.9 tok/s` on `flang 23` 16T, 64/64 SHA-256, exact 9/9 match up to a `0.0158`-margin certified tie).
+- **Done (Sparse MoE):** 3D stacked expert streaming loader (zero extra peak RAM copy across all 9 quant formats), `real64` softmax router + stable top-k selection + optional F16-clamped weight renormalization (`qwen3moe`) + active-vs-total K18 roofline accounting. Verified offline (`test_moe`: T0 bit-exact `ref == opt == par` on quantized `olmoe` and `qwen3moe`) and live on official AllenAI `OLMoE-1B-7B-0125-Instruct-Q4_K_M.gguf` (`6.92B` total / `1.18B` active, `64` experts top-8, `8.9 tok/s` Wave 14 baseline before Wave 15 lifted it to `21.5 pp / 17.9 tg` on `flang 23` 16T, 64/64 SHA-256, exact 9/9 match up to a `0.0158`-margin certified tie).
 - **Done (Agentic, Ontology, Constrained Decoding & PQC Integrity):** Pure-Fortran ReAct agent (`ft_agent`), blackboard Planner/Executor/Verifier bot team (`ft_team`), CSR Fortran ontology/knowledge graph (`ft_graph`), `pi`-style DAG session-tree REPL (`ft_pi`), `stdio` JSON-RPC 2.0 MCP & A2A servers (`ft_mcp`, `ft_a2a`), logit-level `--choices` & `--json-object` constrained decoding (`ft_constrained`), CNSA 2.0 SHA-512 & NIST FIPS 202 SHA3-256/SHA3-512/SHAKE256 (`ft_pqc_hash`), and full 27-suite ASan/UBSan + `-fcheck=all` adversarial security audit (`test_security_fuzz`).
 - **Planned (hybrid linear / recurrent attention):** Gated DeltaNet (`qwen4exp`) and Per-Layer Embeddings (`gemma4` / Nemotron-3.5).
 
@@ -211,17 +211,18 @@ Brought modern `llama.cpp`-class decoding utilities and a deep adversarial secur
 - **YaRN RoPE long-context scaling (`ft_rope_table_yarn_ref`, `--yarn-scale`, `--yarn-orig-ctx`):** Peng et al. (2023) wavelength ramp + attention temperature mscale with GGUF metadata auto-detection and exact identity when `yarn_scale == 1.0`.
 - **Draft-free Prompt Lookup self-speculative decoding (`ft_generate_prompt_lookup`, `--lookup`):** N-gram context-matching speculative decoding with zero extra model RAM and exact byte-for-byte parity vs greedy baseline.
 - **Importance Matrix calibration (`imatrix` / `ft_eval_imatrix`):** Per-layer `real64` squared activation energy and peak-to-RMS outlier channel calibration (measured `31.76x` massive-activation outlier on `Qwen3-0.6B` channel #36 across layers 3-27).
-- **Adversarial security, bug-hunt, and CLI UX hardening:** Fixed Fortran non-short-circuit hazards in `chat`, `diff`, `ft_fixture_gen`, `ft_eval`, and `ft_constrained`; eliminated full KV deep-copy in `ft_kv_radix_save`; fixed list-directed `/` truncation in `units` (`m/s -> km/h`), negative-base exponentiation & `int64` `floor`/`ceil`, leading-`NaN` argmax, subnormal `1/d` overflow, leading-whitespace & Windows device-name path sandbox bypasses, iterated 10,000-round SHAKE256 passphrase KDF + `--passphrase-stdin` + mandatory `<expected_pk_hex>` in `verify`, chunked 1 MiB stdio readers & JSON-RPC `id` echo in `mcp`/`a2a`, `a2a --opt`, constrained-decoding leading-whitespace stalling, and synced `--help` across all 21 subcommands.
+- **Adversarial security, bug-hunt, and CLI UX hardening:** Fixed Fortran non-short-circuit hazards in `chat`, `diff`, `ft_fixture_gen`, `ft_eval`, and `ft_constrained`; eliminated full KV deep-copy in `ft_kv_radix_save`; fixed list-directed `/` truncation in `units` (`m/s -> km/h`), negative-base exponentiation & `int64` `floor`/`ceil`, leading-`NaN` argmax, subnormal `1/d` overflow, leading-whitespace & Windows device-name path sandbox bypasses, iterated 10,000-round SHAKE256 passphrase KDF + `--passphrase-stdin` + mandatory `<expected_pk_hex>` in `verify`, chunked 1 MiB stdio readers & JSON-RPC `id` echo in `mcp`/`a2a`, `a2a --opt`, constrained-decoding leading-whitespace stalling, and synced `--help` across all 22 subcommands.
 
 **Done:** All 30 offline test suites pass (73 files audited by `test_language_rule`) across `gfortran 16.2.0` (`default`, `strict`, `reference`, `release -Werror=array-temporaries`, ASan+UBSan+`-fcheck=all`), LLVM `flang 23.1.7` 4T, `samples/maintenance_extract --profile strict`, and live real-model QA smoke checks.
 
 ## Open items
 
-- **Compiler floor for parallel work.** The scaffold builds with gfortran 14, but `do concurrent` locality specifiers need gfortran 15 or newer. Decide the minimum version when Wave 9 starts.
-- **Flags that parallelize `do concurrent`.** Decided: compile-only flags that parallelize standard `do concurrent` are allowed. Known host flags, each of which is required (none of these compilers does it with no flag): gfortran `-ftree-parallelize-loops` (observed on 14.2; 15 and 16 unverified), ifx `-parallel` with `-O2` or `-O3`, nvfortran `-stdpar=multicore` (bare `-stdpar` means `-stdpar=gpu`, which belongs to Wave 10), Flang `-fopenmp -fdo-concurrent-to-openmp=host`. The Wave 9 spike records every flag actually used.
-- **Language rule enforcement.** Make the build check the rule instead of trusting it.
-- **GPU compiler and driver floor.** Record, per vendor, the minimum compiler version and driver that offloads the Wave 10 kernel, once a spike has run. Nothing is assumed from documentation alone.
-- **Parity configuration.** Pin the llama.cpp commit when Wave 1 starts.
+- **NVIDIA GPU quantized offload & GB10 ([#13](https://github.com/pueo-labs/fortransformer/issues/13)):** Recorded floor for F32 offload: `nvfortran 26.3-0` + CUDA Driver `13.5` on RTX 4090 (`cc89`, `-stdpar=gpu -gpu=cc89,mem:managed`). Re-test quantized/cross-module `do concurrent` offload when newer HPC SDK releases address `NVFORTRAN-S-1074`/`NVFORTRAN-S-1058`/`gen_llvm_expr()`, and run on DGX Spark (GB10, `cc121`).
+- **AMD and Intel GPU hardware spikes ([#14](https://github.com/pueo-labs/fortransformer/issues/14), [#15](https://github.com/pueo-labs/fortransformer/issues/15)):** Record minimum `amdflang` / ROCm and `ifx` / oneAPI compiler and driver floors once hardware runs complete.
+- **Release packaging & distribution ([#35](https://github.com/pueo-labs/fortransformer/issues/35)):** Pre-built Linux/macOS/Windows release binaries, Homebrew tap, and fpm registry publication for `v1.0.0`.
+- **Clean idle-host benchmark re-runs:** Re-measure the shared-host 16T rows in [docs/benchmarks.md](docs/benchmarks.md) on an idle machine for tight memory-bandwidth saturation numbers.
+
+*(Resolved from earlier open items: compiler floor set to `gfortran 15+` / `flang 23+`; compile-only `do concurrent` host lowering verified on `flang 23.1.7` `-fopenmp -fdo-concurrent-to-openmp=host`; language rule enforced automatically on every commit by `test/test_language_rule.f90` across all 73 files; parity oracle pinned and verified at `llama.cpp` `b13043` / `6606b17d`.)*
 
 ## Later, maybe
 

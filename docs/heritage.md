@@ -24,7 +24,7 @@ The people on the 1957 paper were Backus, Beeber, Best, Goldberg, Haibt, Herrick
 
 ## From value to practice
 
-The project is at an early stage. The entries below describe the intended practice, and the ROADMAP says in which wave each one lands.
+The entries below describe the practices adopted across Waves 1 through 17 (see [ROADMAP.md](../ROADMAP.md) for the status of each wave).
 
 | Value from the history | What it means in this project |
 |---|---|
@@ -32,14 +32,14 @@ The project is at an early stage. The entries below describe the intended practi
 | Trust the compiler | The plain hand-written loop version is the baseline. Compiler intrinsics (`matmul`, `dot_product`, `sum`) are measured as separate labeled rows and never the default. A hand-tuned kernel is kept only if it beats the baseline by a margin stated in advance, on every supported compiler, with parity unchanged (ROADMAP wave 8). The project does not link an external BLAS. |
 | A person owns the whole program | The engine is one fpm library with a thin command line on top and no dependencies, so a reader can follow one token from the model file to the printed text. |
 | Tested numerical kernels | Each kernel lives in a small module with one stated contract and its own test against the reference. The parity ladder is how contracts are checked. |
-| Portable, reproducible numbers | The reproducibility contract (wave 12) already names its scope: model file, compiler and instruction set. Every flag that changes rounding is recorded. The project's own random number generator, planned for wave 11, exists for the same reason: the standard's `random_number` differs across compilers. |
+| Portable, reproducible numbers | The reproducibility contract (wave 12) names its scope: model file, compiler and instruction set. Every flag that changes rounding is recorded. The project's own random number generator (`src/core/ft_rng.f90`, wave 11) exists for the same reason: the standard's `random_number` differs across compilers. |
 | Programs that outlive their machines | GGUF files are read with standard stream I/O. Test files are pinned by hash and the reference llama.cpp commit is pinned in the repository. No dependencies, no C. |
 | A run that ends in a printed result | Every run ends with a plain-text summary that includes the parity status, in the spirit of a line-printer listing. A sketch follows. |
 | Built to last decades | Standard Fortran 2018 only, a checked language rule (issue #10), and fixtures that do not depend on any network service. |
 
 ## A run summary, sketched
 
-This is a format sketch with placeholder values, not output from a measured run. It is planned for the end of every run.
+This is the original design sketch with placeholder values; the live run summary implemented in `app/main.f90` prints the same plain-text receipt at the end of every run.
 
 ```
 FORTRANSFORMER RUN SUMMARY
@@ -70,7 +70,7 @@ The history above is from the first years and the library era. Later Fortran pra
 
 ### What we will keep and measure
 
-These are intended practice. The ROADMAP says in which wave each one lands. None of them changes the language rule.
+These practices guide the implementation across the roadmap. None of them changes the language rule.
 
 1. **Per-kernel, per-compiler numbers against the machine.** End-to-end times sit beside tokens per second as a fraction of measured memory bandwidth, for each kernel and each compiler.
 2. **Tests with known answers and stored reference data.** `fpm test` on a clean checkout needs no other program. Checked-in tokenizations, per-layer checksums and top-k logits are the fixtures. llama.cpp is a development-time source of those files, never a test or run dependency.

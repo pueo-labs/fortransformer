@@ -9,7 +9,7 @@ How `fortransformer` measures performance, verifies parity alongside every speed
 3. **Roofline accounting:** Every run prints exact parameter count `P`, weights read per token, effective bits-per-weight (BPW), exact `F(t) = 2M + 4*L*H*d_h*t` FLOPs/token, `B(t) = B_weights + B_kv*(t+1)` bytes/token, arithmetic intensity `I = F(t)/B(t)` (FLOP/B), attention crossover `t*(FLOP)`, KV crossover `t*(KV)`, achieved memory bandwidth (GB/s), and fraction of the hand-written Fortran STREAM copy/triad bandwidth probe.
 4. **Clock validation:** Uses standard Fortran `system_clock` with `int64` `count_rate`; zero or negative deltas abort cleanly.
 
-## 2. Local x86-64 hardware evaluation (Ryzen 9 5950X, 7 real GGUF models)
+## 2. Local x86-64 hardware evaluation (Ryzen 9 5950X, 11 real GGUF models)
 
 **Test machine and toolchains:**
 - **CPU:** AMD Ryzen 9 5950X (16 physical cores / 32 threads, 32 MiB L3, Linux x86-64 WSL2)
@@ -30,10 +30,10 @@ Same GGUF file, same machine, same repetition count (`r = 5`), 100% standard For
 | `stories15M-q8_0.gguf` | Llama Q8_0 | 24.41M (8.51) | `pp16` / `tg32` | **1649.2** / **351.7** (`gfortran --opt`) | 742.8 / 318.8 | **2.22x / 1.10x** | PASS (T0, `KL=0.00`) |
 | `smollm2-135m-instruct-q8_0.gguf` | Llama Q8_0 (9:3 GQA) | 134.52M (8.51) | `pp8` / `tg8/16` | 27.4 / 27.2 (`gfortran --opt`) | 49.6 / 40.2 | 0.55x / 0.68x | PASS (T0, `KL=0.00`) |
 | `qwen2.5-0.5b-instruct-q4_k_m.gguf` | Qwen2 Q4_K_M (mixed Q5_0/Q4_K/Q6_K/Q8_0) | 630.17M (6.24) | `pp32` / `tg32` | **7.8** / **3.1** (`gfortran --opt`) | 4.43 / 4.00 | **1.76x / 0.78x** | PASS (T0 greedy 100%) |
-| `Qwen3-0.6B-Q4_K_M.gguf` | Qwen3 Q4_K_M (16:8 GQA, QK-Norm) | 596.05M (5.25) | `pp32` / `tg32` | **9.7** (`gfortran`) / **4.0** (`flang 1T`) | 4.26 / 3.09 | **2.28x / 1.29x** | PASS (T0 greedy 32/32) |
+| `Qwen3-0.6B-Q4_K_M.gguf` | Qwen3 Q4_K_M (16:8 GQA, QK-Norm) | 596.05M (5.25) | `pp32` / `tg32` | **21.1** / **14.4** (`flang 1T`, Wave 15; Phase 2: 9.7 / 4.0) | 4.26 / 3.09 | **4.95x / 4.66x** | PASS (T3 greedy 32/32) |
 | `Qwen3-0.6B-Q8_0.gguf` | Qwen3 Q8_0 (16:8 GQA, QK-Norm) | 596.05M (8.52) | `pp32` / `tg32` | **20.3** / **6.3** (`gfortran --opt`) | 11.84 / 8.79 | **1.71x / 0.72x** | PASS (T0 greedy 32/32) |
 
-**Key takeaway:** With Phase 2 kernel optimizations (Issue #37: 65,536-entry binary16 LUT, contiguous length-8 SIMD K-quant loops with hoisted scales, single-quantization fused quantized QKV and Gate+Up `do concurrent`, and 8-token batched prefill), 100% standard Fortran 2018 now beats scalar `llama.cpp` R2 on single-thread prefill across `stories260K` (`10.6x`), `stories15M-q8_0` (`2.22x`), `Qwen2.5-0.5B-Q4_K_M` (`1.76x`), `Qwen3-0.6B-Q4_K_M` (`2.28x`), and `Qwen3-0.6B-Q8_0` (`1.71x`), and also beats scalar R2 on single-thread decode for `stories260K` (`7.85x`), `stories15M-q8_0` (`1.10x`), `stories15M-q4_0` (`1.03x`), and `Qwen3-0.6B-Q4_K_M` (`1.29x` with `flang 1T`), while maintaining exact T0/T3 parity.
+**Key takeaway:** With Phase 2 and Wave 15 kernel optimizations (Issue #37 and L1-tiled K-quants: 65,536-entry binary16 LUT, 32-byte L1-resident `int8` nibble tiles with AVX2 `vpmaddwd`, single-quantization fused quantized QKV and Gate+Up `do concurrent`, and 8-token batched prefill), 100% standard Fortran 2018 beats scalar `llama.cpp` R2 on single-thread prefill across `stories260K` (`10.6x`), `stories15M-q8_0` (`2.22x`), `Qwen2.5-0.5B-Q4_K_M` (`1.76x`), `Qwen3-0.6B-Q4_K_M` (`4.95x` with `flang 1T`), and `Qwen3-0.6B-Q8_0` (`1.71x`), and also beats scalar R2 on single-thread decode for `stories260K` (`7.85x`), `stories15M-q8_0` (`1.10x`), `stories15M-q4_0` (`1.03x`), and `Qwen3-0.6B-Q4_K_M` (`4.66x` with `flang 1T`), while maintaining exact T0/T3 parity.
 
 ### 2.2 Wave 9 + Phase 2 Multi-core `do concurrent` scaling (LLVM `flang 23.1.7`, ZERO OpenMP pragmas in source)
 
@@ -133,7 +133,7 @@ Wave 15 tested four pure-Fortran 2018 performance hypotheses empirically on `fla
 
 | Model (real GGUF) | Phase 2 `pp32` / `tg32` (tok/s) | Wave 15 `pp32` / `tg32` (tok/s) | Wave 15 lift (`pp` / `tg`) | Achieved BW `pp` / `tg` | Parity receipt |
 |---|---:|---:|---:|---:|---|
-| `Qwen3-0.6B-Q4_K_M.gguf` | `20.7` / `19.8` | **`48.6 +- 1.0` / `28.7 +- 1.2`** | **`2.35x` / `1.45x`** (`5.39x` 1T `opt` vs `ref`) | `19.55` / `11.54 GB/s` | PASS (T3, 32/32 exact greedy vs `ref`, `KL=1.33e-2`) |
+| `Qwen3-0.6B-Q4_K_M.gguf` | `20.7` / `19.8` | **`48.6 +- 1.0` / `28.7 +- 1.2`** (`1T: 21.1 / 14.4`) | **`2.35x` / `1.45x`** (`5.39x` 1T `opt` vs `ref`) | `19.55` / `11.54 GB/s` | PASS (T3, 32/32 exact greedy vs `ref`, `KL=1.33e-2`) |
 | `Qwen3-0.6B-Q8_0.gguf` | `127.2` / `29.7` | **`140.6 +- 7.2` / `32.7 +- 2.2`** | **`+10.5%` / `+10.1%`** (operator fusion) | `90.66` / `21.07 GB/s` | PASS (T0 exact vs `ref`) |
 | `Qwen3-1.7B-Q4_K_M.gguf` (2.03B) | `8.1` / `9.8` | **`23.0 +- 1.5` / `13.1 +- 1.3`** | **`2.84x` / `1.34x`** | `25.61` / `14.62 GB/s` | PASS (T2/T3) |
 | `OLMo-2-0425-1B-Instruct-Q4_K_M.gguf` (1.48B) | `9.2` / `10.9` | **`24.5 +- 10.5` / `18.0 +- 1.0`** `[n5]` | **`2.66x` / `1.65x`** | `20.29` / `14.93 GB/s` | PASS (T2/T3) |
@@ -180,7 +180,7 @@ nsys profile --trace=cuda --stats=true -o /tmp/spike_cpu_nsys /tmp/spike_cpu
 | Device vs host `cos` / `sin` / `exp` max ULP (`1000` points) | `cos = 2 ulp`, `sin = 2 ulp`, `exp = 1 ulp` | confirms T2/T3 GPU tolerance policy |
 
 **Unchanged full-engine `src/` compilation findings under `nvfortran 26.3-0 -stdpar=gpu -gpu=cc89,mem:managed`:**
-- **24 of 25 engine modules compiled cleanly with zero errors.**
+- **24 of 25 core engine modules in the dependency order ahead of `ft_kernels_par.f90` compiled cleanly with zero errors** (out of 38 total `src/` modules).
 - In `src/kernels/ft_kernels_par.f90`, all four F32 `do concurrent` routines (`ft_matvec_f32_dc`, `ft_matvec_qkv_f32_dc`, `ft_matvec_gate_up_f32_dc`, `ft_repack_w_gpu_f32`) plus the same-module pure helper `reduce8_tree` automatically lowered to NVIDIA RTX 4090 CUDA kernels (`blockidx%x`, CUDA shared memory) with zero directives.
 - Three compiler limitations prevented automatic GPU offload of the quantized and cross-module attention `do concurrent` loops in unchanged `ft_kernels_par.f90` (recorded verbatim per Issue #13 without bending the source):
   1. `NVFORTRAN-S-1074-Procedure call in Do Concurrent is not supported yet` on cross-module `pure` function calls (`ft_f16_decode_bytes`, `ft_bf16_decode_bytes`, `ft_v_expf_sse2_ref`, `ft_f16_bits_to_f32_fast`); `nvfortran 26.3` generates `implicit acc routine seq` only for same-module pure routines.
@@ -199,7 +199,7 @@ nsys profile --trace=cuda --stats=true -o /tmp/spike_cpu_nsys /tmp/spike_cpu
 | Wave 8 end-to-end T3 `ref` vs `opt` max logit diff | `1.460E-06` (Llama), `1.788E-06` (Qwen2), `1.431E-06` (Q4_K_M) | `< 1.0E-03` (T3) |
 | Wave 9 & 15 `do concurrent` vs `opt` (all 9 formats + GQA + batched prefill) | `0` bit differences (T0 bit-identical across 1T, 4T, and 16T) | T0 exact |
 | Wave 15 fused `RMSNorm+quant` & `RoPE+KV-store` vs ref (`test_wave15_perf`) | `0` bit differences (T0); F2018 `asynchronous="yes"` stream I/O PASS | T0 exact |
-| Wave 17 `Q8_0` KV cache (`FT_KV_Q8_0`) offline & live `Qwen3-0.6B-Q8_0` | `3.76x` KV byte reduction (`d_h=128`); `Qwen3-0.6B` PPL `17.9386 -> 18.0895` (`+0.8%`), exact `43.48%` top-1 / `73.91%` top-5 | T0 snapshot / exact top-1 |
+| Wave 17 `Q8_0` KV cache (`FT_KV_Q8_0`) offline & live `Qwen3-0.6B-Q8_0` | `3.76x` KV byte reduction (`d_h=128`); `Qwen3-0.6B` (23-token prompt) PPL `17.9386 -> 18.0895` (`+0.8%`), exact `43.48%` top-1 / `73.91%` top-5 | T0 snapshot / exact top-1 |
 | Wave 17 `imatrix` activation outlier calibration (`Qwen3-0.6B-Q8_0`) | Detected `31.76x` massive activation outlier on channel `#36` (`rms=1387.3`, layers 3-27) | finite `real64` |
 | Wave 17 draft-free `--lookup` self-speculative decode (`stories15M-q8_0`) | Byte-for-byte identical to greedy baseline (`diff -u` empty) | exact greedy match |
 | Wave 9 `coarray_tp_spike` (`-fcoarray=single`) | `0.1829 ms` dc vs `0.1832 ms` coarray, `max\|diff\| = 0.000E+00` | `< 1.0E-05` |
