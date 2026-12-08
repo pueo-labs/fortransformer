@@ -41,6 +41,8 @@ module ft_forward
                             ft_matmul_q4_k_dc, ft_matmul_q5_k_dc, ft_matmul_q6_k_dc, &
                             ft_attention_gqa_f32_dc, ft_attention_gqa_f16kv_dc, &
                             ft_attention_gqa_q8kv_dc, &
+                            ft_attention_gqa_batch_f32_dc, ft_attention_gqa_batch_f16kv_dc, &
+                            ft_attention_gqa_batch_q8kv_dc, &
                             ft_rmsnorm_quant_q8_0, ft_rmsnorm_quant_q8_k, &
                             ft_rope_kv_store_f32, ft_rope_kv_store_f16
   use ft_math_portable, only: ft_exp_portable, ft_swiglu_portable, ft_attention_gqa_portable
@@ -683,6 +685,7 @@ contains
     real(real32), allocatable :: hb_blk(:, :), hb2_blk(:, :), hbo_blk(:, :)
     real(real32), allocatable :: cs_blk(:, :), sn_blk(:, :)
     real(real32), allocatable :: q8_sc(:, :), qk_sc(:, :), lm_blk(:, :)
+    real(real32), allocatable :: att_work_3d(:, :, :)
     integer(int8), allocatable :: q8_q(:, :), qk_q(:, :)
     integer(int32), allocatable :: qk_bs(:, :)
 
@@ -732,6 +735,10 @@ contains
     allocate (q8_sc(n_q8_blk, FT_PREFILL_TBLK), q8_q(max_dim, FT_PREFILL_TBLK))
     allocate (qk_sc(n_qk_sb, FT_PREFILL_TBLK), qk_q(max_dim, FT_PREFILL_TBLK))
     allocate (qk_bs(16 * n_qk_sb, FT_PREFILL_TBLK))
+    if (do_par .and. .not. do_det) then
+      allocate (att_work_3d(max(1, p0 + n_prompt), model%hp%n_heads, &
+                            min(FT_PREFILL_TBLK, n_prompt)))
+    end if
     if (do_all_logits) allocate (lm_blk(model%hp%n_vocab, FT_PREFILL_TBLK))
 
     do start_idx = 1, n_prompt, FT_PREFILL_TBLK
@@ -835,54 +842,59 @@ contains
           last_trace%l0_q_l2 = vec_l2_f64(q_blk(:, nb), q_dim)
         end if
 
-        ! Causal GQA attention for each token in the chunk (with optional SWA)
-        do t = 1, nb
-          n_pos = p0 + start_idx + t - 1
-          win_s = 1
-          if (model%layers(l)%swa_window > 0) win_s = max(1, n_pos - model%layers(l)%swa_window + 1)
+        ! Causal GQA attention for each token in the chunk (with optional SWA).
+        ! Wave 22: under do_par (.not. do_det), launch all (nb x n_heads) in ONE
+        ! batched do concurrent kernel per layer instead of nb separate launches.
+        if (do_par .and. .not. do_det) then
           if (kv%kv_type == FT_KV_Q8_0) then
-            if (do_par) then
-              call ft_attention_gqa_q8kv_dc(att_blk(:, t), q_blk(:, t), &
-                                            kv%k_q8(:, :, :, l), kv%k_q8_sc(:, :, :, l), &
-                                            kv%v_q8(:, :, :, l), kv%v_q8_sc(:, :, :, l), &
-                                            n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
-                                            model%hp%d_head, ws%att_scores_2d, ws%att_probs_2d, win_s)
-            else
+            call ft_attention_gqa_batch_q8kv_dc(att_blk, q_blk, &
+                                                kv%k_q8(:, :, :, l), kv%k_q8_sc(:, :, :, l), &
+                                                kv%v_q8(:, :, :, l), kv%v_q8_sc(:, :, :, l), &
+                                                p0 + start_idx, nb, model%hp%n_heads, &
+                                                model%hp%n_kv_heads, model%hp%d_head, &
+                                                att_work_3d, model%layers(l)%swa_window)
+          else if (kv%kv_type == FT_KV_F16) then
+            call ft_attention_gqa_batch_f16kv_dc(att_blk, q_blk, &
+                                                 kv%k_f16(:, :, :, l), kv%v_f16(:, :, :, l), &
+                                                 p0 + start_idx, nb, model%hp%n_heads, &
+                                                 model%hp%n_kv_heads, model%hp%d_head, &
+                                                 att_work_3d, model%layers(l)%swa_window)
+          else
+            call ft_attention_gqa_batch_f32_dc(att_blk, q_blk, &
+                                               kv%k(:, :, :, l), kv%v(:, :, :, l), &
+                                               p0 + start_idx, nb, model%hp%n_heads, &
+                                               model%hp%n_kv_heads, model%hp%d_head, &
+                                               att_work_3d, model%layers(l)%swa_window)
+          end if
+        else
+          do t = 1, nb
+            n_pos = p0 + start_idx + t - 1
+            win_s = 1
+            if (model%layers(l)%swa_window > 0) win_s = max(1, n_pos - model%layers(l)%swa_window + 1)
+            if (kv%kv_type == FT_KV_Q8_0) then
               call ft_attention_gqa_q8kv_ref(att_blk(:, t), q_blk(:, t), &
                                              kv%k_q8(:, :, :, l), kv%k_q8_sc(:, :, :, l), &
                                              kv%v_q8(:, :, :, l), kv%v_q8_sc(:, :, :, l), &
                                              n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
                                              model%hp%d_head, ws%att_scores, ws%att_probs, win_s)
-            end if
-          else if (kv%kv_type == FT_KV_F16) then
-            if (do_par) then
-              call ft_attention_gqa_f16kv_dc(att_blk(:, t), q_blk(:, t), &
-                                             kv%k_f16(:, :, :, l), kv%v_f16(:, :, :, l), &
-                                             n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
-                                             model%hp%d_head, ws%att_scores_2d, ws%att_probs_2d, win_s)
-            else
+            else if (kv%kv_type == FT_KV_F16) then
               call ft_attention_gqa_f16kv_ref(att_blk(:, t), q_blk(:, t), &
                                               kv%k_f16(:, :, :, l), kv%v_f16(:, :, :, l), &
                                               n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
                                               model%hp%d_head, ws%att_scores, ws%att_probs, win_s)
+            else if (do_det) then
+              call ft_attention_gqa_portable(att_blk(:, t), q_blk(:, t), &
+                                             kv%k(:, :, :, l), kv%v(:, :, :, l), &
+                                             n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
+                                             model%hp%d_head, ws%att_scores_2d, ws%att_probs_2d, win_s)
+            else
+              call ft_attention_gqa_f32_ref(att_blk(:, t), q_blk(:, t), &
+                                            kv%k(:, :, :, l), kv%v(:, :, :, l), &
+                                            n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
+                                            model%hp%d_head, ws%att_scores, ws%att_probs, win_s)
             end if
-          else if (do_det) then
-            call ft_attention_gqa_portable(att_blk(:, t), q_blk(:, t), &
-                                           kv%k(:, :, :, l), kv%v(:, :, :, l), &
-                                           n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
-                                           model%hp%d_head, ws%att_scores_2d, ws%att_probs_2d, win_s)
-          else if (do_par) then
-            call ft_attention_gqa_f32_dc(att_blk(:, t), q_blk(:, t), &
-                                         kv%k(:, :, :, l), kv%v(:, :, :, l), &
-                                         n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
-                                         model%hp%d_head, ws%att_scores_2d, ws%att_probs_2d, win_s)
-          else
-            call ft_attention_gqa_f32_ref(att_blk(:, t), q_blk(:, t), &
-                                          kv%k(:, :, :, l), kv%v(:, :, :, l), &
-                                          n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
-                                          model%hp%d_head, ws%att_scores, ws%att_probs, win_s)
-          end if
-        end do
+          end do
+        end if
 
         ! Batched wo projection + optional post-norm + residual
         call matmul_weight_dispatch(xb2_blk, model%layers(l)%wo, att_blk, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)

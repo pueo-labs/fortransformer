@@ -1172,8 +1172,14 @@ contains
     real(real64) :: dt
 
     n = size(cases)
-    suite_res = ft_eval_suite_result_t()
     suite_res%n_total = n
+    suite_res%n_passed = 0
+    suite_res%total_gen_tokens = 0
+    suite_res%total_tool_calls = 0
+    suite_res%total_secs = 0.0_real64
+    if (allocated(suite_res%passed)) deallocate (suite_res%passed)
+    if (allocated(suite_res%tool_calls)) deallocate (suite_res%tool_calls)
+    if (allocated(suite_res%secs)) deallocate (suite_res%secs)
     allocate (suite_res%passed(n), suite_res%tool_calls(n), suite_res%secs(n))
     suite_res%passed = .false.
     suite_res%tool_calls = 0

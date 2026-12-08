@@ -35,6 +35,8 @@ module ft_kernels_par
   public :: ft_matmul_q4_k_dc, ft_matmul_q5_k_dc, ft_matmul_q6_k_dc
   public :: ft_attention_gqa_f32_dc, ft_attention_gqa_f16kv_dc, &
             ft_attention_gqa_q8kv_dc
+  public :: ft_attention_gqa_batch_f32_dc, ft_attention_gqa_batch_f16kv_dc, &
+            ft_attention_gqa_batch_q8kv_dc
   public :: ft_repack_w_gpu_f32, ft_matvec_f32_gpu_dc
   public :: ft_rmsnorm_quant_q8_0, ft_rmsnorm_quant_q8_k, &
             ft_rope_kv_store_f32, ft_rope_kv_store_f16
@@ -47,7 +49,7 @@ module ft_kernels_par
   integer, parameter :: FT_QT_Q4_K = 6
   integer, parameter :: FT_QT_Q5_K = 7
   integer, parameter :: FT_QT_Q6_K = 8
-  integer, parameter :: FT_PREFILL_TBLK = 8
+  integer, parameter :: FT_PREFILL_TBLK = 64
 
   ! Same-module IEEE-754 binary16/binary32 constants for GPU-offload-pure decode
   integer(int32), parameter :: DC_F32_INF_BITS  = 2139095040_int32 ! 0x7f800000
@@ -237,33 +239,47 @@ contains
   end function v_expf_sse2_dc
 
   !> Output-parallel F32 matvec (bit-identical to ft_matvec_f32_opt).
+  !> Uses 8 scalar registers a0..a7 + select case(r) so GPU compilers map
+  !> output rows across both blockidx%x and threadidx%x with zero shared/local memory.
   pure subroutine ft_matvec_f32_dc(y, w, x)
     real(real32), contiguous, intent(out) :: y(:)
     real(real32), contiguous, intent(in) :: w(:, :), x(:)
     integer :: n_in, n_out, n8, j, i, r
-    real(real32) :: a(0:7)
+    real(real32) :: a0, a1, a2, a3, a4, a5, a6, a7, prod
 
     n_in  = size(w, 1)
     n_out = size(w, 2)
     n8    = n_in - mod(n_in, 8)
 
-    do concurrent (j = 1:n_out) default(none) shared(y, w, x, n_in, n8) local(a, i, r)
-      a = 0.0_real32
+    do concurrent (j = 1:n_out) default(none) shared(y, w, x, n_in, n8) &
+        local(a0, a1, a2, a3, a4, a5, a6, a7, prod, i, r)
+      a0 = 0.0_real32; a1 = 0.0_real32; a2 = 0.0_real32; a3 = 0.0_real32
+      a4 = 0.0_real32; a5 = 0.0_real32; a6 = 0.0_real32; a7 = 0.0_real32
       do i = 1, n8, 8
-        a(0) = a(0) + w(i + 0, j) * x(i + 0)
-        a(1) = a(1) + w(i + 1, j) * x(i + 1)
-        a(2) = a(2) + w(i + 2, j) * x(i + 2)
-        a(3) = a(3) + w(i + 3, j) * x(i + 3)
-        a(4) = a(4) + w(i + 4, j) * x(i + 4)
-        a(5) = a(5) + w(i + 5, j) * x(i + 5)
-        a(6) = a(6) + w(i + 6, j) * x(i + 6)
-        a(7) = a(7) + w(i + 7, j) * x(i + 7)
+        a0 = a0 + w(i + 0, j) * x(i + 0)
+        a1 = a1 + w(i + 1, j) * x(i + 1)
+        a2 = a2 + w(i + 2, j) * x(i + 2)
+        a3 = a3 + w(i + 3, j) * x(i + 3)
+        a4 = a4 + w(i + 4, j) * x(i + 4)
+        a5 = a5 + w(i + 5, j) * x(i + 5)
+        a6 = a6 + w(i + 6, j) * x(i + 6)
+        a7 = a7 + w(i + 7, j) * x(i + 7)
       end do
       do i = n8 + 1, n_in
         r = i - n8 - 1
-        a(r) = a(r) + w(i, j) * x(i)
+        prod = w(i, j) * x(i)
+        select case (r)
+        case (0); a0 = a0 + prod
+        case (1); a1 = a1 + prod
+        case (2); a2 = a2 + prod
+        case (3); a3 = a3 + prod
+        case (4); a4 = a4 + prod
+        case (5); a5 = a5 + prod
+        case (6); a6 = a6 + prod
+        case default; a7 = a7 + prod
+        end select
       end do
-      y(j) = reduce8_tree(a)
+      y(j) = ((a0 + a1) + (a2 + a3)) + ((a4 + a5) + (a6 + a7))
     end do
   end subroutine ft_matvec_f32_dc
 
@@ -273,7 +289,7 @@ contains
     real(real32), contiguous, intent(out) :: q(:), k(:), v(:)
     real(real32), contiguous, intent(in) :: wq(:, :), wk(:, :), wv(:, :), x(:)
     integer :: n_in, nq, nk, nv, n_tot, n8, j, jj, i, r
-    real(real32) :: a(0:7)
+    real(real32) :: a0, a1, a2, a3, a4, a5, a6, a7, prod
 
     n_in  = size(wq, 1)
     nq    = size(wq, 2)
@@ -283,59 +299,91 @@ contains
     n8    = n_in - mod(n_in, 8)
 
     do concurrent (j = 1:n_tot) default(none) &
-        shared(q, k, v, wq, wk, wv, x, n_in, nq, nk, n8) local(a, jj, i, r)
-      a = 0.0_real32
+        shared(q, k, v, wq, wk, wv, x, n_in, nq, nk, n8) &
+        local(a0, a1, a2, a3, a4, a5, a6, a7, prod, jj, i, r)
+      a0 = 0.0_real32; a1 = 0.0_real32; a2 = 0.0_real32; a3 = 0.0_real32
+      a4 = 0.0_real32; a5 = 0.0_real32; a6 = 0.0_real32; a7 = 0.0_real32
       if (j <= nq) then
         jj = j
         do i = 1, n8, 8
-          a(0) = a(0) + wq(i + 0, jj) * x(i + 0)
-          a(1) = a(1) + wq(i + 1, jj) * x(i + 1)
-          a(2) = a(2) + wq(i + 2, jj) * x(i + 2)
-          a(3) = a(3) + wq(i + 3, jj) * x(i + 3)
-          a(4) = a(4) + wq(i + 4, jj) * x(i + 4)
-          a(5) = a(5) + wq(i + 5, jj) * x(i + 5)
-          a(6) = a(6) + wq(i + 6, jj) * x(i + 6)
-          a(7) = a(7) + wq(i + 7, jj) * x(i + 7)
+          a0 = a0 + wq(i + 0, jj) * x(i + 0)
+          a1 = a1 + wq(i + 1, jj) * x(i + 1)
+          a2 = a2 + wq(i + 2, jj) * x(i + 2)
+          a3 = a3 + wq(i + 3, jj) * x(i + 3)
+          a4 = a4 + wq(i + 4, jj) * x(i + 4)
+          a5 = a5 + wq(i + 5, jj) * x(i + 5)
+          a6 = a6 + wq(i + 6, jj) * x(i + 6)
+          a7 = a7 + wq(i + 7, jj) * x(i + 7)
         end do
         do i = n8 + 1, n_in
           r = i - n8 - 1
-          a(r) = a(r) + wq(i, jj) * x(i)
+          prod = wq(i, jj) * x(i)
+          select case (r)
+          case (0); a0 = a0 + prod
+          case (1); a1 = a1 + prod
+          case (2); a2 = a2 + prod
+          case (3); a3 = a3 + prod
+          case (4); a4 = a4 + prod
+          case (5); a5 = a5 + prod
+          case (6); a6 = a6 + prod
+          case default; a7 = a7 + prod
+          end select
         end do
-        q(jj) = reduce8_tree(a)
+        q(jj) = ((a0 + a1) + (a2 + a3)) + ((a4 + a5) + (a6 + a7))
       else if (j <= nq + nk) then
         jj = j - nq
         do i = 1, n8, 8
-          a(0) = a(0) + wk(i + 0, jj) * x(i + 0)
-          a(1) = a(1) + wk(i + 1, jj) * x(i + 1)
-          a(2) = a(2) + wk(i + 2, jj) * x(i + 2)
-          a(3) = a(3) + wk(i + 3, jj) * x(i + 3)
-          a(4) = a(4) + wk(i + 4, jj) * x(i + 4)
-          a(5) = a(5) + wk(i + 5, jj) * x(i + 5)
-          a(6) = a(6) + wk(i + 6, jj) * x(i + 6)
-          a(7) = a(7) + wk(i + 7, jj) * x(i + 7)
+          a0 = a0 + wk(i + 0, jj) * x(i + 0)
+          a1 = a1 + wk(i + 1, jj) * x(i + 1)
+          a2 = a2 + wk(i + 2, jj) * x(i + 2)
+          a3 = a3 + wk(i + 3, jj) * x(i + 3)
+          a4 = a4 + wk(i + 4, jj) * x(i + 4)
+          a5 = a5 + wk(i + 5, jj) * x(i + 5)
+          a6 = a6 + wk(i + 6, jj) * x(i + 6)
+          a7 = a7 + wk(i + 7, jj) * x(i + 7)
         end do
         do i = n8 + 1, n_in
           r = i - n8 - 1
-          a(r) = a(r) + wk(i, jj) * x(i)
+          prod = wk(i, jj) * x(i)
+          select case (r)
+          case (0); a0 = a0 + prod
+          case (1); a1 = a1 + prod
+          case (2); a2 = a2 + prod
+          case (3); a3 = a3 + prod
+          case (4); a4 = a4 + prod
+          case (5); a5 = a5 + prod
+          case (6); a6 = a6 + prod
+          case default; a7 = a7 + prod
+          end select
         end do
-        k(jj) = reduce8_tree(a)
+        k(jj) = ((a0 + a1) + (a2 + a3)) + ((a4 + a5) + (a6 + a7))
       else
         jj = j - nq - nk
         do i = 1, n8, 8
-          a(0) = a(0) + wv(i + 0, jj) * x(i + 0)
-          a(1) = a(1) + wv(i + 1, jj) * x(i + 1)
-          a(2) = a(2) + wv(i + 2, jj) * x(i + 2)
-          a(3) = a(3) + wv(i + 3, jj) * x(i + 3)
-          a(4) = a(4) + wv(i + 4, jj) * x(i + 4)
-          a(5) = a(5) + wv(i + 5, jj) * x(i + 5)
-          a(6) = a(6) + wv(i + 6, jj) * x(i + 6)
-          a(7) = a(7) + wv(i + 7, jj) * x(i + 7)
+          a0 = a0 + wv(i + 0, jj) * x(i + 0)
+          a1 = a1 + wv(i + 1, jj) * x(i + 1)
+          a2 = a2 + wv(i + 2, jj) * x(i + 2)
+          a3 = a3 + wv(i + 3, jj) * x(i + 3)
+          a4 = a4 + wv(i + 4, jj) * x(i + 4)
+          a5 = a5 + wv(i + 5, jj) * x(i + 5)
+          a6 = a6 + wv(i + 6, jj) * x(i + 6)
+          a7 = a7 + wv(i + 7, jj) * x(i + 7)
         end do
         do i = n8 + 1, n_in
           r = i - n8 - 1
-          a(r) = a(r) + wv(i, jj) * x(i)
+          prod = wv(i, jj) * x(i)
+          select case (r)
+          case (0); a0 = a0 + prod
+          case (1); a1 = a1 + prod
+          case (2); a2 = a2 + prod
+          case (3); a3 = a3 + prod
+          case (4); a4 = a4 + prod
+          case (5); a5 = a5 + prod
+          case (6); a6 = a6 + prod
+          case default; a7 = a7 + prod
+          end select
         end do
-        v(jj) = reduce8_tree(a)
+        v(jj) = ((a0 + a1) + (a2 + a3)) + ((a4 + a5) + (a6 + a7))
       end if
     end do
   end subroutine ft_matvec_qkv_f32_dc
@@ -345,7 +393,7 @@ contains
     real(real32), contiguous, intent(out) :: hb(:), hb2(:)
     real(real32), contiguous, intent(in) :: wgate(:, :), wup(:, :), x(:)
     integer :: n_in, n_ff, n_tot, n8, j, jj, i, r
-    real(real32) :: a(0:7)
+    real(real32) :: a0, a1, a2, a3, a4, a5, a6, a7, prod
 
     n_in  = size(wgate, 1)
     n_ff  = size(wgate, 2)
@@ -353,42 +401,64 @@ contains
     n8    = n_in - mod(n_in, 8)
 
     do concurrent (j = 1:n_tot) default(none) &
-        shared(hb, hb2, wgate, wup, x, n_in, n_ff, n8) local(a, jj, i, r)
-      a = 0.0_real32
+        shared(hb, hb2, wgate, wup, x, n_in, n_ff, n8) &
+        local(a0, a1, a2, a3, a4, a5, a6, a7, prod, jj, i, r)
+      a0 = 0.0_real32; a1 = 0.0_real32; a2 = 0.0_real32; a3 = 0.0_real32
+      a4 = 0.0_real32; a5 = 0.0_real32; a6 = 0.0_real32; a7 = 0.0_real32
       if (j <= n_ff) then
         jj = j
         do i = 1, n8, 8
-          a(0) = a(0) + wgate(i + 0, jj) * x(i + 0)
-          a(1) = a(1) + wgate(i + 1, jj) * x(i + 1)
-          a(2) = a(2) + wgate(i + 2, jj) * x(i + 2)
-          a(3) = a(3) + wgate(i + 3, jj) * x(i + 3)
-          a(4) = a(4) + wgate(i + 4, jj) * x(i + 4)
-          a(5) = a(5) + wgate(i + 5, jj) * x(i + 5)
-          a(6) = a(6) + wgate(i + 6, jj) * x(i + 6)
-          a(7) = a(7) + wgate(i + 7, jj) * x(i + 7)
+          a0 = a0 + wgate(i + 0, jj) * x(i + 0)
+          a1 = a1 + wgate(i + 1, jj) * x(i + 1)
+          a2 = a2 + wgate(i + 2, jj) * x(i + 2)
+          a3 = a3 + wgate(i + 3, jj) * x(i + 3)
+          a4 = a4 + wgate(i + 4, jj) * x(i + 4)
+          a5 = a5 + wgate(i + 5, jj) * x(i + 5)
+          a6 = a6 + wgate(i + 6, jj) * x(i + 6)
+          a7 = a7 + wgate(i + 7, jj) * x(i + 7)
         end do
         do i = n8 + 1, n_in
           r = i - n8 - 1
-          a(r) = a(r) + wgate(i, jj) * x(i)
+          prod = wgate(i, jj) * x(i)
+          select case (r)
+          case (0); a0 = a0 + prod
+          case (1); a1 = a1 + prod
+          case (2); a2 = a2 + prod
+          case (3); a3 = a3 + prod
+          case (4); a4 = a4 + prod
+          case (5); a5 = a5 + prod
+          case (6); a6 = a6 + prod
+          case default; a7 = a7 + prod
+          end select
         end do
-        hb(jj) = reduce8_tree(a)
+        hb(jj) = ((a0 + a1) + (a2 + a3)) + ((a4 + a5) + (a6 + a7))
       else
         jj = j - n_ff
         do i = 1, n8, 8
-          a(0) = a(0) + wup(i + 0, jj) * x(i + 0)
-          a(1) = a(1) + wup(i + 1, jj) * x(i + 1)
-          a(2) = a(2) + wup(i + 2, jj) * x(i + 2)
-          a(3) = a(3) + wup(i + 3, jj) * x(i + 3)
-          a(4) = a(4) + wup(i + 4, jj) * x(i + 4)
-          a(5) = a(5) + wup(i + 5, jj) * x(i + 5)
-          a(6) = a(6) + wup(i + 6, jj) * x(i + 6)
-          a(7) = a(7) + wup(i + 7, jj) * x(i + 7)
+          a0 = a0 + wup(i + 0, jj) * x(i + 0)
+          a1 = a1 + wup(i + 1, jj) * x(i + 1)
+          a2 = a2 + wup(i + 2, jj) * x(i + 2)
+          a3 = a3 + wup(i + 3, jj) * x(i + 3)
+          a4 = a4 + wup(i + 4, jj) * x(i + 4)
+          a5 = a5 + wup(i + 5, jj) * x(i + 5)
+          a6 = a6 + wup(i + 6, jj) * x(i + 6)
+          a7 = a7 + wup(i + 7, jj) * x(i + 7)
         end do
         do i = n8 + 1, n_in
           r = i - n8 - 1
-          a(r) = a(r) + wup(i, jj) * x(i)
+          prod = wup(i, jj) * x(i)
+          select case (r)
+          case (0); a0 = a0 + prod
+          case (1); a1 = a1 + prod
+          case (2); a2 = a2 + prod
+          case (3); a3 = a3 + prod
+          case (4); a4 = a4 + prod
+          case (5); a5 = a5 + prod
+          case (6); a6 = a6 + prod
+          case default; a7 = a7 + prod
+          end select
         end do
-        hb2(jj) = reduce8_tree(a)
+        hb2(jj) = ((a0 + a1) + (a2 + a3)) + ((a4 + a5) + (a6 + a7))
       end if
     end do
   end subroutine ft_matvec_gate_up_f32_dc
@@ -1015,6 +1085,267 @@ contains
     end do
   end subroutine ft_attention_gqa_q8kv_dc
 
+  !> Wave 22 batched causal GQA attention (F32 KV): evaluates all nb prompt tokens
+  !> and n_heads query heads in ONE single do concurrent launch (64x fewer GPU
+  !> launches and 2x less scratch D2H than per-token calls; T0 bit-identical to
+  !> ft_attention_gqa_f32_dc on CPU).
+  pure subroutine ft_attention_gqa_batch_f32_dc(out_blk, q_blk, k_layer, v_layer, &
+                                                pos_start, nb, n_heads, n_kv_heads, d_h, &
+                                                work_3d, swa_window)
+    real(real32), contiguous, intent(out) :: out_blk(:, :)
+    real(real32), contiguous, intent(in) :: q_blk(:, :), k_layer(:, :, :), v_layer(:, :, :)
+    integer, intent(in) :: pos_start, nb, n_heads, n_kv_heads, d_h, swa_window
+    real(real32), contiguous, intent(inout) :: work_3d(:, :, :)
+    integer :: group_size, tb, h, kv_h, q_off, t, i, n_pos, t0, n_win, n4
+    real(real32) :: inv_sqrt_d, vmax, inv_sum, v0, v1, v2, v3, p01, p23, prod
+    real(real64) :: acc, sum_d
+
+    if (nb <= 0 .or. n_heads <= 0 .or. n_kv_heads <= 0 .or. d_h <= 0) return
+    group_size = n_heads / n_kv_heads
+    inv_sqrt_d = 1.0_real32 / sqrt(real(d_h, real32))
+
+    do concurrent (tb = 1:nb, h = 1:n_heads) default(none) &
+        shared(out_blk, q_blk, k_layer, v_layer, work_3d, &
+               pos_start, d_h, group_size, inv_sqrt_d, swa_window) &
+        local(kv_h, q_off, n_pos, t0, n_win, n4, t, i, acc, vmax, sum_d, inv_sum, &
+              v0, v1, v2, v3, p01, p23, prod)
+      n_pos = pos_start + tb - 1
+      t0 = 1
+      if (swa_window > 0) t0 = max(1, n_pos - swa_window + 1)
+      n_win = n_pos - t0 + 1
+      n4 = n_win - mod(n_win, 4)
+      kv_h  = (h - 1) / group_size + 1
+      q_off = (h - 1) * d_h
+
+      do t = t0, n_pos
+        acc = 0.0_real64
+        do i = 1, d_h
+          prod = q_blk(q_off + i, tb) * k_layer(i, kv_h, t)
+          acc = acc + real(prod, real64)
+        end do
+        work_3d(t - t0 + 1, h, tb) = real(acc, real32) * inv_sqrt_d
+      end do
+
+      vmax = work_3d(1, h, tb)
+      do t = 2, n_win
+        if (work_3d(t, h, tb) > vmax) vmax = work_3d(t, h, tb)
+      end do
+
+      sum_d = 0.0_real64
+      do t = 1, n4, 4
+        v0 = v_expf_sse2_dc(work_3d(t + 0, h, tb) - vmax)
+        v1 = v_expf_sse2_dc(work_3d(t + 1, h, tb) - vmax)
+        v2 = v_expf_sse2_dc(work_3d(t + 2, h, tb) - vmax)
+        v3 = v_expf_sse2_dc(work_3d(t + 3, h, tb) - vmax)
+        work_3d(t + 0, h, tb) = v0
+        work_3d(t + 1, h, tb) = v1
+        work_3d(t + 2, h, tb) = v2
+        work_3d(t + 3, h, tb) = v3
+        p01 = v0 + v1
+        p23 = v2 + v3
+        sum_d = sum_d + real(p01 + p23, real64)
+      end do
+      do t = n4 + 1, n_win
+        v0 = exp(work_3d(t, h, tb) - vmax)
+        work_3d(t, h, tb) = v0
+        sum_d = sum_d + real(v0, real64)
+      end do
+
+      inv_sum = real(1.0_real64 / sum_d, real32)
+      do t = 1, n_win
+        work_3d(t, h, tb) = work_3d(t, h, tb) * inv_sum
+      end do
+
+      do i = 1, d_h
+        acc = 0.0_real64
+        do t = t0, n_pos
+          prod = v_layer(i, kv_h, t) * work_3d(t - t0 + 1, h, tb)
+          acc = acc + real(prod, real64)
+        end do
+        out_blk(q_off + i, tb) = real(acc, real32)
+      end do
+    end do
+  end subroutine ft_attention_gqa_batch_f32_dc
+
+  !> Wave 22 batched causal GQA attention (F16 KV, single GPU/CPU launch per layer).
+  pure subroutine ft_attention_gqa_batch_f16kv_dc(out_blk, q_blk, k_layer_f16, v_layer_f16, &
+                                                  pos_start, nb, n_heads, n_kv_heads, d_h, &
+                                                  work_3d, swa_window)
+    real(real32), contiguous, intent(out) :: out_blk(:, :)
+    real(real32), contiguous, intent(in) :: q_blk(:, :)
+    integer(int16), contiguous, intent(in) :: k_layer_f16(:, :, :), v_layer_f16(:, :, :)
+    integer, intent(in) :: pos_start, nb, n_heads, n_kv_heads, d_h, swa_window
+    real(real32), contiguous, intent(inout) :: work_3d(:, :, :)
+    integer :: group_size, tb, h, kv_h, q_off, t, i, n_pos, t0, n_win, n4
+    integer(int32) :: bits16
+    real(real32) :: inv_sqrt_d, vmax, inv_sum, v0, v1, v2, v3, p01, p23, prod, kv_val
+    real(real64) :: acc, sum_d
+
+    if (nb <= 0 .or. n_heads <= 0 .or. n_kv_heads <= 0 .or. d_h <= 0) return
+    group_size = n_heads / n_kv_heads
+    inv_sqrt_d = 1.0_real32 / sqrt(real(d_h, real32))
+
+    do concurrent (tb = 1:nb, h = 1:n_heads) default(none) &
+        shared(out_blk, q_blk, k_layer_f16, v_layer_f16, work_3d, &
+               pos_start, d_h, group_size, inv_sqrt_d, swa_window) &
+        local(kv_h, q_off, n_pos, t0, n_win, n4, t, i, bits16, kv_val, acc, vmax, &
+              sum_d, inv_sum, v0, v1, v2, v3, p01, p23, prod)
+      n_pos = pos_start + tb - 1
+      t0 = 1
+      if (swa_window > 0) t0 = max(1, n_pos - swa_window + 1)
+      n_win = n_pos - t0 + 1
+      n4 = n_win - mod(n_win, 4)
+      kv_h  = (h - 1) / group_size + 1
+      q_off = (h - 1) * d_h
+
+      do t = t0, n_pos
+        acc = 0.0_real64
+        do i = 1, d_h
+          bits16 = iand(int(k_layer_f16(i, kv_h, t), int32), 65535_int32)
+          kv_val = ft_f16_bits_to_f32_dc(bits16)
+          prod = q_blk(q_off + i, tb) * kv_val
+          acc = acc + real(prod, real64)
+        end do
+        work_3d(t - t0 + 1, h, tb) = real(acc, real32) * inv_sqrt_d
+      end do
+
+      vmax = work_3d(1, h, tb)
+      do t = 2, n_win
+        if (work_3d(t, h, tb) > vmax) vmax = work_3d(t, h, tb)
+      end do
+
+      sum_d = 0.0_real64
+      do t = 1, n4, 4
+        v0 = v_expf_sse2_dc(work_3d(t + 0, h, tb) - vmax)
+        v1 = v_expf_sse2_dc(work_3d(t + 1, h, tb) - vmax)
+        v2 = v_expf_sse2_dc(work_3d(t + 2, h, tb) - vmax)
+        v3 = v_expf_sse2_dc(work_3d(t + 3, h, tb) - vmax)
+        work_3d(t + 0, h, tb) = v0
+        work_3d(t + 1, h, tb) = v1
+        work_3d(t + 2, h, tb) = v2
+        work_3d(t + 3, h, tb) = v3
+        p01 = v0 + v1
+        p23 = v2 + v3
+        sum_d = sum_d + real(p01 + p23, real64)
+      end do
+      do t = n4 + 1, n_win
+        v0 = exp(work_3d(t, h, tb) - vmax)
+        work_3d(t, h, tb) = v0
+        sum_d = sum_d + real(v0, real64)
+      end do
+
+      inv_sum = real(1.0_real64 / sum_d, real32)
+      do t = 1, n_win
+        work_3d(t, h, tb) = work_3d(t, h, tb) * inv_sum
+      end do
+
+      do i = 1, d_h
+        acc = 0.0_real64
+        do t = t0, n_pos
+          bits16 = iand(int(v_layer_f16(i, kv_h, t), int32), 65535_int32)
+          kv_val = ft_f16_bits_to_f32_dc(bits16)
+          prod = kv_val * work_3d(t - t0 + 1, h, tb)
+          acc = acc + real(prod, real64)
+        end do
+        out_blk(q_off + i, tb) = real(acc, real32)
+      end do
+    end do
+  end subroutine ft_attention_gqa_batch_f16kv_dc
+
+  !> Wave 22 batched causal GQA attention (Q8_0 KV, single GPU/CPU launch per layer).
+  pure subroutine ft_attention_gqa_batch_q8kv_dc(out_blk, q_blk, k_q8, k_sc, v_q8, v_sc, &
+                                                 pos_start, nb, n_heads, n_kv_heads, d_h, &
+                                                 work_3d, swa_window)
+    real(real32), contiguous, intent(out) :: out_blk(:, :)
+    real(real32), contiguous, intent(in) :: q_blk(:, :)
+    integer(int8), contiguous, intent(in) :: k_q8(:, :, :), v_q8(:, :, :)
+    integer(int16), contiguous, intent(in) :: k_sc(:, :, :), v_sc(:, :, :)
+    integer, intent(in) :: pos_start, nb, n_heads, n_kv_heads, d_h, swa_window
+    real(real32), contiguous, intent(inout) :: work_3d(:, :, :)
+    integer :: group_size, tb, h, kv_h, q_off, t, i, n_pos, t0, n_win, n4, b, c0, c1, n_blk
+    integer(int32) :: bits16
+    real(real32) :: inv_sqrt_d, vmax, inv_sum, v0, v1, v2, v3, p01, p23, prod, d_blk, kv_val
+    real(real64) :: acc, sum_d
+
+    if (nb <= 0 .or. n_heads <= 0 .or. n_kv_heads <= 0 .or. d_h <= 0) return
+    group_size = n_heads / n_kv_heads
+    inv_sqrt_d = 1.0_real32 / sqrt(real(d_h, real32))
+    n_blk = (d_h + 31) / 32
+
+    do concurrent (tb = 1:nb, h = 1:n_heads) default(none) &
+        shared(out_blk, q_blk, k_q8, k_sc, v_q8, v_sc, work_3d, &
+               pos_start, d_h, n_blk, group_size, inv_sqrt_d, swa_window) &
+        local(kv_h, q_off, n_pos, t0, n_win, n4, t, i, b, c0, c1, bits16, d_blk, kv_val, &
+              acc, vmax, sum_d, inv_sum, v0, v1, v2, v3, p01, p23, prod)
+      n_pos = pos_start + tb - 1
+      t0 = 1
+      if (swa_window > 0) t0 = max(1, n_pos - swa_window + 1)
+      n_win = n_pos - t0 + 1
+      n4 = n_win - mod(n_win, 4)
+      kv_h  = (h - 1) / group_size + 1
+      q_off = (h - 1) * d_h
+
+      do t = t0, n_pos
+        acc = 0.0_real64
+        do b = 1, n_blk
+          bits16 = iand(int(k_sc(b, kv_h, t), int32), 65535_int32)
+          d_blk = ft_f16_bits_to_f32_dc(bits16)
+          c0 = (b - 1) * 32 + 1
+          c1 = min(d_h, b * 32)
+          do i = c0, c1
+            kv_val = real(k_q8(i, kv_h, t), real32) * d_blk
+            prod = q_blk(q_off + i, tb) * kv_val
+            acc = acc + real(prod, real64)
+          end do
+        end do
+        work_3d(t - t0 + 1, h, tb) = real(acc, real32) * inv_sqrt_d
+      end do
+
+      vmax = work_3d(1, h, tb)
+      do t = 2, n_win
+        if (work_3d(t, h, tb) > vmax) vmax = work_3d(t, h, tb)
+      end do
+
+      sum_d = 0.0_real64
+      do t = 1, n4, 4
+        v0 = v_expf_sse2_dc(work_3d(t + 0, h, tb) - vmax)
+        v1 = v_expf_sse2_dc(work_3d(t + 1, h, tb) - vmax)
+        v2 = v_expf_sse2_dc(work_3d(t + 2, h, tb) - vmax)
+        v3 = v_expf_sse2_dc(work_3d(t + 3, h, tb) - vmax)
+        work_3d(t + 0, h, tb) = v0
+        work_3d(t + 1, h, tb) = v1
+        work_3d(t + 2, h, tb) = v2
+        work_3d(t + 3, h, tb) = v3
+        p01 = v0 + v1
+        p23 = v2 + v3
+        sum_d = sum_d + real(p01 + p23, real64)
+      end do
+      do t = n4 + 1, n_win
+        v0 = exp(work_3d(t, h, tb) - vmax)
+        work_3d(t, h, tb) = v0
+        sum_d = sum_d + real(v0, real64)
+      end do
+
+      inv_sum = real(1.0_real64 / sum_d, real32)
+      do t = 1, n_win
+        work_3d(t, h, tb) = work_3d(t, h, tb) * inv_sum
+      end do
+
+      do i = 1, d_h
+        b = (i - 1) / 32 + 1
+        acc = 0.0_real64
+        do t = t0, n_pos
+          bits16 = iand(int(v_sc(b, kv_h, t), int32), 65535_int32)
+          d_blk = ft_f16_bits_to_f32_dc(bits16)
+          kv_val = real(v_q8(i, kv_h, t), real32) * d_blk
+          prod = kv_val * work_3d(t - t0 + 1, h, tb)
+          acc = acc + real(prod, real64)
+        end do
+        out_blk(q_off + i, tb) = real(acc, real32)
+      end do
+    end do
+  end subroutine ft_attention_gqa_batch_q8kv_dc
+
   !> Repack CPU weight matrix W(n_in, n_out) into GPU-coalesced layout W_gpu(n_out, n_in)
   !> so adjacent do concurrent(j = 1:n_out) GPU threads read contiguous unit-stride words.
   pure subroutine ft_repack_w_gpu_f32(w_cpu, w_gpu)
@@ -1381,38 +1712,40 @@ contains
     real(real32), contiguous, intent(in) :: w(:, :), x(:, :)
     integer, intent(in) :: nb
     integer :: n_in, n_out, n8, j, i, r, t
-    real(real32) :: a(0:7, FT_PREFILL_TBLK), w0, w1, w2, w3, w4, w5, w6, w7, wi
+    real(real32) :: a0, a1, a2, a3, a4, a5, a6, a7, prod
 
     n_in  = size(w, 1)
     n_out = size(w, 2)
     n8    = n_in - mod(n_in, 8)
-    do concurrent (j = 1:n_out) default(none) shared(y, w, x, n_in, n8, nb) &
-        local(a, w0, w1, w2, w3, w4, w5, w6, w7, wi, i, r, t)
-      a(:, 1:nb) = 0.0_real32
+    do concurrent (t = 1:nb, j = 1:n_out) default(none) shared(y, w, x, n_in, n8) &
+        local(a0, a1, a2, a3, a4, a5, a6, a7, prod, i, r)
+      a0 = 0.0_real32; a1 = 0.0_real32; a2 = 0.0_real32; a3 = 0.0_real32
+      a4 = 0.0_real32; a5 = 0.0_real32; a6 = 0.0_real32; a7 = 0.0_real32
       do i = 1, n8, 8
-        w0 = w(i + 0, j); w1 = w(i + 1, j); w2 = w(i + 2, j); w3 = w(i + 3, j)
-        w4 = w(i + 4, j); w5 = w(i + 5, j); w6 = w(i + 6, j); w7 = w(i + 7, j)
-        do t = 1, nb
-          a(0, t) = a(0, t) + w0 * x(i + 0, t)
-          a(1, t) = a(1, t) + w1 * x(i + 1, t)
-          a(2, t) = a(2, t) + w2 * x(i + 2, t)
-          a(3, t) = a(3, t) + w3 * x(i + 3, t)
-          a(4, t) = a(4, t) + w4 * x(i + 4, t)
-          a(5, t) = a(5, t) + w5 * x(i + 5, t)
-          a(6, t) = a(6, t) + w6 * x(i + 6, t)
-          a(7, t) = a(7, t) + w7 * x(i + 7, t)
-        end do
+        a0 = a0 + w(i + 0, j) * x(i + 0, t)
+        a1 = a1 + w(i + 1, j) * x(i + 1, t)
+        a2 = a2 + w(i + 2, j) * x(i + 2, t)
+        a3 = a3 + w(i + 3, j) * x(i + 3, t)
+        a4 = a4 + w(i + 4, j) * x(i + 4, t)
+        a5 = a5 + w(i + 5, j) * x(i + 5, t)
+        a6 = a6 + w(i + 6, j) * x(i + 6, t)
+        a7 = a7 + w(i + 7, j) * x(i + 7, t)
       end do
       do i = n8 + 1, n_in
         r = i - n8 - 1
-        wi = w(i, j)
-        do t = 1, nb
-          a(r, t) = a(r, t) + wi * x(i, t)
-        end do
+        prod = w(i, j) * x(i, t)
+        select case (r)
+        case (0); a0 = a0 + prod
+        case (1); a1 = a1 + prod
+        case (2); a2 = a2 + prod
+        case (3); a3 = a3 + prod
+        case (4); a4 = a4 + prod
+        case (5); a5 = a5 + prod
+        case (6); a6 = a6 + prod
+        case default; a7 = a7 + prod
+        end select
       end do
-      do t = 1, nb
-        y(j, t) = reduce8_tree(a(:, t))
-      end do
+      y(j, t) = ((a0 + a1) + (a2 + a3)) + ((a4 + a5) + (a6 + a7))
     end do
   end subroutine ft_matmul_f32_dc
 
