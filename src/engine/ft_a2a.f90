@@ -12,7 +12,7 @@ module ft_a2a
   use ft_model, only: ft_model_t, ft_workspace_t
   use ft_rng, only: ft_rng_t, ft_rng_seed
   use ft_sampler, only: ft_sampler_params_t, ft_sampler_default
-  use ft_eval, only: ft_json_escape, ft_json_real64
+  use ft_eval, only: ft_json_escape, ft_json_real64, ft_json_extract_string, ft_json_extract_id
   use ft_agent, only: ft_context_t, ft_agent_result_t, ft_calc_eval, &
                       ft_context_init, ft_agent_run
   use ft_team, only: ft_team_result_t, ft_team_run
@@ -48,7 +48,7 @@ contains
 
     out = '{"protocolVersion":"0.3.0","name":"fortransformer",' // &
           '"description":"' // ft_json_escape(m_desc) // '",' // &
-          '"version":"1.0.0-rc1","transport":"stdio-jsonrpc-2.0",' // &
+          '"version":"1.0.0-rc3","transport":"stdio-jsonrpc-2.0",' // &
           '"capabilities":{"streaming":false,"pushNotifications":false,"stateTransitionHistory":true},' // &
           '"defaultInputModes":["text/plain","application/json"],' // &
           '"defaultOutputModes":["text/plain","application/json"],' // &
@@ -76,97 +76,23 @@ contains
           ft_json_escape(t%artifact_text) // '"}]}]}'
   end function ft_a2a_task_json
 
-  pure subroutine extract_str(js, key, val, found)
+  pure subroutine extract_str(js, key, val, found, target_depth)
     character(len=*), intent(in) :: js, key
     character(len=:), allocatable, intent(out) :: val
     logical, intent(out) :: found
-    character(len=:), allocatable :: needle
-    integer :: p, c, i, n
-
-    found = .false.; val = ""
-    needle = '"' // trim(key) // '"'
-    p = index(js, needle); if (p <= 0) return
-    n = len(js)
-    c = index(js(p + len(needle):n), ':'); if (c <= 0) return
-    i = p + len(needle) + c
-    do while (i <= n)
-      if (js(i:i) /= ' ' .and. js(i:i) /= char(9)) exit
-      i = i + 1
-    end do
-    if (i > n) return
-    if (js(i:i) /= '"') return
-    i = i + 1
-    do while (i <= n)
-      if (js(i:i) == '"') then
-        found = .true.; return
-      end if
-      if (js(i:i) == '\' .and. i + 1 <= n) then
-        i = i + 1
-        select case (js(i:i))
-        case ('n'); val = val // new_line('a')
-        case ('r'); val = val // char(13)
-        case ('t'); val = val // char(9)
-        case default; val = val // js(i:i)
-        end select
-      else
-        val = val // js(i:i)
-      end if
-      i = i + 1
-    end do
+    integer, intent(in), optional :: target_depth
+    if (present(target_depth)) then
+      call ft_json_extract_string(js, key, val, found, target_depth=target_depth)
+    else
+      call ft_json_extract_string(js, key, val, found)
+    end if
   end subroutine extract_str
 
   pure subroutine extract_rpc_id(js, id_raw, found)
     character(len=*), intent(in) :: js
     character(len=:), allocatable, intent(out) :: id_raw
     logical, intent(out) :: found
-    integer :: p, c, i, j, k, n
-    logical :: ok_num
-
-    found = .false.; id_raw = "null"
-    p = index(js, '"id"'); if (p <= 0) return
-    n = len(js)
-    c = index(js(p + 4:n), ':'); if (c <= 0) return
-    i = p + 4 + c
-    do while (i <= n)
-      if (js(i:i) /= ' ' .and. js(i:i) /= char(9)) exit
-      i = i + 1
-    end do
-    if (i > n) return
-    if (js(i:i) == '"') then
-      j = i + 1
-      do while (j <= n)
-        if (iachar(js(j:j)) < 32) return
-        if (js(j:j) == '\') then
-          if (j + 1 > n) return
-          j = j + 2
-        else if (js(j:j) == '"') then
-          id_raw = '"' // ft_json_escape(js(i + 1:j - 1)) // '"'
-          found = .true.; return
-        else
-          j = j + 1
-        end if
-      end do
-    else
-      j = i
-      do while (j <= n)
-        if (js(j:j) == ',' .or. js(j:j) == '}' .or. js(j:j) == ' ' .or. js(j:j) == char(9)) exit
-        j = j + 1
-      end do
-      if (j > i) then
-        if (js(i:j - 1) == "null") then
-          id_raw = "null"; found = .true.
-        else
-          ok_num = .true.
-          do k = i, j - 1
-            if (k == i .and. js(k:k) == '-') cycle
-            if (js(k:k) < '0' .or. js(k:k) > '9') ok_num = .false.
-          end do
-          if (ok_num .and. j - i <= 20) then
-            id_raw = js(i:j - 1); found = .true.
-          end if
-        end if
-      end if
-    end if
+    call ft_json_extract_id(js, id_raw, found)
   end subroutine extract_rpc_id
 
   !> Handle one JSON-RPC 2.0 A2A request (agent/card, tasks/send, message/send).
@@ -193,17 +119,24 @@ contains
     do_opt = .false.
     if (present(use_opt)) do_opt = use_opt
     s = trim(adjustl(line))
+    do while (len(s) > 0)
+      if (s(len(s):len(s)) == char(13) .or. s(len(s):len(s)) == char(10)) then
+        s = trim(s(1:len(s) - 1))
+      else
+        exit
+      end if
+    end do
     if (len(s) == 0) then
       reply = '{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}'
       return
     end if
-    if (s(1:1) /= '{') then
+    if (s(1:1) /= '{' .or. s(len(s):len(s)) /= '}') then
       reply = '{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}'
       return
     end if
 
     call extract_rpc_id(s, id_raw, fid)
-    call extract_str(s, "method", method, fm)
+    call extract_str(s, "method", method, fm, target_depth=1)
     if (.not. fm) then
       reply = '{"jsonrpc":"2.0","id":' // id_raw // ',"error":{"code":-32600,"message":"Missing method"}}'
       return
@@ -309,7 +242,12 @@ contains
     eof = .false.
     too_long = .false.
     do
+      sz = 0
       read (input_unit, '(a)', advance='no', size=sz, iostat=ios) chunk
+      if (ios /= 0 .and. ios /= iostat_eor .and. ios /= iostat_end) then
+        eof = .true.
+        return
+      end if
       if (sz > 0) then
         if (len(line) + sz <= max_bytes) then
           line = line // chunk(1:sz)
@@ -321,9 +259,6 @@ contains
         return
       else if (ios == iostat_end) then
         if (len(line) == 0) eof = .true.
-        return
-      else if (ios /= 0) then
-        eof = .true.
         return
       end if
     end do

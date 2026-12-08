@@ -3,6 +3,7 @@
 !> F16 KV cache stores raw 16-bit IEEE-754 binary16 patterns in int16 for exact
 !> 2x memory savings. Allocated once at init; overflow returns FT_ERR_LIMIT.
 module ft_kv_cache
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use ft_kinds, only: int8, int16, int32, int64, real32
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
                        FT_ERR_INVALID_ARG, FT_ERR_LIMIT, FT_ERR_IO, FT_ERR_FORMAT
@@ -272,29 +273,43 @@ contains
           amax_k = 0.0_real32
           amax_v = 0.0_real32
           do c = c0, c1
-            if (abs(k_vec(base + c)) > amax_k) amax_k = abs(k_vec(base + c))
-            if (abs(v_vec(base + c)) > amax_v) amax_v = abs(v_vec(base + c))
+            if (ieee_is_finite(k_vec(base + c))) then
+              if (abs(k_vec(base + c)) > amax_k) amax_k = abs(k_vec(base + c))
+            end if
+            if (ieee_is_finite(v_vec(base + c))) then
+              if (abs(v_vec(base + c)) > amax_v) amax_v = abs(v_vec(base + c))
+            end if
           end do
           dk = amax_k / 127.0_real32
           dv = amax_v / 127.0_real32
-          cache%k_q8_sc(b, kv_h, pos1, layer) = u16_to_i16(ft_f32_to_f16_bits(dk))
-          cache%v_q8_sc(b, kv_h, pos1, layer) = u16_to_i16(ft_f32_to_f16_bits(dv))
-          if (dk > 0.0_real32) then
+          if (dk > tiny(1.0_real32) .and. ieee_is_finite(dk)) then
+            cache%k_q8_sc(b, kv_h, pos1, layer) = u16_to_i16(ft_f32_to_f16_bits(dk))
             idk = 1.0_real32 / dk
             do c = c0, c1
-              qv = max(-127, min(127, nint(k_vec(base + c) * idk)))
+              if (ieee_is_finite(k_vec(base + c))) then
+                qv = max(-127, min(127, nint(k_vec(base + c) * idk)))
+              else
+                qv = 0
+              end if
               cache%k_q8(c, kv_h, pos1, layer) = int(qv, int8)
             end do
           else
+            cache%k_q8_sc(b, kv_h, pos1, layer) = 0_int16
             cache%k_q8(c0:c1, kv_h, pos1, layer) = 0_int8
           end if
-          if (dv > 0.0_real32) then
+          if (dv > tiny(1.0_real32) .and. ieee_is_finite(dv)) then
+            cache%v_q8_sc(b, kv_h, pos1, layer) = u16_to_i16(ft_f32_to_f16_bits(dv))
             idv = 1.0_real32 / dv
             do c = c0, c1
-              qv = max(-127, min(127, nint(v_vec(base + c) * idv)))
+              if (ieee_is_finite(v_vec(base + c))) then
+                qv = max(-127, min(127, nint(v_vec(base + c) * idv)))
+              else
+                qv = 0
+              end if
               cache%v_q8(c, kv_h, pos1, layer) = int(qv, int8)
             end do
           else
+            cache%v_q8_sc(b, kv_h, pos1, layer) = 0_int16
             cache%v_q8(c0:c1, kv_h, pos1, layer) = 0_int8
           end if
         end do
@@ -396,14 +411,7 @@ contains
     character(len=64) :: file_sha
     integer(int32) :: endian_tag, kv_t, n_lay32, n_kvh32, d_h32, n_used32, n_prompt
     integer(int64) :: fsize, min_bytes, kv_elem_bytes, head_tok_bytes
-    integer :: u, ios
-    logical :: ex
-
-    inquire (file=path, exist=ex, size=fsize)
-    if (.not. ex .or. fsize < 96_int64) then
-      status = ft_status_err(FT_ERR_IO, "KV snapshot file missing or truncated: " // trim(path))
-      return
-    end if
+    integer :: u, ios, astat
 
     open (newunit=u, file=path, access="stream", form="unformatted", &
           status="old", action="read", iostat=ios)
@@ -412,9 +420,28 @@ contains
       return
     end if
 
+    fsize = -1_int64
+    inquire (unit=u, size=fsize, iostat=ios)
+    if (ios /= 0) then
+      close (u)
+      status = ft_status_err(FT_ERR_IO, "cannot stat KV snapshot: " // trim(path))
+      return
+    end if
+    if (fsize < 96_int64) then
+      close (u)
+      status = ft_status_err(FT_ERR_IO, "KV snapshot file missing or truncated: " // trim(path))
+      return
+    end if
+
+    magic = ""
     read (u, iostat=ios) magic, endian_tag, kv_t, n_lay32, n_kvh32, d_h32, &
                          n_used32, file_sha, n_prompt
-    if (ios /= 0 .or. magic /= "FTKV0001") then
+    if (ios /= 0) then
+      close (u)
+      status = ft_status_err(FT_ERR_FORMAT, "invalid KV snapshot header: " // trim(path))
+      return
+    end if
+    if (magic /= "FTKV0001") then
       close (u)
       status = ft_status_err(FT_ERR_FORMAT, "invalid KV snapshot header: " // trim(path))
       return
@@ -463,7 +490,12 @@ contains
       return
     end if
 
-    allocate (prompt_ids(n_prompt))
+    allocate (prompt_ids(n_prompt), stat=astat)
+    if (astat /= 0) then
+      close (u)
+      status = ft_status_err(FT_ERR_LIMIT, "out of memory allocating KV snapshot prompt IDs")
+      return
+    end if
     if (n_prompt > 0_int32) then
       read (u, iostat=ios) prompt_ids(1:n_prompt)
       if (ios /= 0) then
@@ -502,6 +534,15 @@ contains
         end if
         read (u, iostat=ios) cache%k(:, :, 1:n_used32, :)
         if (ios == 0) read (u, iostat=ios) cache%v(:, :, 1:n_used32, :)
+        if (ios == 0) then
+          if (.not. all(ieee_is_finite(cache%k(:, :, 1:n_used32, :))) .or. &
+              .not. all(ieee_is_finite(cache%v(:, :, 1:n_used32, :)))) then
+            close (u)
+            call ft_kv_cache_reset(cache)
+            status = ft_status_err(FT_ERR_FORMAT, "non-finite value in F32 KV snapshot payload")
+            return
+          end if
+        end if
       end if
       if (ios /= 0) then
         close (u)
@@ -591,6 +632,7 @@ contains
 
   !> Probe cache_dir for the longest content-addressed SHA3-256 prefix matching
   !> prompt_ids(1:k), load it into cache, and return matched_len (0 on miss).
+  !> Uses a single incremental Keccak context for O(N) prefix hashing.
   subroutine ft_kv_radix_load_longest(cache_dir, cache, model_sha256, prompt_ids, matched_len, status)
     character(len=*), intent(in) :: cache_dir
     type(ft_kv_cache_t), intent(inout) :: cache
@@ -598,11 +640,14 @@ contains
     integer(int32), contiguous, intent(in) :: prompt_ids(:)
     integer, intent(out) :: matched_len
     type(ft_status_t), intent(out) :: status
-    character(len=64) :: key_hex
+    type(ft_keccak_ctx_t) :: ctx, ctx_snap
+    integer(int8) :: raw(32), word4(4)
+    character(len=16), parameter :: HEX = "0123456789abcdef"
+    character(len=32), allocatable :: keys(:)
     character(len=:), allocatable :: fpath
     integer(int32), allocatable :: loaded_ids(:)
     type(ft_status_t) :: lst
-    integer :: k, max_k
+    integer :: k, max_k, i, b, hi, lo, astat
     logical :: ex
 
     matched_len = 0
@@ -612,10 +657,32 @@ contains
       return
     end if
 
-    ! Leave at least 1 token to evaluate for next-token logits when full prompt hits
+    allocate (keys(max_k), stat=astat)
+    if (astat /= 0) then
+      status = ft_status_err(FT_ERR_LIMIT, "out of memory allocating radix key buffer")
+      return
+    end if
+
+    call ft_keccak_init(ctx, 136, 6)
+    call ft_keccak_absorb_str(ctx, "FTKV-RADIX-V1:" // model_sha256)
+    call pack_i32_le(cache%kv_type, word4)
+    call ft_keccak_absorb(ctx, word4, 4_int64)
+    do k = 1, max_k
+      call pack_i32_le(prompt_ids(k), word4)
+      call ft_keccak_absorb(ctx, word4, 4_int64)
+      ctx_snap = ctx
+      call ft_keccak_squeeze(ctx_snap, raw, 32)
+      do i = 1, 16
+        b = int(iand(int(raw(i), int32), 255_int32))
+        hi = b / 16 + 1
+        lo = mod(b, 16) + 1
+        keys(k)(2 * i - 1:2 * i - 1) = HEX(hi:hi)
+        keys(k)(2 * i:2 * i)         = HEX(lo:lo)
+      end do
+    end do
+
     do k = max_k, 1, -1
-      call ft_kv_radix_key(model_sha256, cache%kv_type, prompt_ids, k, key_hex)
-      fpath = trim(cache_dir) // "/" // key_hex(1:32) // ".ftkv"
+      fpath = trim(cache_dir) // "/" // keys(k) // ".ftkv"
       inquire (file=fpath, exist=ex)
       if (.not. ex) cycle
 
@@ -624,7 +691,7 @@ contains
         if (size(loaded_ids) == k .and. cache%n_used == k) then
           if (all(loaded_ids(1:k) == prompt_ids(1:k))) then
             matched_len = k
-            deallocate (loaded_ids)
+            deallocate (loaded_ids, keys)
             status = ft_status_ok()
             return
           end if
@@ -633,6 +700,7 @@ contains
       if (allocated(loaded_ids)) deallocate (loaded_ids)
       call ft_kv_cache_reset(cache)
     end do
+    deallocate (keys)
     status = ft_status_ok()
   end subroutine ft_kv_radix_load_longest
 

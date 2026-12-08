@@ -51,15 +51,31 @@ contains
     integer :: v
     real(real64) :: inv_t, max_z, z, s, inv_s
 
+    logical :: have_max
+
     inv_t = 1.0_real64 / max(real(temp, real64), 1.0e-6_real64)
-    max_z = real(logits(1), real64) * inv_t
-    do v = 2, n_v
-      z = real(logits(v), real64) * inv_t
-      if (z > max_z) max_z = z
+    max_z = -huge(1.0_real64)
+    have_max = .false.
+    do v = 1, n_v
+      if (ieee_is_finite(logits(v))) then
+        z = real(logits(v), real64) * inv_t
+        if (.not. have_max .or. z > max_z) then
+          max_z = z
+          have_max = .true.
+        end if
+      end if
     end do
+    if (.not. have_max) then
+      probs(1:n_v) = 1.0_real64 / real(max(1, n_v), real64)
+      return
+    end if
     s = 0.0_real64
     do v = 1, n_v
-      probs(v) = exp(real(logits(v), real64) * inv_t - max_z)
+      if (ieee_is_finite(logits(v))) then
+        probs(v) = exp(max(-700.0_real64, real(logits(v), real64) * inv_t - max_z))
+      else
+        probs(v) = 0.0_real64
+      end if
       s = s + probs(v)
     end do
     inv_s = 1.0_real64 / max(s, 1.0e-30_real64)
@@ -84,7 +100,7 @@ contains
     tok_id = int(n_v - 1, int32)
     do v = 1, n_v
       cdf = cdf + probs(v)
-      if (u <= cdf) then
+      if (u < cdf) then
         tok_id = int(v - 1, int32)
         return
       end if
@@ -119,7 +135,7 @@ contains
       diff = p(v) - q(v)
       if (diff > 0.0_real64) then
         cdf = cdf + diff
-        if (u <= cdf) then
+        if (u < cdf) then
           tok_id = int(v - 1, int32)
           return
         end if
@@ -303,7 +319,7 @@ contains
           ratio = p_vec(int(cand(i)) + 1) / max(q_vec(int(cand(i)) + 1), 1.0e-30_real64)
           call ft_rng_uniform_f32(rng, u32)
           u_acc = real(u32, real64)
-          if (u_acc <= min(1.0_real64, ratio)) then
+          if (u_acc < min(1.0_real64, ratio)) then
             n_acc = n_acc + 1
           else
             call sample_residual_f64(p_vec, q_vec, n_v, rng, corr_tok)
@@ -365,7 +381,7 @@ contains
       end if
     end do
 
-    if (do_cb) then
+    if (do_cb .and. .not. st_local%stopped_by_cb) then
       call ft_detok_stream_flush(dstream, piece)
       if (len(piece) > 0) then
         cancel_cb = .false.
@@ -411,6 +427,7 @@ contains
     subroutine emit_token(tid, stopped)
       integer(int32), intent(in) :: tid
       logical, intent(inout) :: stopped
+      type(ft_status_t) :: detok_st
 
       if (do_eos .and. ft_tokenizer_is_eog(target_m%tok, tid)) then
         st_local%stopped_by_eog = .true.
@@ -424,7 +441,8 @@ contains
         have_first = .true.
       end if
       if (do_cb) then
-        call ft_detok_stream_push(target_m%tok, dstream, tid, piece, status)
+        call ft_detok_stream_push(target_m%tok, dstream, tid, piece, detok_st)
+        if (.not. ft_is_ok(detok_st)) piece = ""
         cancel_cb = .false.
         call on_token(tid, piece, cancel_cb)
         if (cancel_cb) then
@@ -613,7 +631,7 @@ contains
       end if
     end do
 
-    if (do_cb) then
+    if (do_cb .and. .not. st_local%stopped_by_cb) then
       call ft_detok_stream_flush(dstream, piece)
       if (len(piece) > 0) then
         cancel_cb = .false.
@@ -655,6 +673,7 @@ contains
     subroutine emit_lu_token(tid, stopped)
       integer(int32), intent(in) :: tid
       logical, intent(inout) :: stopped
+      type(ft_status_t) :: detok_st
 
       if (do_eos .and. ft_tokenizer_is_eog(model%tok, tid)) then
         st_local%stopped_by_eog = .true.
@@ -668,7 +687,8 @@ contains
         have_first = .true.
       end if
       if (do_cb) then
-        call ft_detok_stream_push(model%tok, dstream, tid, piece, status)
+        call ft_detok_stream_push(model%tok, dstream, tid, piece, detok_st)
+        if (.not. ft_is_ok(detok_st)) piece = ""
         cancel_cb = .false.
         call on_token(tid, piece, cancel_cb)
         if (cancel_cb) then

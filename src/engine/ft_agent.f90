@@ -19,7 +19,7 @@ module ft_agent
   use ft_rng, only: ft_rng_t
   use ft_sampler, only: ft_sampler_params_t
   use ft_forward, only: ft_gen_stats_t, ft_token_cb_iface, ft_generate_sampled_ref
-  use ft_eval, only: ft_json_escape
+  use ft_eval, only: ft_json_escape, ft_json_extract_string
   implicit none
   private
 
@@ -208,7 +208,7 @@ contains
       st = ft_status_err(FT_ERR_LIMIT, "expression nesting too deep")
       return
     end if
-    call parse_power(s, pos, depth + 1, val, st)
+    call parse_unary(s, pos, depth + 1, val, st)
     if (.not. ft_is_ok(st)) return
     do
       call skip_ws(s, pos)
@@ -219,7 +219,7 @@ contains
         if (s(pos + 1:pos + 1) == '*') exit
       end if
       pos = pos + 1
-      call parse_power(s, pos, depth + 1, rhs, st)
+      call parse_unary(s, pos, depth + 1, rhs, st)
       if (.not. ft_is_ok(st)) return
       if (op == '*') then
         val = val * rhs
@@ -246,13 +246,13 @@ contains
       st = ft_status_err(FT_ERR_LIMIT, "expression nesting too deep")
       return
     end if
-    call parse_unary(s, pos, depth + 1, val, st)
+    call parse_primary(s, pos, depth + 1, val, st)
     if (.not. ft_is_ok(st)) return
     call skip_ws(s, pos)
     if (pos <= len(s)) then
       if (s(pos:pos) == '^') then
         pos = pos + 1
-        call parse_power(s, pos, depth + 1, expo, st)
+        call parse_unary(s, pos, depth + 1, expo, st)
         if (.not. ft_is_ok(st)) return
         if (val < 0.0_real64) then
           if (abs(expo - anint(expo)) > 1.0e-12_real64 .or. abs(expo) > 1.0e9_real64) then
@@ -269,7 +269,7 @@ contains
       else if (pos + 1 <= len(s)) then
         if (s(pos:pos + 1) == '**') then
           pos = pos + 2
-          call parse_power(s, pos, depth + 1, expo, st)
+          call parse_unary(s, pos, depth + 1, expo, st)
           if (.not. ft_is_ok(st)) return
           if (val < 0.0_real64) then
             if (abs(expo - anint(expo)) > 1.0e-12_real64 .or. abs(expo) > 1.0e9_real64) then
@@ -313,7 +313,7 @@ contains
       call parse_unary(s, pos, depth + 1, val, st)
       val = -val
     else
-      call parse_primary(s, pos, depth + 1, val, st)
+      call parse_power(s, pos, depth + 1, val, st)
     end if
   end subroutine parse_unary
 
@@ -721,72 +721,13 @@ contains
   ! 3. Pure-Fortran JSON Tool-Call Parser & Sandboxed Tool Execution
   !===========================================================================
 
-  !> Extract a JSON string or bare scalar field value for key "field_name" from json_str.
+  !> Extract a JSON string field value for key "field_name" via the O(N)
+  !> string-aware JSON scanner (immune to key smuggling inside string values).
   pure subroutine extract_json_field(json_str, field_name, val, found)
     character(len=*), intent(in) :: json_str, field_name
     character(len=:), allocatable, intent(out) :: val
     logical, intent(out) :: found
-    character(len=:), allocatable :: needle
-    integer :: p, n, colon_p, i, end_p
-    logical :: esc
-
-    found = .false.
-    val = ""
-    needle = '"' // trim(field_name) // '"'
-    p = index(json_str, needle)
-    if (p <= 0) return
-    n = len(json_str)
-    colon_p = index(json_str(p + len(needle):n), ':')
-    if (colon_p <= 0) return
-    i = p + len(needle) + colon_p
-    do while (i <= n)
-      if (json_str(i:i) /= ' ' .and. json_str(i:i) /= char(9) .and. &
-          json_str(i:i) /= char(10) .and. json_str(i:i) /= char(13)) exit
-      i = i + 1
-    end do
-    if (i > n) return
-
-    if (json_str(i:i) == '"') then
-      i = i + 1
-      esc = .false.
-      val = ""
-      do while (i <= n)
-        if (esc) then
-          select case (json_str(i:i))
-          case ('n')
-            val = val // new_line('a')
-          case ('t')
-            val = val // char(9)
-          case ('r')
-            val = val // char(13)
-          case default
-            val = val // json_str(i:i)
-          end select
-          esc = .false.
-        else if (json_str(i:i) == '\') then
-          esc = .true.
-        else if (json_str(i:i) == '"') then
-          found = .true.
-          return
-        else
-          val = val // json_str(i:i)
-        end if
-        i = i + 1
-      end do
-    else
-      ! Bare number / boolean
-      end_p = i
-      do while (end_p <= n)
-        if (json_str(end_p:end_p) == ',' .or. json_str(end_p:end_p) == '}' .or. &
-            json_str(end_p:end_p) == ']' .or. json_str(end_p:end_p) == ' ' .or. &
-            json_str(end_p:end_p) == char(10) .or. json_str(end_p:end_p) == char(13)) exit
-        end_p = end_p + 1
-      end do
-      if (end_p > i) then
-        val = json_str(i:end_p - 1)
-        found = .true.
-      end if
-    end if
+    call ft_json_extract_string(json_str, field_name, val, found)
   end subroutine extract_json_field
 
   !> Parse <tool_call>{...}</tool_call> from assistant text.
@@ -847,8 +788,8 @@ contains
 
   pure logical function path_is_safe_relative(p)
     character(len=*), intent(in) :: p
-    character(len=:), allocatable :: trimmed, base_l
-    integer :: i, c, n, slash_p, dot_p
+    character(len=:), allocatable :: trimmed, seg_l
+    integer :: i, c, n, seg_s, seg_e, dot_p
     path_is_safe_relative = .false.
     n = len_trim(p)
     if (n == 0) return
@@ -857,23 +798,35 @@ contains
     if (index(trimmed, "..") > 0) return
     if (index(trimmed, "\") > 0) return
     if (trimmed(1:1) == "/" .or. trimmed(1:1) == "~") return
+    if (trimmed(n:n) == "/") return
+    if (index(trimmed, "//") > 0) return
     if (index(trimmed, ":") > 0) return
     do i = 1, n
       c = iachar(trimmed(i:i))
       if (c < 32 .or. c == 127) return
     end do
-    ! Block Windows reserved device names (CON, PRN, AUX, NUL, COM1..9, LPT1..9)
-    slash_p = index(trimmed, "/", back=.true.)
-    base_l = to_lower_ascii(trimmed(slash_p + 1:n))
-    dot_p = index(base_l, ".")
-    if (dot_p > 1) base_l = base_l(1:dot_p - 1)
-    if (base_l == "con" .or. base_l == "prn" .or. base_l == "aux" .or. base_l == "nul" .or. &
-        base_l == "com1" .or. base_l == "com2" .or. base_l == "com3" .or. &
-        base_l == "com4" .or. base_l == "com5" .or. base_l == "com6" .or. &
-        base_l == "com7" .or. base_l == "com8" .or. base_l == "com9" .or. &
-        base_l == "lpt1" .or. base_l == "lpt2" .or. base_l == "lpt3" .or. &
-        base_l == "lpt4" .or. base_l == "lpt5" .or. base_l == "lpt6" .or. &
-        base_l == "lpt7" .or. base_l == "lpt8" .or. base_l == "lpt9") return
+    ! Block Windows reserved device names on every path segment
+    seg_s = 1
+    do while (seg_s <= n)
+      seg_e = index(trimmed(seg_s:n), "/")
+      if (seg_e > 0) then
+        seg_e = seg_s + seg_e - 2
+      else
+        seg_e = n
+      end if
+      if (seg_e < seg_s) return
+      seg_l = to_lower_ascii(trimmed(seg_s:seg_e))
+      dot_p = index(seg_l, ".")
+      if (dot_p > 1) seg_l = seg_l(1:dot_p - 1)
+      if (seg_l == "con" .or. seg_l == "prn" .or. seg_l == "aux" .or. seg_l == "nul" .or. &
+          seg_l == "com1" .or. seg_l == "com2" .or. seg_l == "com3" .or. &
+          seg_l == "com4" .or. seg_l == "com5" .or. seg_l == "com6" .or. &
+          seg_l == "com7" .or. seg_l == "com8" .or. seg_l == "com9" .or. &
+          seg_l == "lpt1" .or. seg_l == "lpt2" .or. seg_l == "lpt3" .or. &
+          seg_l == "lpt4" .or. seg_l == "lpt5" .or. seg_l == "lpt6" .or. &
+          seg_l == "lpt7" .or. seg_l == "lpt8" .or. seg_l == "lpt9") return
+      seg_s = seg_e + 2
+    end do
     path_is_safe_relative = .true.
   end function path_is_safe_relative
 
@@ -977,27 +930,30 @@ contains
         result_text = "error: read_file only permits safe relative paths without '..'"
         return
       end if
-      inquire (file=trim(call_in%arg_path), exist=fnd, size=fsz, iostat=ios)
-      if (.not. fnd .or. ios /= 0 .or. fsz < 0_int64) then
-        result_text = "error: file not found: " // trim(call_in%arg_path)
+      open (newunit=u, file=trim(call_in%arg_path), access="stream", form="unformatted", &
+            status="old", action="read", iostat=ios)
+      if (ios /= 0) then
+        result_text = "error: cannot open file: " // trim(call_in%arg_path)
+        return
+      end if
+      fsz = -1_int64
+      inquire (unit=u, size=fsz, iostat=ios)
+      if (ios /= 0 .or. fsz < 0_int64) then
+        close (u)
+        result_text = "error: cannot determine size of file: " // trim(call_in%arg_path)
         return
       end if
       nread = min(fsz, MAX_READ_TOOL_BYTES)
       allocate (character(len=int(nread)) :: fbuf)
       if (nread > 0_int64) then
-        open (newunit=u, file=trim(call_in%arg_path), access="stream", form="unformatted", &
-              status="old", action="read", iostat=ios)
-        if (ios /= 0) then
-          result_text = "error: cannot open file: " // trim(call_in%arg_path)
-          return
-        end if
         read (u, iostat=ios) fbuf
-        close (u)
         if (ios /= 0) then
+          close (u)
           result_text = "error: failed reading file"
           return
         end if
       end if
+      close (u)
       result_text = ft_cap_tool_output(fbuf, ctx%max_tool_output_chars)
       ok = .true.
 
@@ -1046,7 +1002,7 @@ contains
     logical, intent(in), optional :: no_think, use_opt, use_par, deterministic
     procedure(ft_token_cb_iface), optional :: on_token
 
-    integer :: fmt_eff, n_lim, step, n_prev, n_match, i, start_p0
+    integer :: fmt_eff, n_lim, step, n_prev, n_match, i, start_p0, n_kv_gen
     logical :: do_nt, do_opt, do_par, do_det, compacted, has_call, tool_ok
     integer(int32), allocatable :: prompt_ids(:), prev_ids(:), delta_ids(:), gen_ids(:)
     character(len=:), allocatable :: reply_text, tool_out, tool_msg
@@ -1088,7 +1044,7 @@ contains
       n_prev = size(prev_ids)
       n_match = 0
       if (.not. compacted .and. n_prev > 0) then
-        do i = 1, min(n_prev, size(prompt_ids) - 1)
+        do i = 1, min(n_prev, min(size(prompt_ids) - 1, kv%n_used))
           if (prev_ids(i) /= prompt_ids(i)) exit
           n_match = i
         end do
@@ -1118,11 +1074,12 @@ contains
       deallocate (delta_ids)
       if (.not. ft_is_ok(status)) goto 900
 
-      ! Update prev_ids to track what is now sitting inside kv
+      ! Track only tokens physically evaluated into kv (final emitted token is not forwarded)
+      n_kv_gen = max(0, min(size(gen_ids), kv%n_used - size(prompt_ids)))
       deallocate (prev_ids)
-      allocate (prev_ids(size(prompt_ids) + size(gen_ids)))
+      allocate (prev_ids(size(prompt_ids) + n_kv_gen))
       prev_ids(1:size(prompt_ids)) = prompt_ids
-      if (size(gen_ids) > 0) prev_ids(size(prompt_ids) + 1:) = gen_ids
+      if (n_kv_gen > 0) prev_ids(size(prompt_ids) + 1:) = gen_ids(1:n_kv_gen)
 
       call ft_tokenizer_detokenize(model%tok, gen_ids, reply_text, status)
       if (.not. ft_is_ok(status)) reply_text = ""

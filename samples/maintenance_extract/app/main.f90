@@ -33,14 +33,28 @@ program maintenance_extract_cli
       do_debug = .true.; idx = idx + 1
     else if (arg == "--ref") then
       use_par = .false.; idx = idx + 1
-    else if (arg == "--target" .and. idx + 1 <= n_args) then
+    else if (arg == "--target") then
+      if (idx + 1 > n_args) then
+        write (error_unit, '(a)') "error: --target requires a value"; stop 2
+      end if
       call get_arg_str(idx + 1, target_tag); has_target = .true.; idx = idx + 2
-    else if (arg == "--model" .and. idx + 1 <= n_args) then
+    else if (arg == "--model") then
+      if (idx + 1 > n_args) then
+        write (error_unit, '(a)') "error: --model requires a value"; stop 2
+      end if
       call get_arg_str(idx + 1, model_path); has_model = .true.; idx = idx + 2
-    else if (arg == "--expect-sha" .and. idx + 1 <= n_args) then
+    else if (arg == "--expect-sha") then
+      if (idx + 1 > n_args) then
+        write (error_unit, '(a)') "error: --expect-sha requires a value"; stop 2
+      end if
       call get_arg_str(idx + 1, expect_sha); has_sha = .true.; idx = idx + 2
-    else if (arg == "--dump-prompts" .and. idx + 1 <= n_args) then
+    else if (arg == "--dump-prompts") then
+      if (idx + 1 > n_args) then
+        write (error_unit, '(a)') "error: --dump-prompts requires a value"; stop 2
+      end if
       call get_arg_str(idx + 1, dump_dir); has_dump = .true.; idx = idx + 2
+    else if (len(arg) >= 2 .and. arg(1:1) == "-") then
+      write (error_unit, '(a,a)') "error: unknown option: ", arg; stop 2
     else
       note_path = arg; idx = idx + 1
     end if
@@ -135,7 +149,17 @@ contains
     end if
     ctx_cap = min(1024, model%hp%n_ctx)
     call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, ctx_cap, st, FT_KV_F32)
+    if (.not. ft_is_ok(st)) then
+      call ft_model_free(model)
+      write (error_unit, '(a,a)') "error: ", st%message
+      stop 1
+    end if
     call ft_workspace_init(ws, model%hp, st, ctx_cap)
+    if (.not. ft_is_ok(st)) then
+      call ft_kv_cache_free(kv); call ft_model_free(model)
+      write (error_unit, '(a,a)') "error: ", st%message
+      stop 1
+    end if
     call maint_extract_llm(model, kv, ws, note, tgt, res, valid, reason, raw_out, st, use_par=par_flag)
     call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(model)
 
@@ -214,7 +238,17 @@ contains
     end if
     ctx_cap = min(1024, model%hp%n_ctx)
     call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, ctx_cap, st, FT_KV_F32)
+    if (.not. ft_is_ok(st)) then
+      call ft_model_free(model)
+      write (error_unit, '(a,a)') "error: ", st%message
+      stop 1
+    end if
     call ft_workspace_init(ws, model%hp, st, ctx_cap)
+    if (.not. ft_is_ok(st)) then
+      call ft_kv_cache_free(kv); call ft_model_free(model)
+      write (error_unit, '(a,a)') "error: ", st%message
+      stop 1
+    end if
 
     do i = 1, size(cases)
       call maint_extract_llm(model, kv, ws, cases(i)%note, cases(i)%target_tag, &

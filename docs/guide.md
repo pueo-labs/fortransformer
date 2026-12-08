@@ -127,16 +127,17 @@ fortransformer a2a --serve [/path/to/model.gguf]
 
 ### Complete CLI Flag Reference
 
-- `info [--split] [--sha256] [--sha512] [--sha3-512] [--json] <model.gguf>`
+- `info [--split] [--sha256] [--sha512] [--sha3-512] [--json] <model.gguf|model.safetensors>`
 - `sign [--passphrase S|--passphrase-stdin] <file> <sig.ftsig>` / `verify <file> <sig.ftsig> <expected_pk_hex>` (or `verify --trust-embedded-key <file> <sig.ftsig>`)
 - `models [--sha256|--sha512|--sha3-512] <model1.gguf> [model2.gguf ...]`
 - `tokenize [--bos|--no-bos] [--special] [--ids|--count] [--file] <model.gguf> <text|file>`
 - `tokenize --decode [--special] <model.gguf> <id1,id2,...>` / `tokenize --vocab <model.gguf> <id|substring>`
 - `run [--max-tokens N] [--ctx C] [--temp T] [--top-k K] [--top-p P] [--min-p M] [--repeat-penalty R] [--presence-penalty P] [--frequency-penalty F] [--dry-multiplier M] [--dry-base B] [--dry-allowed-length L] [--xtc-prob P] [--xtc-threshold T] [--top-n-sigma N] [--typical-p P] [--mirostat-tau T] [--mirostat-eta E] [--logit-bias ID:VAL,...] [--yarn-scale S] [--yarn-orig-ctx N] [--seed S] [--gumbel] [--draft M] [--draft-k K] [--lookup] [--lookup-n N] [--lookup-k K] [--choices A,B,C] [--json-object] [--namelist] [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--stop S] [--save-kv F] [--load-kv F] [--kv-dir DIR] [--kv-f16|--kv-q8] [--opt|--par] [--deterministic] [--stream] [--plain|--json] <model.gguf> <prompt>`
-- `chat [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--ctx C] [--temp T] [--dry-multiplier M] [--xtc-prob P] [--yarn-scale S] [--seed S] [--kv-f16|--kv-q8] [--opt|--par] [--deterministic] [--plain] <model.gguf>`
+- `chat [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--ctx C] [--max-tokens N] [--temp T] [--dry-multiplier M] [--xtc-prob P] [--yarn-scale S] [--yarn-orig-ctx N] [--stop S] [--seed S] [--kv-f16|--kv-q8] [--opt|--par] [--deterministic] [--plain] <model.gguf>`
 - `bench [--pp N] [--tg M] [--reps R] [--kv-f16|--kv-q8] [--opt|--par|--compare] <model.gguf>`
 - `ppl [--file PATH] [--stride N] [--ctx C] [--kv-f16|--kv-q8]`, `probs [--top-k K] [--logit-lens]`, `embed [--pooling last|mean]`, `diff`, `attn [--layer L] [--head H]`, `imatrix [--file PATH] [--ctx C]`, `eval [--suite FILE]`, `doctor`
-- `agent [--json]`, `team [--max-rounds R] [--save-trace FILE] [--json]`, `pi`, `graph [--hops H] [--query Q] [--json] <file1.f90|triples.tsv> [...]`, `mcp`, `a2a [--card|--serve] [--opt|--par]`
+- `agent [--json]`, `team [--max-rounds R] [--save-trace FILE] [--json]`, `pi`, `graph [--hops H] [--query Q] [--json] <file1.f90|triples.tsv> [...]`, `mcp [--kv-f16|--kv-q8]`, `a2a [--card|--serve] [--kv-f16|--kv-q8] [--opt|--par]`
+- Every subcommand supports `-h` / `--help` (and `--` to separate options from positional filenames); global `-v` / `-V` / `--version` prints the version banner.
 
 ## 3. Using `fortransformer` as an `fpm` Fortran library
 

@@ -126,7 +126,7 @@ contains
       st = ft_status_err(FT_ERR_LIMIT, "expression nesting limit exceeded")
       return
     end if
-    call parse_pow(s, p, x_val, depth + 1, val, st)
+    call parse_unary(s, p, x_val, depth + 1, val, st)
     if (.not. ft_is_ok(st)) return
     do
       call skip_ws(s, p)
@@ -134,7 +134,7 @@ contains
       op = s(p:p)
       if (op /= '*' .and. op /= '/') exit
       p = p + 1
-      call parse_pow(s, p, x_val, depth + 1, rhs, st)
+      call parse_unary(s, p, x_val, depth + 1, rhs, st)
       if (.not. ft_is_ok(st)) return
       if (op == '*') then
         val = val * rhs
@@ -163,13 +163,13 @@ contains
       st = ft_status_err(FT_ERR_LIMIT, "expression nesting limit exceeded")
       return
     end if
-    call parse_unary(s, p, x_val, depth + 1, val, st)
+    call parse_atom(s, p, x_val, depth + 1, val, st)
     if (.not. ft_is_ok(st)) return
     call skip_ws(s, p)
     if (p <= len(s)) then
       if (s(p:p) == '^') then
         p = p + 1
-        call parse_pow(s, p, x_val, depth + 1, expo, st)
+        call parse_unary(s, p, x_val, depth + 1, expo, st)
         if (.not. ft_is_ok(st)) return
         if (val < 0.0_real64) then
           if (abs(expo - anint(expo)) > 1.0e-12_real64 .or. abs(expo) > 1.0e9_real64) then
@@ -220,7 +220,7 @@ contains
       val = -val
       return
     end if
-    call parse_atom(s, p, x_val, depth + 1, val, st)
+    call parse_pow(s, p, x_val, depth + 1, val, st)
   end subroutine parse_unary
 
   recursive subroutine parse_atom(s, p, x_val, depth, val, st)
@@ -946,8 +946,13 @@ contains
       status = ft_status_err(FT_ERR_FORMAT, "units expects '<value> <from_unit> <to_unit>'")
       return
     end if
+    v_in = 0.0_real64
     read (tok1, *, iostat=ios) v_in
-    if (ios /= 0 .or. .not. ieee_is_finite(v_in)) then
+    if (ios /= 0) then
+      status = ft_status_err(FT_ERR_FORMAT, "units expects finite numeric '<value>'")
+      return
+    end if
+    if (.not. ieee_is_finite(v_in)) then
       status = ft_status_err(FT_ERR_FORMAT, "units expects finite numeric '<value>'")
       return
     end if

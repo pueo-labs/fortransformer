@@ -168,7 +168,10 @@ contains
     if (index(rep, "-32700") == 0) error stop "A2A empty should -32700"
 
     call ft_a2a_handle_line('{"method":', rep, .false., .false.)
-    if (index(rep, "-32600") == 0) error stop "A2A truncated method should -32600"
+    if (index(rep, "-32700") == 0) error stop "A2A truncated JSON should -32700"
+
+    call ft_a2a_handle_line('{"id":1}', rep, .false., .false.)
+    if (index(rep, "-32600") == 0) error stop "A2A missing method should -32600"
 
     call ft_a2a_handle_line('{"method":"tasks/send","params":{"taskId":"t1"}}', rep, .false., .false.)
     if (index(rep, "-32602") == 0) error stop "A2A missing text should -32602"

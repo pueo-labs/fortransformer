@@ -44,6 +44,12 @@ module fortransformer
                      ft_gguf_get_real64, ft_gguf_get_bool, &
                      ft_gguf_get_array_len, ft_gguf_find_tensor, &
                      ft_gguf_read_tensor_bytes, ft_gguf_read_tensor_f32
+  use ft_safetensors, only: FT_ST_MAX_HEADER_BYTES, FT_ST_MAX_TENSORS, FT_ST_MAX_DIMS, &
+                            ft_st_tensor_t, ft_st_info_t, &
+                            ft_safetensors_dtype_bytes, ft_safetensors_inspect, &
+                            ft_safetensors_free, ft_safetensors_find_tensor, &
+                            ft_safetensors_read_tensor_bytes, ft_safetensors_read_tensor_f32, &
+                            ft_safetensors_print_info
   use ft_utf8, only: ft_utf8_decode_strict, ft_utf8_incomplete_tail
   use ft_bpe, only: ft_bpe_byte_to_cp, ft_bpe_cp_to_byte, ft_bpe_encode_bytes, &
                     ft_bpe_decode_utf8, ft_bpe_pretokenize
@@ -123,6 +129,7 @@ module fortransformer
                      ft_eval_perplexity, ft_eval_probs, ft_eval_logit_lens, &
                      ft_eval_embed, ft_cosine_sim_f32, ft_eval_diff_logits, &
                      ft_eval_attn_map, ft_eval_imatrix, ft_json_escape, ft_json_real64, &
+                     ft_json_extract_string, ft_json_extract_id, &
                      ft_json_format_run_object, &
                      ft_print_ppl_report, ft_print_probs_report, &
                      ft_print_logit_lens_report, ft_print_diff_report, &
@@ -131,6 +138,11 @@ module fortransformer
                             ft_attention_gqa_q8kv_ref
   use ft_kernels_par, only: ft_repack_w_gpu_f32, ft_matvec_f32_gpu_dc, &
                             ft_attention_gqa_q8kv_dc
+  use ft_deltanet, only: ft_deltanet_state_t, &
+                         ft_deltanet_state_init, ft_deltanet_state_reset, &
+                         ft_deltanet_state_free, ft_deltanet_state_bytes, &
+                         ft_conv1d_causal_step, ft_l2_norm_heads_ref, &
+                         ft_deltanet_step_ref, ft_deltanet_step_dc, ft_deltanet_chunk_ref
   implicit none
   private
 
@@ -175,6 +187,12 @@ module fortransformer
             ft_gguf_get_int64, ft_gguf_get_real64, ft_gguf_get_bool, &
             ft_gguf_get_array_len, ft_gguf_find_tensor, &
             ft_gguf_read_tensor_bytes, ft_gguf_read_tensor_f32
+  public :: FT_ST_MAX_HEADER_BYTES, FT_ST_MAX_TENSORS, FT_ST_MAX_DIMS, &
+            ft_st_tensor_t, ft_st_info_t, &
+            ft_safetensors_dtype_bytes, ft_safetensors_inspect, &
+            ft_safetensors_free, ft_safetensors_find_tensor, &
+            ft_safetensors_read_tensor_bytes, ft_safetensors_read_tensor_f32, &
+            ft_safetensors_print_info
   public :: ft_utf8_decode_strict, ft_utf8_incomplete_tail
   public :: ft_bpe_byte_to_cp, ft_bpe_cp_to_byte, ft_bpe_encode_bytes, &
             ft_bpe_decode_utf8, ft_bpe_pretokenize
@@ -250,6 +268,7 @@ module fortransformer
             ft_eval_perplexity, ft_eval_probs, ft_eval_logit_lens, &
             ft_eval_embed, ft_cosine_sim_f32, ft_eval_diff_logits, &
             ft_eval_attn_map, ft_eval_imatrix, ft_json_escape, ft_json_real64, &
+            ft_json_extract_string, ft_json_extract_id, &
             ft_json_format_run_object, &
             ft_print_ppl_report, ft_print_probs_report, &
             ft_print_logit_lens_report, ft_print_diff_report, &
@@ -257,8 +276,13 @@ module fortransformer
   public :: ft_repack_w_gpu_f32, ft_matvec_f32_gpu_dc, &
             ft_rope_table_ref, ft_rope_table_yarn_ref, &
             ft_attention_gqa_q8kv_ref, ft_attention_gqa_q8kv_dc
+  public :: ft_deltanet_state_t, &
+            ft_deltanet_state_init, ft_deltanet_state_reset, &
+            ft_deltanet_state_free, ft_deltanet_state_bytes, &
+            ft_conv1d_causal_step, ft_l2_norm_heads_ref, &
+            ft_deltanet_step_ref, ft_deltanet_step_dc, ft_deltanet_chunk_ref
 
-  character(len=*), parameter :: version = "1.0.0-rc2"
+  character(len=*), parameter :: version = "1.0.0-rc3"
 
 contains
 

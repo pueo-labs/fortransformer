@@ -5,6 +5,7 @@
 !>   - Masks illegal tokens to -huge(1.0_real32) directly before sampling so even
 !>     small 0.5B-1.7B models cannot break output schemas.
 module ft_constrained
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use ft_kinds, only: int32, int64, real32, real64
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
                        FT_ERR_INVALID_ARG, FT_ERR_FORMAT, FT_ERR_LIMIT
@@ -375,7 +376,7 @@ contains
       n_allowed = 0
       do tid = 0, v_sz - 1
         if (ft_tokenizer_is_eog(model%tok, int(tid, int32))) then
-          if (ft_json_fsm_is_done(fsm)) then
+          if (ft_json_fsm_is_done(fsm) .and. ieee_is_finite(ws%logits(tid + 1))) then
             masked(tid + 1) = ws%logits(tid + 1)
             n_allowed = n_allowed + 1
           else
@@ -390,7 +391,7 @@ contains
             ptxt = raw_p
           end if
           call ft_json_fsm_can_accept(fsm, ptxt, ok, nxt)
-          if (ok) then
+          if (ok .and. ieee_is_finite(ws%logits(tid + 1))) then
             masked(tid + 1) = ws%logits(tid + 1)
             n_allowed = n_allowed + 1
           else
@@ -629,7 +630,7 @@ contains
       n_allowed = 0
       do tid = 0, v_sz - 1
         if (ft_tokenizer_is_eog(model%tok, int(tid, int32))) then
-          if (ft_nml_fsm_is_done(fsm)) then
+          if (ft_nml_fsm_is_done(fsm) .and. ieee_is_finite(ws%logits(tid + 1))) then
             masked(tid + 1) = ws%logits(tid + 1)
             n_allowed = n_allowed + 1
           else
@@ -644,7 +645,7 @@ contains
             ptxt = raw_p
           end if
           call ft_nml_fsm_can_accept(fsm, ptxt, ok, nxt)
-          if (ok) then
+          if (ok .and. ieee_is_finite(ws%logits(tid + 1))) then
             masked(tid + 1) = ws%logits(tid + 1)
             n_allowed = n_allowed + 1
           else
