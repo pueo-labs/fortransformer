@@ -33,6 +33,7 @@ module ft_bench
 
   type :: ft_model_accounting_t
     integer(int64) :: n_params = 0_int64
+    integer(int64) :: n_active_params = 0_int64
     integer(int64) :: n_matvec_elems = 0_int64
     integer(int64) :: weights_read_bytes = 0_int64
     integer(int64) :: kv_bytes_per_pos = 0_int64
@@ -128,8 +129,8 @@ contains
     type(ft_model_t), intent(in) :: model
     integer, intent(in) :: kv_dtype
     type(ft_model_accounting_t), intent(out) :: acct
-    integer :: l, b_kv
-    integer(int64) :: d, n_h, n_kv, d_h, n_l, p_layer, m_layer, b_weights
+    integer :: l, b_kv, n_exp, n_used
+    integer(int64) :: d, n_h, n_kv, d_h, n_l, p_layer, m_layer, m_total, b_weights, e_elems, e_bytes
 
     d    = int(model%hp%n_embd, int64)
     n_h  = int(model%hp%n_heads, int64)
@@ -139,21 +140,49 @@ contains
 
     p_layer = 0_int64
     m_layer = 0_int64
+    m_total = 0_int64
     b_weights = 0_int64
     do l = 1, model%hp%n_layers
       m_layer = m_layer + int(model%layers(l)%wq%n_in, int64) * int(model%layers(l)%wq%n_out, int64)
       m_layer = m_layer + int(model%layers(l)%wk%n_in, int64) * int(model%layers(l)%wk%n_out, int64)
       m_layer = m_layer + int(model%layers(l)%wv%n_in, int64) * int(model%layers(l)%wv%n_out, int64)
       m_layer = m_layer + int(model%layers(l)%wo%n_in, int64) * int(model%layers(l)%wo%n_out, int64)
-      m_layer = m_layer + int(model%layers(l)%wgate%n_in, int64) * int(model%layers(l)%wgate%n_out, int64)
-      m_layer = m_layer + int(model%layers(l)%wup%n_in, int64) * int(model%layers(l)%wup%n_out, int64)
-      m_layer = m_layer + int(model%layers(l)%wdown%n_in, int64) * int(model%layers(l)%wdown%n_out, int64)
+      m_total = m_total + int(model%layers(l)%wq%n_in, int64) * int(model%layers(l)%wq%n_out, int64)
+      m_total = m_total + int(model%layers(l)%wk%n_in, int64) * int(model%layers(l)%wk%n_out, int64)
+      m_total = m_total + int(model%layers(l)%wv%n_in, int64) * int(model%layers(l)%wv%n_out, int64)
+      m_total = m_total + int(model%layers(l)%wo%n_in, int64) * int(model%layers(l)%wo%n_out, int64)
 
       p_layer = p_layer + 2_int64 * d
       b_weights = b_weights + weight_bytes(model%layers(l)%wq) + weight_bytes(model%layers(l)%wk) + &
                               weight_bytes(model%layers(l)%wv) + weight_bytes(model%layers(l)%wo) + &
-                              weight_bytes(model%layers(l)%wgate) + weight_bytes(model%layers(l)%wup) + &
-                              weight_bytes(model%layers(l)%wdown) + 8_int64 * d
+                              8_int64 * d
+
+      if (model%layers(l)%is_moe) then
+        n_exp = model%hp%n_experts
+        n_used = model%hp%n_experts_used
+        m_layer = m_layer + int(model%layers(l)%wmoe_gate%n_in, int64) * int(model%layers(l)%wmoe_gate%n_out, int64)
+        m_total = m_total + int(model%layers(l)%wmoe_gate%n_in, int64) * int(model%layers(l)%wmoe_gate%n_out, int64)
+        b_weights = b_weights + weight_bytes(model%layers(l)%wmoe_gate)
+        if (allocated(model%layers(l)%wgate_exps) .and. n_exp > 0) then
+          e_elems = int(model%layers(l)%wgate_exps(1)%n_in, int64) * int(model%layers(l)%wgate_exps(1)%n_out, int64) + &
+                    int(model%layers(l)%wup_exps(1)%n_in, int64)   * int(model%layers(l)%wup_exps(1)%n_out, int64) + &
+                    int(model%layers(l)%wdown_exps(1)%n_in, int64) * int(model%layers(l)%wdown_exps(1)%n_out, int64)
+          e_bytes = weight_bytes(model%layers(l)%wgate_exps(1)) + &
+                    weight_bytes(model%layers(l)%wup_exps(1)) + &
+                    weight_bytes(model%layers(l)%wdown_exps(1))
+          m_layer = m_layer + int(n_used, int64) * e_elems
+          m_total = m_total + int(n_exp, int64)  * e_elems
+          b_weights = b_weights + int(n_used, int64) * e_bytes
+        end if
+      else
+        e_elems = int(model%layers(l)%wgate%n_in, int64) * int(model%layers(l)%wgate%n_out, int64) + &
+                  int(model%layers(l)%wup%n_in, int64)   * int(model%layers(l)%wup%n_out, int64) + &
+                  int(model%layers(l)%wdown%n_in, int64) * int(model%layers(l)%wdown%n_out, int64)
+        m_layer = m_layer + e_elems
+        m_total = m_total + e_elems
+        b_weights = b_weights + weight_bytes(model%layers(l)%wgate) + weight_bytes(model%layers(l)%wup) + &
+                                weight_bytes(model%layers(l)%wdown)
+      end if
       if (allocated(model%layers(l)%bq)) then
         p_layer = p_layer + int(size(model%layers(l)%bq), int64)
         b_weights = b_weights + 4_int64 * int(size(model%layers(l)%bq), int64)
@@ -195,12 +224,14 @@ contains
     ! Output projection + final norm + 1 embedding row gather
     if (model%hp%tied_embeddings) then
       acct%n_matvec_elems = m_layer + int(model%token_embd%n_in, int64) * int(model%token_embd%n_out, int64)
-      acct%n_params = m_layer + p_layer + int(model%token_embd%n_in, int64) * int(model%token_embd%n_out, int64) + d
+      acct%n_params = m_total + p_layer + int(model%token_embd%n_in, int64) * int(model%token_embd%n_out, int64) + d
+      acct%n_active_params = m_layer + p_layer + int(model%token_embd%n_in, int64) * int(model%token_embd%n_out, int64) + d
       b_weights = b_weights + weight_bytes(model%token_embd) + 4_int64 * d + weight_row_bytes(model%token_embd)
     else
       acct%n_matvec_elems = m_layer + int(model%output_weight%n_in, int64) * int(model%output_weight%n_out, int64)
-      acct%n_params = m_layer + p_layer + int(model%token_embd%n_in, int64) * int(model%token_embd%n_out, int64) + &
+      acct%n_params = m_total + p_layer + int(model%token_embd%n_in, int64) * int(model%token_embd%n_out, int64) + &
                       int(model%output_weight%n_in, int64) * int(model%output_weight%n_out, int64) + d
+      acct%n_active_params = m_layer + p_layer + int(model%output_weight%n_in, int64) * int(model%output_weight%n_out, int64) + d
       b_weights = b_weights + weight_bytes(model%output_weight) + 4_int64 * d + weight_row_bytes(model%token_embd)
     end if
     acct%weights_read_bytes = b_weights
@@ -450,6 +481,12 @@ contains
       model%hp%n_layers, "  d=", model%hp%n_embd, "  H=", model%hp%n_heads, &
       ":", model%hp%n_kv_heads, "  d_h=", model%hp%d_head, &
       "  d_ff=", model%hp%n_ff, "  V=", model%hp%n_vocab
+    if (model%hp%n_experts > 0) then
+      write (unit, '(a,i0,a,i0,a,i0,a,f8.2,a)') "  moe_routing    experts=", &
+        model%hp%n_experts, "  used=", model%hp%n_experts_used, &
+        "  d_ff_exp=", model%hp%n_ff_exp, &
+        "  active_P=", real(acct%n_active_params, real64) / 1.0e6_real64, " M"
+    end if
     write (unit, '(a,f8.2,a,f8.2,a,f5.2,a,f4.2,a)') "  params / size  P=", &
       real(acct%n_params, real64) / 1.0e6_real64, " M   read=", &
       real(acct%weights_read_bytes, real64) / 1.0e6_real64, " MB   eff=", &

@@ -6,13 +6,13 @@ A practical guide to using `fortransformer` from the CLI or as an `fpm` Fortran 
 
 `fortransformer` is a 100% standard Fortran 2018 transformer inference engine and math/AI evaluation workbench with zero external dependencies, zero C interop, zero OpenMP pragmas in source, and zero network calls.
 
-- **Supported architectures:** `llama` (Llama-2/3, TinyLlama, SmolLM2), `qwen2` (Qwen2/2.5 with QKV biases and NeoX RoPE), `qwen3` (per-head QK-Norm), `smollm3` (NoPE periodic non-RoPE layers), and `olmo2` / OLMo-3 (full-dimension QK-Norm, post-norm blocks, sliding-window attention, NeoX RoPE).
+- **Supported architectures:** `llama` (Llama-2/3, TinyLlama, SmolLM2), `qwen2` (Qwen2/2.5 with QKV biases and NeoX RoPE), `qwen3` (per-head QK-Norm), `smollm3` (NoPE periodic non-RoPE layers), `olmo2` / OLMo-3 (full-dimension QK-Norm, post-norm blocks, sliding-window attention, NeoX RoPE), and Wave 14 Sparse Mixture-of-Experts `olmoe` (64-expert top-8 routing + full QK-Norm) and `qwen3moe` (top-k weight-normalized Sparse MoE + per-head QK-Norm).
 - **Supported quantization formats:** `F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q5_0`, `Q4_K`, `Q5_K`, and `Q6_K` weights, with `F32` or `F16` KV cache (`--kv-f16`).
 - **Supported tokenizers and chat templates:** SentencePiece unigram/BPE with byte fallback, Byte-level BPE (`gpt2`/`qwen2`/`llama3`/`smollm` regex pre-tokenizers), auto-detected ChatML and Llama-3 templates (`--chat auto`), multi-EOG stopping, and `--no-think` support for reasoning models.
 - **Explicit limits:**
   - Models are loaded into host RAM via standard Fortran `access="stream"` I/O (no `mmap`). Ensure free RAM exceeds model file size plus active KV cache (`--ctx`).
   - Context budget is strict: `prompt_len + max_tokens <= active_ctx` (no silent context shifting).
-  - Hybrid/MoE architectures (for example Qwen4 DeltaNet MoE or Gemma-4 PLE) and training/fine-tuning are outside the current dense-decoder scope.
+  - Recurrent/hybrid linear-attention architectures (for example Qwen4 DeltaNet or Gemma-4 PLE) and training/fine-tuning are outside the current scope.
   - Small local models hallucinate; never rely on them for factual authority.
 
 ## 2. Quickstart CLI cookbook
@@ -135,6 +135,6 @@ Every numerical step in the forward pass has a readable reference implementation
 
 ## 5. How `fortransformer` is tested
 
-- **Offline CI suite (`fpm test --profile strict`):** 22 standalone test programs run 100% offline with zero weights committed and zero network calls, including a pure-Fortran static language-rule auditor (`test/test_language_rule.f90`) that scans every source, test, example, manifest, and workflow file.
+- **Offline CI suite (`fpm test --profile strict`):** 23 standalone test programs run 100% offline with zero weights committed and zero network calls, including a pure-Fortran static language-rule auditor (`test/test_language_rule.f90`) that scans every source, test, example, manifest, and workflow file.
 - **Cross-compiler verification:** Tested on both GNU Fortran (`gfortran 16.2.0`) and LLVM `flang 23.1.7` (1 to 16 threads with `-fdo-concurrent-to-openmp=host`).
-- **Oracle parity ladder (`docs/parity.md`):** Verified locally against pinned `llama.cpp` `b13043` Decision R2 across real open-weight GGUFs from `260K` parameters up to `3.08B` parameters.
+- **Oracle parity ladder (`docs/parity.md`):** Verified locally against pinned `llama.cpp` `b13043` Decision R2 across 11 real open-weight GGUFs from `260K` parameters up to `6.92B` total parameters (`OLMoE-1B-7B` 64-expert Sparse MoE).

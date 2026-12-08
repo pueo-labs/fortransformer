@@ -115,6 +115,7 @@ All numbers below are quoted verbatim from [docs/benchmarks.md](docs/benchmarks.
 | `Qwen3-1.7B-Q4_K_M.gguf` (Dec 2026) | Q4_K_M Qwen3 (2.03B, QK-Norm) | - | **8.1 / 9.8** (`9.0 / 10.9 GB/s`) | - | T3 verified (`pos=0` & `l0..5` exact; `PPL=26.18`) |
 | `OLMo-2-0425-1B-Instruct-Q4_K_M.gguf` (AllenAI) | Q4_K_M OLMo-2 (1.48B, post-norm) | - | **9.2 / 10.9** (`7.7 / 9.1 GB/s`) | - | T3 verified (10/10 exact to tie; `SHA-256` 64/64) |
 | `SwitchXL-Think-SmolLM3-3B.Q4_K_M.gguf` (Dec 2026) | Q4_K_M SmolLM3 (3.08B, NoPE) | - | **3.7 / 5.0** (`7.1 / 9.5 GB/s`) | - | **16/16 exact** vs R2 (`SHA-256` 64/64) |
+| `OLMoE-1B-7B-0125-Instruct-Q4_K_M.gguf` (AllenAI) | Q4_K_M OLMoE (6.92B / 1.18B active, 64x8 MoE) | - | **8.9 / 8.9** (`6.7 GB/s` active) | - | **T3 tie PASS** (9/9 exact to `0.0158` tie; `SHA-256` 64/64) |
 
 ## Latest validation screenshots
 

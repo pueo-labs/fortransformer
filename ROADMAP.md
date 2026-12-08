@@ -171,12 +171,12 @@ Design decisions, each stated up front so a spike can disprove it:
 
 **Exit:** `docs/benchmarks.md` has that table, with parity status on every row, enough detail to reproduce every run, and honest side-by-side numbers across every compiler and backend tested. The README quotes only those numbers.
 
-## Wave 14 (planned): hybrid, MoE, and next-generation late-2026 architectures
+## Wave 14: Sparse Mixture-of-Experts and next-generation architectures (Sparse MoE done; hybrid linear attention planned)
 
-Dense decoder models (`llama`, `qwen2`, `qwen3`, `smollm3` NoPE, and `olmo2` / OLMo-3 post-norm + SWA) are supported and verified. Recent late-2026 releases introduce non-dense / hybrid blocks that belong in a dedicated follow-on wave so the dense core stays small and readable:
+Dense decoder models (`llama`, `qwen2`, `qwen3`, `smollm3` NoPE, and `olmo2` / OLMo-3 post-norm + SWA) and Sparse Mixture-of-Experts models (`olmoe` and `qwen3moe`) are supported and verified in 100% standard Fortran 2018:
 
-- Sparse Mixture-of-Experts (MoE) top-k router and expert FFN dispatch (e.g., `qwen3moe`, `qwen4exp` Qwen4-35B-A3B).
-- Linear / recurrent attention blocks such as Gated DeltaNet (`qwen4exp`) and Per-Layer Embeddings (`gemma4` / Nemotron-3.5).
+- **Done (Sparse MoE):** 3D stacked expert streaming loader (zero extra peak RAM copy across all 9 quant formats), `real64` softmax router + stable top-k selection + optional F16-clamped weight renormalization (`qwen3moe`) + active-vs-total K18 roofline accounting. Verified offline (`test_moe`: T0 bit-exact `ref == opt == par` on quantized `olmoe` and `qwen3moe`) and live on official AllenAI `OLMoE-1B-7B-0125-Instruct-Q4_K_M.gguf` (`6.92B` total / `1.18B` active, `64` experts top-8, `8.9 tok/s` on `flang 23` 16T, 64/64 SHA-256, exact 9/9 match up to a `0.0158`-margin certified tie).
+- **Planned (hybrid linear / recurrent attention):** Gated DeltaNet (`qwen4exp`) and Per-Layer Embeddings (`gemma4` / Nemotron-3.5).
 
 ## Open items
 
