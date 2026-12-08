@@ -1,5 +1,6 @@
 # fpm build output
 /build/
+samples/*/build/
 
 # Model weights never go in git
 *.gguf
