@@ -28,6 +28,7 @@ program test_language_rule
     call check_file("src/core/ft_status.f90", "src", violations, files_checked)
     call check_file("src/core/ft_bytes.f90", "src", violations, files_checked)
     call check_file("src/core/ft_f16.f90", "src", violations, files_checked)
+    call check_file("src/core/ft_sha256.f90", "src", violations, files_checked)
     call check_file("src/core/ft_math_portable.f90", "src", violations, files_checked)
     call check_file("src/format/ft_gguf.f90", "src", violations, files_checked)
     call check_file("src/format/ft_utf8.f90", "src", violations, files_checked)
@@ -46,6 +47,7 @@ program test_language_rule
     call check_file("src/engine/ft_forward.f90", "src", violations, files_checked)
     call check_file("src/verify/ft_parity.f90", "src", violations, files_checked)
     call check_file("src/verify/ft_bench.f90", "src", violations, files_checked)
+    call check_file("src/verify/ft_eval.f90", "src", violations, files_checked)
     call check_file("src/verify/ft_fixture_gen.f90", "src", violations, files_checked)
     call check_file("src/verify/ft_terminal_svg.f90", "src", violations, files_checked)
     call check_file("app/main.f90", "src", violations, files_checked)
@@ -65,7 +67,12 @@ program test_language_rule
     call check_file("test/test_par_dc.f90", "src", violations, files_checked)
     call check_file("test/test_rng_sampler.f90", "src", violations, files_checked)
     call check_file("test/test_repro.f90", "src", violations, files_checked)
+    call check_file("test/test_sha256.f90", "src", violations, files_checked)
+    call check_file("test/test_phase_b.f90", "src", violations, files_checked)
+    call check_file("test/test_eval.f90", "src", violations, files_checked)
     call check_file("test/test_language_rule.f90", "src", violations, files_checked)
+    call check_file("example/minimal_generate.f90", "src", violations, files_checked)
+    call check_file("example/stream_and_probs.f90", "src", violations, files_checked)
   else
     idx = 1
     do while (idx <= n_args)

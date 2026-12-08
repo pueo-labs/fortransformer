@@ -12,6 +12,11 @@
 !>   fortransformer chat [--chat chatml|llama3] [--system MSG] [--temp T] [--seed S]
 !>                       [--plain] [--kv-f16] [--opt] [--par] <model.gguf>
 !>   fortransformer bench [--pp N] [--tg M] [--reps R] [--kv-f16] [--opt] [--par] [--compare] <model.gguf>
+!>   fortransformer ppl [--file PATH] [--stride N] [--ctx C] [--kv-f16] [--opt|--par] <model.gguf> [text]
+!>   fortransformer probs [--top-k K] [--logit-lens] [--chat auto|chatml|llama3] [--no-think] [--ctx C] [--opt|--par] <model.gguf> <prompt>
+!>   fortransformer embed [--pooling last|mean] [--ctx C] [--opt|--par] <model.gguf> <text1> [text2 ...]
+!>   fortransformer diff [--ctx C] [--kv-f16] [--opt|--par] <modelA.gguf> <modelB.gguf> <prompt>
+!>   fortransformer doctor
 program main
   use, intrinsic :: iso_fortran_env, only: input_unit, output_unit, error_unit
   use fortransformer, only: banner, ft_status_t, ft_is_ok, ft_status_name, &
@@ -42,6 +47,13 @@ program main
                             ft_stream_probe, ft_bench_compute_stats, ft_bench_print_table, &
                             ft_bench_print_model_header, ft_compute_logit_drift, &
                             ft_bench_print_drift_table, &
+                            ft_ppl_result_t, ft_prob_summary_t, &
+                            ft_logit_lens_row_t, ft_diff_result_t, &
+                            ft_eval_perplexity, ft_eval_probs, ft_eval_logit_lens, &
+                            ft_eval_embed, ft_cosine_sim_f32, ft_eval_diff_logits, &
+                            ft_print_ppl_report, ft_print_probs_report, &
+                            ft_print_logit_lens_report, ft_print_diff_report, &
+                            ft_print_doctor_report, &
                             ft_ggml_type_name, int32, int64, real32, real64
   implicit none
 
@@ -61,6 +73,11 @@ program main
     print '(a)', "  fortransformer run [--max-tokens N] [--temp T] [--seed S] [--plain] <model.gguf> <prompt>"
     print '(a)', "  fortransformer chat [--chat chatml|llama3] [--temp T] [--plain] <model.gguf>"
     print '(a)', "  fortransformer bench [--pp N] [--tg M] [--reps R] [--opt|--par|--compare] <model.gguf>"
+    print '(a)', "  fortransformer ppl [--file PATH] [--stride N] [--ctx C] [--opt|--par] <model.gguf> [text]"
+    print '(a)', "  fortransformer probs [--top-k K] [--logit-lens] [--opt|--par] <model.gguf> <prompt>"
+    print '(a)', "  fortransformer embed [--pooling last|mean] [--opt|--par] <model.gguf> <text1> [text2 ...]"
+    print '(a)', "  fortransformer diff [--ctx C] [--opt|--par] <modelA.gguf> <modelB.gguf> <prompt>"
+    print '(a)', "  fortransformer doctor"
     print '(a)', "This program never uses the network."
     stop
   end if
@@ -77,21 +94,34 @@ program main
     call run_chat_cmd(n_args)
   case ("bench")
     call run_bench_cmd(n_args)
+  case ("ppl")
+    call run_ppl_cmd(n_args)
+  case ("probs")
+    call run_probs_cmd(n_args)
+  case ("embed")
+    call run_embed_cmd(n_args)
+  case ("diff")
+    call run_diff_cmd(n_args)
+  case ("doctor")
+    call ft_print_doctor_report(output_unit)
   case ("-v", "--version", "version")
     print '(a)', banner()
   case ("-h", "--help", "help")
     print '(a)', banner()
     print '(a)', "Usage:"
-    print '(a)', "  fortransformer info <model.gguf>"
-    print '(a)', "  fortransformer info --split <model-00001-of-0000N.gguf>"
+    print '(a)', "  fortransformer info [--split] [--sha256] <model.gguf>"
     print '(a)', "  fortransformer tokenize [--bos|--no-bos] [--special] [--ids|--count|--file] <model.gguf> <arg>"
     print '(a)', "  fortransformer tokenize --decode [--special] <model.gguf> <id1,id2,...>"
     print '(a)', "  fortransformer tokenize --vocab <model.gguf> <id|substring>"
     print '(a)', "  fortransformer run [--max-tokens N] [--temp T] [--top-k K] [--seed S] &
-      &[--plain] <model.gguf> <prompt>"
-    print '(a)', "  fortransformer chat [--chat chatml|llama3] [--temp T] [--seed S] &
-      &[--plain] <model.gguf>"
+      &[--chat auto|chatml|llama3] [--no-think] [--stop S] [--save-kv F] [--load-kv F] <model.gguf> <prompt>"
+    print '(a)', "  fortransformer chat [--chat auto|chatml|llama3] [--no-think] [--temp T] [--seed S] <model.gguf>"
     print '(a)', "  fortransformer bench [--pp N] [--tg M] [--reps R] [--kv-f16] [--opt|--par|--compare] <model.gguf>"
+    print '(a)', "  fortransformer ppl [--file PATH] [--stride N] [--ctx C] [--kv-f16] [--opt|--par] <model.gguf> [text]"
+    print '(a)', "  fortransformer probs [--top-k K] [--logit-lens] [--chat auto|chatml|llama3] <model.gguf> <prompt>"
+    print '(a)', "  fortransformer embed [--pooling last|mean] [--ctx C] [--opt|--par] <model.gguf> <text1> [text2 ...]"
+    print '(a)', "  fortransformer diff [--ctx C] [--kv-f16] [--opt|--par] <modelA.gguf> <modelB.gguf> <prompt>"
+    print '(a)', "  fortransformer doctor"
     print '(a)', "  fortransformer --version"
   case default
     call print_usage_and_fail()
@@ -1343,6 +1373,418 @@ contains
     call ft_model_free(model)
   end subroutine run_bench_cmd
 
+  subroutine run_ppl_cmd(total_args)
+    integer, intent(in) :: total_args
+    integer :: idx, ctx_cap, stride_n, kv_type, ios
+    logical :: use_opt, use_par, use_det, from_file
+    character(len=:), allocatable :: a, v, model_path, text_arg, file_path, text_buf, mode_desc
+    type(ft_model_t) :: model
+    type(ft_kv_cache_t) :: kv
+    type(ft_workspace_t) :: ws
+    type(ft_ppl_result_t) :: res
+    type(ft_status_t) :: st
+    integer(int32), allocatable :: ids(:)
+
+    ctx_cap = 2048
+    stride_n = 0
+    kv_type = FT_KV_F32
+    use_opt = .false.; use_par = .false.; use_det = .false.; from_file = .false.
+    allocate (character(len=0) :: file_path)
+
+    idx = 2
+    do while (idx <= total_args)
+      call get_arg_alloc(idx, a)
+      if (a == "--file" .and. idx + 1 <= total_args) then
+        call get_arg_alloc(idx + 1, file_path)
+        from_file = .true.; idx = idx + 2
+      else if (a == "--ctx" .and. idx + 1 <= total_args) then
+        call get_arg_alloc(idx + 1, v)
+        read (v, *, iostat=ios) ctx_cap
+        if (ios /= 0 .or. ctx_cap < 2) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--stride" .and. idx + 1 <= total_args) then
+        call get_arg_alloc(idx + 1, v)
+        read (v, *, iostat=ios) stride_n
+        if (ios /= 0 .or. stride_n < 1) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--kv-f16") then
+        kv_type = FT_KV_F16; idx = idx + 1
+      else if (a == "--opt") then
+        use_opt = .true.; use_par = .false.; idx = idx + 1
+      else if (a == "--par") then
+        use_par = .true.; use_opt = .false.; idx = idx + 1
+      else if (a == "--deterministic") then
+        use_det = .true.; idx = idx + 1
+      else
+        exit
+      end if
+    end do
+
+    if (from_file) then
+      if (idx /= total_args) call print_usage_and_fail()
+      call get_arg_alloc(idx, model_path)
+      call read_entire_file(file_path, text_buf, st)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+    else
+      if (idx + 1 /= total_args) call print_usage_and_fail()
+      call get_arg_alloc(idx, model_path)
+      call get_arg_alloc(idx + 1, text_arg)
+      text_buf = text_arg
+    end if
+
+    call ft_model_load(model_path, model, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    ctx_cap = min(ctx_cap, model%hp%n_ctx)
+    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, ctx_cap, st, kv_type)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    call ft_workspace_init(ws, model%hp, st, ctx_cap)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+
+    call ft_tokenizer_encode(model%tok, text_buf, model%tok%add_bos_default, .false., ids, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+
+    if (stride_n > 0) then
+      call ft_eval_perplexity(model, kv, ws, ids, int(len(text_buf), int64), res, st, &
+                              stride=stride_n, use_opt=use_opt, use_par=use_par, deterministic=use_det)
+    else
+      call ft_eval_perplexity(model, kv, ws, ids, int(len(text_buf), int64), res, st, &
+                              use_opt=use_opt, use_par=use_par, deterministic=use_det)
+    end if
+    if (.not. ft_is_ok(st)) call fail_status(st)
+
+    if (use_par) then
+      mode_desc = "par-dc"
+    else if (use_opt) then
+      mode_desc = "opt"
+    else
+      mode_desc = "ref"
+    end if
+    if (kv_type == FT_KV_F16) mode_desc = mode_desc // "+kv-f16"
+    if (use_det) mode_desc = mode_desc // "+det"
+
+    call ft_print_ppl_report(model%hp%name, mode_desc, res, output_unit)
+    deallocate (ids)
+    call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(model)
+  end subroutine run_ppl_cmd
+
+  subroutine run_probs_cmd(total_args)
+    integer, intent(in) :: total_args
+    integer :: idx, top_k, ctx_cap, chat_mode, ios
+    logical :: do_lens, use_opt, use_par, use_det, no_think
+    character(len=:), allocatable :: a, v, model_path, prompt_text
+    type(ft_model_t) :: model
+    type(ft_kv_cache_t) :: kv
+    type(ft_workspace_t) :: ws
+    type(ft_prob_summary_t) :: summary
+    type(ft_logit_lens_row_t), allocatable :: rows(:)
+    type(ft_chat_msg_t) :: msgs(1)
+    type(ft_status_t) :: st
+    integer(int32), allocatable :: ids(:)
+
+    top_k = 10
+    ctx_cap = 2048
+    chat_mode = -1
+    do_lens = .false.; use_opt = .false.; use_par = .false.; use_det = .false.; no_think = .false.
+
+    idx = 2
+    do while (idx <= total_args)
+      call get_arg_alloc(idx, a)
+      if (a == "--top-k" .and. idx + 1 <= total_args) then
+        call get_arg_alloc(idx + 1, v)
+        read (v, *, iostat=ios) top_k
+        if (ios /= 0 .or. top_k < 1) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--ctx" .and. idx + 1 <= total_args) then
+        call get_arg_alloc(idx + 1, v)
+        read (v, *, iostat=ios) ctx_cap
+        if (ios /= 0 .or. ctx_cap < 1) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--logit-lens") then
+        do_lens = .true.; idx = idx + 1
+      else if (a == "--chat" .and. idx + 1 <= total_args) then
+        call get_arg_alloc(idx + 1, v)
+        if (v == "auto") then
+          chat_mode = FT_CHAT_AUTO
+        else if (v == "chatml") then
+          chat_mode = FT_CHAT_CHATML
+        else if (v == "llama3") then
+          chat_mode = FT_CHAT_LLAMA3
+        else
+          call print_usage_and_fail()
+        end if
+        idx = idx + 2
+      else if (a == "--no-think") then
+        no_think = .true.; idx = idx + 1
+      else if (a == "--opt") then
+        use_opt = .true.; use_par = .false.; idx = idx + 1
+      else if (a == "--par") then
+        use_par = .true.; use_opt = .false.; idx = idx + 1
+      else if (a == "--deterministic") then
+        use_det = .true.; idx = idx + 1
+      else
+        exit
+      end if
+    end do
+
+    if (idx + 1 /= total_args) call print_usage_and_fail()
+    call get_arg_alloc(idx, model_path)
+    call get_arg_alloc(idx + 1, prompt_text)
+
+    call ft_model_load(model_path, model, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    ctx_cap = min(ctx_cap, model%hp%n_ctx)
+    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, ctx_cap, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    call ft_workspace_init(ws, model%hp, st, ctx_cap)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+
+    if (chat_mode >= 0) then
+      if (chat_mode == FT_CHAT_AUTO) chat_mode = ft_chat_detect_template(model%tok)
+      msgs(1)%role = "user"
+      msgs(1)%content = prompt_text
+      call ft_chat_format_tokens(model%tok, chat_mode, msgs, .true., ids, st, no_think=no_think)
+    else
+      call ft_tokenizer_encode(model%tok, prompt_text, model%tok%add_bos_default, .false., ids, st)
+    end if
+    if (.not. ft_is_ok(st)) call fail_status(st)
+
+    if (do_lens) then
+      call ft_eval_logit_lens(model, kv, ws, ids, rows, summary, st, &
+                              top_k=top_k, use_opt=use_opt, use_par=use_par, deterministic=use_det)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+      call ft_print_probs_report(model%hp%name, model%tok, summary, output_unit)
+      call ft_print_logit_lens_report(model%tok, rows, output_unit)
+      deallocate (rows)
+    else
+      call ft_prefill_ref(model, kv, ws, ids, st, use_opt=use_opt, use_par=use_par, deterministic=use_det)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+      call ft_eval_probs(ws%logits, model%hp%n_vocab, top_k, summary, st)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+      call ft_print_probs_report(model%hp%name, model%tok, summary, output_unit)
+    end if
+
+    deallocate (ids)
+    call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(model)
+  end subroutine run_probs_cmd
+
+  subroutine run_embed_cmd(total_args)
+    integer, intent(in) :: total_args
+    integer :: idx, ctx_cap, n_texts, t, j, d, ios
+    logical :: pool_mean, use_opt, use_par, use_det
+    character(len=:), allocatable :: a, v, model_path, txt
+    type(ft_model_t) :: model
+    type(ft_kv_cache_t) :: kv
+    type(ft_workspace_t) :: ws
+    type(ft_status_t) :: st
+    integer(int32), allocatable :: ids(:)
+    real(real32), allocatable :: emb(:), all_embs(:, :)
+
+    ctx_cap = 2048
+    pool_mean = .false.; use_opt = .false.; use_par = .false.; use_det = .false.
+    idx = 2
+    do while (idx <= total_args)
+      call get_arg_alloc(idx, a)
+      if (a == "--pooling" .and. idx + 1 <= total_args) then
+        call get_arg_alloc(idx + 1, v)
+        if (v == "mean") then
+          pool_mean = .true.
+        else if (v == "last") then
+          pool_mean = .false.
+        else
+          call print_usage_and_fail()
+        end if
+        idx = idx + 2
+      else if (a == "--ctx" .and. idx + 1 <= total_args) then
+        call get_arg_alloc(idx + 1, v)
+        read (v, *, iostat=ios) ctx_cap
+        if (ios /= 0 .or. ctx_cap < 1) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--opt") then
+        use_opt = .true.; use_par = .false.; idx = idx + 1
+      else if (a == "--par") then
+        use_par = .true.; use_opt = .false.; idx = idx + 1
+      else if (a == "--deterministic") then
+        use_det = .true.; idx = idx + 1
+      else
+        exit
+      end if
+    end do
+
+    if (idx + 1 > total_args) call print_usage_and_fail()
+    call get_arg_alloc(idx, model_path)
+    n_texts = total_args - idx
+
+    call ft_model_load(model_path, model, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    ctx_cap = min(ctx_cap, model%hp%n_ctx)
+    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, ctx_cap, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    call ft_workspace_init(ws, model%hp, st, ctx_cap)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+
+    d = model%hp%n_embd
+    allocate (all_embs(d, n_texts))
+    write (output_unit, '(a)') repeat("=", 78)
+    write (output_unit, '(a)') "FORTRANSFORMER HIDDEN-STATE EMBEDDINGS (L2-NORMALIZED)"
+    write (output_unit, '(a)') repeat("=", 78)
+    write (output_unit, '(a,a,a,i0)') "  model          ", trim(model%hp%name), "   dim=", d
+    do t = 1, n_texts
+      call get_arg_alloc(idx + t, txt)
+      call ft_tokenizer_encode(model%tok, txt, model%tok%add_bos_default, .false., ids, st)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+      call ft_eval_embed(model, kv, ws, ids, emb, st, &
+                         pool_mean=pool_mean, use_opt=use_opt, use_par=use_par, deterministic=use_det)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+      all_embs(:, t) = emb
+      write (output_unit, '(a,i0,a,i0,a,a)') "  [", t, "] tokens=", size(ids), "  text: ", txt
+      write (output_unit, '(a,6(f8.4,1x))') "      first6: ", emb(1:min(6, d))
+      deallocate (ids, emb)
+    end do
+
+    if (n_texts >= 2) then
+      write (output_unit, '(a)') repeat("-", 78)
+      write (output_unit, '(a)') "  PAIRWISE COSINE SIMILARITY"
+      do t = 1, n_texts
+        write (output_unit, '(a,i2,a)', advance='no') "  [", t, "]"
+        do j = 1, n_texts
+          write (output_unit, '(2x,f7.4)', advance='no') &
+            ft_cosine_sim_f32(all_embs(:, t), all_embs(:, j), d)
+        end do
+        write (output_unit, '(a)') ""
+      end do
+    end if
+    write (output_unit, '(a)') repeat("=", 78)
+
+    deallocate (all_embs)
+    call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(model)
+  end subroutine run_embed_cmd
+
+  subroutine run_diff_cmd(total_args)
+    integer, intent(in) :: total_args
+    integer :: idx, ctx_cap, kv_type, ios
+    logical :: use_opt, use_par, use_det
+    character(len=:), allocatable :: a, v, path_a, path_b, prompt_text
+    type(ft_model_t) :: ma, mb
+    type(ft_kv_cache_t) :: kva, kvb
+    type(ft_workspace_t) :: wsa, wsb
+    type(ft_diff_result_t) :: dres
+    type(ft_status_t) :: st
+    integer(int32), allocatable :: ids_a(:), ids_b(:)
+    integer(int64) :: c0, c1, crate
+    real(real64) :: ta, tb
+
+    ctx_cap = 2048
+    kv_type = FT_KV_F32
+    use_opt = .false.; use_par = .false.; use_det = .false.
+    idx = 2
+    do while (idx <= total_args)
+      call get_arg_alloc(idx, a)
+      if (a == "--ctx" .and. idx + 1 <= total_args) then
+        call get_arg_alloc(idx + 1, v)
+        read (v, *, iostat=ios) ctx_cap
+        if (ios /= 0 .or. ctx_cap < 1) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--kv-f16") then
+        kv_type = FT_KV_F16; idx = idx + 1
+      else if (a == "--opt") then
+        use_opt = .true.; use_par = .false.; idx = idx + 1
+      else if (a == "--par") then
+        use_par = .true.; use_opt = .false.; idx = idx + 1
+      else if (a == "--deterministic") then
+        use_det = .true.; idx = idx + 1
+      else
+        exit
+      end if
+    end do
+
+    if (idx + 2 /= total_args) call print_usage_and_fail()
+    call get_arg_alloc(idx, path_a)
+    call get_arg_alloc(idx + 1, path_b)
+    call get_arg_alloc(idx + 2, prompt_text)
+
+    call ft_model_load(path_a, ma, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    call ft_model_load(path_b, mb, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    if (ma%hp%n_vocab /= mb%hp%n_vocab) then
+      write (error_unit, '(a)') "error: models have different vocab sizes; cannot diff logits"
+      stop 1
+    end if
+
+    call ft_tokenizer_encode(ma%tok, prompt_text, ma%tok%add_bos_default, .false., ids_a, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    call ft_tokenizer_encode(mb%tok, prompt_text, mb%tok%add_bos_default, .false., ids_b, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    if (size(ids_a) /= size(ids_b) .or. any(ids_a /= ids_b)) then
+      write (error_unit, '(a)') "error: tokenizers produced different token IDs for prompt"
+      stop 1
+    end if
+
+    call ft_kv_cache_init(kva, ma%hp%n_layers, ma%hp%n_kv_heads, ma%hp%d_head, &
+                          min(ctx_cap, ma%hp%n_ctx), st, kv_type)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    call ft_workspace_init(wsa, ma%hp, st, min(ctx_cap, ma%hp%n_ctx))
+    if (.not. ft_is_ok(st)) call fail_status(st)
+
+    call ft_kv_cache_init(kvb, mb%hp%n_layers, mb%hp%n_kv_heads, mb%hp%d_head, &
+                          min(ctx_cap, mb%hp%n_ctx), st, kv_type)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    call ft_workspace_init(wsb, mb%hp, st, min(ctx_cap, mb%hp%n_ctx))
+    if (.not. ft_is_ok(st)) call fail_status(st)
+
+    call system_clock(c0, crate)
+    call ft_prefill_ref(ma, kva, wsa, ids_a, st, use_opt=use_opt, use_par=use_par, deterministic=use_det)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    call system_clock(c1)
+    ta = 0.0_real64
+    if (crate > 0_int64 .and. c1 > c0) ta = real(c1 - c0, real64) / real(crate, real64)
+
+    call system_clock(c0)
+    call ft_prefill_ref(mb, kvb, wsb, ids_b, st, use_opt=use_opt, use_par=use_par, deterministic=use_det)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    call system_clock(c1)
+    tb = 0.0_real64
+    if (crate > 0_int64 .and. c1 > c0) tb = real(c1 - c0, real64) / real(crate, real64)
+
+    call ft_eval_diff_logits(wsa%logits, wsb%logits, ma%hp%n_vocab, ta, tb, dres, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    call ft_print_diff_report(path_a, path_b, ma%tok, dres, output_unit)
+
+    deallocate (ids_a, ids_b)
+    call ft_workspace_free(wsa); call ft_workspace_free(wsb)
+    call ft_kv_cache_free(kva); call ft_kv_cache_free(kvb)
+    call ft_model_free(ma); call ft_model_free(mb)
+  end subroutine run_diff_cmd
+
+  subroutine read_entire_file(path, text, st)
+    character(len=*), intent(in) :: path
+    character(len=:), allocatable, intent(out) :: text
+    type(ft_status_t), intent(out) :: st
+    integer :: u, ios
+    integer(int64) :: fsz
+
+    st%code = 0_int32; st%message = ""
+    inquire (file=path, size=fsz, iostat=ios)
+    if (ios /= 0 .or. fsz < 0_int64) then
+      st%code = 1_int32; st%message = "cannot stat file: " // trim(path)
+      allocate (character(len=0) :: text)
+      return
+    end if
+    allocate (character(len=int(fsz)) :: text)
+    if (fsz == 0_int64) return
+    open (newunit=u, file=path, access="stream", form="unformatted", &
+          status="old", action="read", iostat=ios)
+    if (ios /= 0) then
+      st%code = 1_int32; st%message = "cannot open file: " // trim(path)
+      return
+    end if
+    read (u, iostat=ios) text
+    close (u)
+    if (ios /= 0) then
+      st%code = 1_int32; st%message = "failed reading file: " // trim(path)
+    end if
+  end subroutine read_entire_file
+
   subroutine fail_status(st)
     type(ft_status_t), intent(in) :: st
 
@@ -1353,7 +1795,7 @@ contains
 
   subroutine print_usage_and_fail()
     write (error_unit, '(a)') &
-      "usage: fortransformer info|tokenize|run|chat|bench [options] <model.gguf> [text]"
+      "usage: fortransformer info|tokenize|run|chat|bench|ppl|probs|embed|diff|doctor [options]"
     stop 2
   end subroutine print_usage_and_fail
 

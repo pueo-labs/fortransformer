@@ -46,6 +46,8 @@ Compiled from **100% unchanged standard Fortran 2018 source** using compile-only
 | `qwen2.5-0.5b-instruct-q4_k_m.gguf` | 392.4 | 2.52 | **45.0 +- 9.3** | **23.3 +- 4.5** | 17.69 / **9.17** | **+42.1%** (`16.4 -> 23.3`) | PASS (T0) |
 | `Qwen3-0.6B-Q4_K_M.gguf` | 393.7 | 2.99 | **20.7 +- 0.7** | **19.8 +- 0.3** | 8.32 / **7.98** | **+69.2%** (`11.7 -> 19.8`, `4.0` at 1T) | PASS (T0) |
 | `Qwen3-0.6B-Q8_0.gguf` | 637.5 | 1.87 | **127.2 +- 4.6** | **29.7 +- 1.1** | 82.00 / **19.17** | **+6.8%** (`27.8 -> 29.7`, `4.6x pp`) | PASS (T0) |
+| `Qwen3-1.7B-Q4_K_M.gguf` (Dec 3, 2026, 2.03B) | 1101.5 | 3.10 | **8.1 +- 0.2** | **9.8 +- 0.1** | 8.97 / **10.91** | `flang 23` 16T (`Q4_K`/`Q6_K`) | PASS (T3; `pos=0` & `l0..5` exact) |
+| `SwitchXL-Think-SmolLM3-3B.Q4_K_M.gguf` (Dec 5, 2026, 3.08B NoPE) | 1907.5 | 3.22 | **3.7 +- 0.5** | **5.0 +- 1.2** | 7.12 / **9.52** | `flang 23` 16T (`smollm3` NoPE) | PASS (16/16 exact vs R2) |
 
 **Scaling progression on `Qwen3-0.6B-Q4_K_M` (`flang 23.1.7`, `pp32` / `tg32`):** `1T = 3.8 / 4.0`, `4T = 10.4 / 11.7`, `8T = 16.6 / 17.0`, `16T = 20.7 / 19.8 tok/s` (`5.0x` multi-core scaling on top of the `2.1x` single-core SIMD lift).
 
@@ -75,6 +77,33 @@ Running `--par --deterministic --chat chatml --temp 0 --repeat-penalty 1.0 --max
 - `flang 23.1.7` (`1` thread): **100% byte-identical** to `gfortran 16.2.0`
 - `flang 23.1.7` (`16` threads, `-fdo-concurrent-to-openmp=host`): **100% byte-identical** to `1` thread and `gfortran 16.2.0`
 - `llama.cpp` `b13043` R2 (`1` thread, `-fa off`, F32 KV): **100% exact 32-token match**
+
+### 2.5 Pure-Fortran Math and AI Workbench evaluations (`ppl`, `diff`, `probs --logit-lens`, `embed`)
+
+All metrics below were measured natively using `fortransformer`'s 100% standard Fortran 2018 workbench (`src/verify/ft_eval.f90`, zero Python or external scripts) on Ryzen 9 5950X (`flang 23.1.7`, 16T):
+
+**Perplexity (`fortransformer ppl --par`) on a shared 327-byte technical Fortran prose passage:**
+
+| Model | Mode / KV | Eval tokens | Perplexity | Mean NLL (nats) | Bits/byte (BPB) | Top-1 acc | Top-5 acc |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `Qwen3-1.7B-Q4_K_M.gguf` (2.03B) | `par-dc` (F32 KV) | 63 | **26.1846** | **3.26517** | **0.90756** | **50.79%** | **68.25%** |
+| `Qwen3-0.6B-Q8_0.gguf` (0.60B) | `par-dc` (F32 KV) | 63 | 28.7475 | 3.35855 | 0.93351 | 47.62% | 63.49% |
+| `Qwen3-0.6B-Q8_0.gguf` (0.60B) | `par-dc+kv-f16` (2.0x KV savings) | 63 | 28.8753 | 3.36299 | 0.93474 | 49.21% | 63.49% |
+| `Qwen3-0.6B-Q4_K_M.gguf` (0.60B) | `par-dc` (F32 KV) | 63 | 33.0174 | 3.49704 | 0.97200 | 47.62% | 66.67% |
+| `SwitchXL-Think-SmolLM3-3B.Q4_K_M.gguf` (3.08B RL reasoning) | `par-dc` (F32 KV) | 62 | 310.6419 | 5.73864 | 1.56974 | 32.26% | 56.45% |
+
+*(Note: `SwitchXL-Think-SmolLM3-3B` is RL-tuned to emit `<think><english>` reasoning headers, hence higher raw un-templated prose NLL while still matching `llama.cpp` R2 16/16 on greedy continuation.)*
+
+**Model-vs-model live logit diff (`fortransformer diff --par` on `"The capital of France is"`):**
+- `Qwen3-0.6B-Q8_0` vs `Qwen3-0.6B-Q4_K_M` (`151,936` vocab): `max|d| = 2.2709`, `RMS = 0.4506`, `1 - cos = 6.82e-03`, `KL(Q8||Q4) = 3.144e-02`, `KL(Q4||Q8) = 3.554e-02`, symmetric `JS = 8.175e-03`, `top1 = MATCH ('Paris', id=12095)`, `top5_overlap = 3/5`, `margin Q8=3.291 vs Q4=3.191`.
+
+**Layer-by-layer Logit Lens (`fortransformer probs --par --logit-lens` on `Qwen3-0.6B-Q8_0`, `"The capital of France is"`):**
+- Final distribution: `H = 3.3312 bits`, `2^H = 10.06`, `top1 = 'Paris'` (`66.16%`, `logit = 17.398`, `margin = 3.291`).
+- Residual-stream evolution: Layers 1-22 predict generic syntactic placeholders (`'only'`, `'not'`, `'a'`, `'____'`, `KL = 3.21 - 14.50`); the factual answer crystallizes cleanly at **Layer 23** (`'Paris'` at `60.86%`, `KL = 0.925`), peaks at **Layer 26** (`96.57%`, `H = 0.431 bits`), and calibrates to `66.16%` at Layer 28 (`KL = 0.0000E+00`).
+
+**Hidden-state embeddings (`fortransformer embed --par --pooling mean` on `Qwen3-0.6B-Q8_0`, `dim=1024`):**
+- Cosine similarity(`"Fortran numerical linear algebra"`, `"Matrix multiplication in scientific computing"`) = **`0.8160`**.
+- Cosine similarity(`"Fortran numerical linear algebra"`, `"Chocolate cake baking recipe"`) = **`0.5946`**.
 
 ## 3. Live CI offline baseline (GCC 16.2.0 & LLVM flang 23.1.7)
 
