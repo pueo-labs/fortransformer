@@ -209,17 +209,20 @@ contains
   !> K8: Build single-position RoPE cos/sin table using llama.cpp's exact iterative
   !> multiplication theta *= theta_scale (ops.cpp:6335-6352, :6503).
   !> pos0 is 0-based position; cs and sn have length >= n_rot / 2.
-  pure subroutine ft_rope_table_ref(cs, sn, pos0, n_rot, freq_base)
+  pure subroutine ft_rope_table_ref(cs, sn, pos0, n_rot, freq_base, freq_scale)
     real(real32), contiguous, intent(out) :: cs(:), sn(:)
     integer, intent(in) :: pos0, n_rot
     real(real32), intent(in) :: freq_base
-    real(real32) :: theta, theta_scale
+    real(real32), intent(in), optional :: freq_scale
+    real(real32) :: theta, theta_scale, fs
     integer :: k, n_pairs
 
     if (n_rot < 2) return
+    fs = 1.0_real32
+    if (present(freq_scale)) fs = freq_scale
     n_pairs = n_rot / 2
     theta_scale = freq_base ** (-2.0_real32 / real(n_rot, real32))
-    theta = real(pos0, real32)
+    theta = real(pos0, real32) * fs
     do k = 1, n_pairs
       cs(k) = cos(theta)
       sn(k) = sin(theta)
@@ -369,18 +372,22 @@ contains
   !> Zero array temporaries: indexes k_layer and v_layer directly.
   pure subroutine ft_attention_gqa_f32_ref(out_vec, q_vec, k_layer, v_layer, &
                                            n_pos, n_heads, n_kv_heads, d_h, &
-                                           scores, probs)
+                                           scores, probs, win_start)
     integer, intent(in) :: n_pos, n_heads, n_kv_heads, d_h
     real(real32), contiguous, intent(out) :: out_vec(:)
     real(real32), contiguous, intent(in) :: q_vec(:)
     real(real32), contiguous, intent(in) :: k_layer(:, :, :)
     real(real32), contiguous, intent(in) :: v_layer(:, :, :)
     real(real32), contiguous, intent(inout) :: scores(:), probs(:)
+    integer, intent(in), optional :: win_start
     real(real64) :: acc
     real(real32) :: scale_val, prod
-    integer :: h, kv_h, g_ratio, t, c, base
+    integer :: h, kv_h, g_ratio, t, c, base, t0, n_win
 
     if (n_pos <= 0 .or. n_heads <= 0 .or. n_kv_heads <= 0 .or. d_h <= 0) return
+    t0 = 1
+    if (present(win_start)) t0 = max(1, min(n_pos, win_start))
+    n_win = n_pos - t0 + 1
     g_ratio = n_heads / n_kv_heads
     scale_val = 1.0_real32 / sqrt(real(d_h, real32))
 
@@ -388,21 +395,21 @@ contains
       kv_h = (h - 1) / g_ratio + 1
       base = (h - 1) * d_h
 
-      do t = 1, n_pos
+      do t = t0, n_pos
         acc = 0.0_real64
         do c = 1, d_h
           prod = q_vec(base + c) * k_layer(c, kv_h, t)
           acc = acc + real(prod, real64)
         end do
-        scores(t) = real(acc, real32) * scale_val
+        scores(t - t0 + 1) = real(acc, real32) * scale_val
       end do
 
-      call ft_softmax_f32_ref(probs, scores, n_pos)
+      call ft_softmax_f32_ref(probs, scores, n_win)
 
       do c = 1, d_h
         acc = 0.0_real64
-        do t = 1, n_pos
-          prod = v_layer(c, kv_h, t) * probs(t)
+        do t = t0, n_pos
+          prod = v_layer(c, kv_h, t) * probs(t - t0 + 1)
           acc = acc + real(prod, real64)
         end do
         out_vec(base + c) = real(acc, real32)
@@ -415,19 +422,23 @@ contains
   !> stored as raw 16-bit bit patterns in int16. Zero array temporaries.
   pure subroutine ft_attention_gqa_f16kv_ref(out_vec, q_vec, k_layer_f16, v_layer_f16, &
                                              n_pos, n_heads, n_kv_heads, d_h, &
-                                             scores, probs)
+                                             scores, probs, win_start)
     integer, intent(in) :: n_pos, n_heads, n_kv_heads, d_h
     real(real32), contiguous, intent(out) :: out_vec(:)
     real(real32), contiguous, intent(in) :: q_vec(:)
     integer(int16), contiguous, intent(in) :: k_layer_f16(:, :, :)
     integer(int16), contiguous, intent(in) :: v_layer_f16(:, :, :)
     real(real32), contiguous, intent(inout) :: scores(:), probs(:)
+    integer, intent(in), optional :: win_start
     real(real64) :: acc
     real(real32) :: scale_val, prod, kv_val
-    integer :: h, kv_h, g_ratio, t, c, base
+    integer :: h, kv_h, g_ratio, t, c, base, t0, n_win
     integer(int32) :: bits16
 
     if (n_pos <= 0 .or. n_heads <= 0 .or. n_kv_heads <= 0 .or. d_h <= 0) return
+    t0 = 1
+    if (present(win_start)) t0 = max(1, min(n_pos, win_start))
+    n_win = n_pos - t0 + 1
     g_ratio = n_heads / n_kv_heads
     scale_val = 1.0_real32 / sqrt(real(d_h, real32))
 
@@ -435,7 +446,7 @@ contains
       kv_h = (h - 1) / g_ratio + 1
       base = (h - 1) * d_h
 
-      do t = 1, n_pos
+      do t = t0, n_pos
         acc = 0.0_real64
         do c = 1, d_h
           bits16 = iand(int(k_layer_f16(c, kv_h, t), int32), 65535_int32)
@@ -443,17 +454,17 @@ contains
           prod = q_vec(base + c) * kv_val
           acc = acc + real(prod, real64)
         end do
-        scores(t) = real(acc, real32) * scale_val
+        scores(t - t0 + 1) = real(acc, real32) * scale_val
       end do
 
-      call ft_softmax_f32_ref(probs, scores, n_pos)
+      call ft_softmax_f32_ref(probs, scores, n_win)
 
       do c = 1, d_h
         acc = 0.0_real64
-        do t = 1, n_pos
+        do t = t0, n_pos
           bits16 = iand(int(v_layer_f16(c, kv_h, t), int32), 65535_int32)
           kv_val = ft_f16_bits_to_f32_fast(bits16)
-          prod = kv_val * probs(t)
+          prod = kv_val * probs(t - t0 + 1)
           acc = acc + real(prod, real64)
         end do
         out_vec(base + c) = real(acc, real32)

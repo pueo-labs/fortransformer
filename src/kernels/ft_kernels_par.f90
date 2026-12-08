@@ -618,37 +618,42 @@ contains
   !> Uses a 2D per-head scratch matrix scores_2d(n_ctx, n_heads) / probs_2d(n_ctx, n_heads)
   !> so heads never alias and produce BIT-IDENTICAL output to ft_attention_gqa_f32_ref!
   pure subroutine ft_attention_gqa_f32_dc(out, q, k_layer, v_layer, n_pos, &
-                                          n_heads, n_kv_heads, d_h, scores_2d, probs_2d)
+                                          n_heads, n_kv_heads, d_h, scores_2d, probs_2d, &
+                                          win_start)
     real(real32), contiguous, intent(out) :: out(:)
     real(real32), contiguous, intent(in) :: q(:), k_layer(:, :, :), v_layer(:, :, :)
     integer, intent(in) :: n_pos, n_heads, n_kv_heads, d_h
     real(real32), contiguous, intent(inout) :: scores_2d(:, :), probs_2d(:, :)
-    integer :: group_size, h, kv_h, q_off, t, i, n4
+    integer, intent(in), optional :: win_start
+    integer :: group_size, h, kv_h, q_off, t, i, t0, n_win, n4
     real(real32) :: inv_sqrt_d, vmax, inv_sum, v0, v1, v2, v3, p01, p23, prod
     real(real64) :: acc, sum_d
 
+    t0 = 1
+    if (present(win_start)) t0 = max(1, min(n_pos, win_start))
+    n_win = n_pos - t0 + 1
     group_size = n_heads / n_kv_heads
     inv_sqrt_d = 1.0_real32 / sqrt(real(d_h, real32))
-    n4 = n_pos - mod(n_pos, 4)
+    n4 = n_win - mod(n_win, 4)
 
     do concurrent (h = 1:n_heads) default(none) &
         shared(out, q, k_layer, v_layer, scores_2d, probs_2d, &
-               n_pos, n4, d_h, group_size, inv_sqrt_d) &
+               n_pos, t0, n_win, n4, d_h, group_size, inv_sqrt_d) &
         local(kv_h, q_off, t, i, acc, vmax, sum_d, inv_sum, v0, v1, v2, v3, p01, p23, prod)
       kv_h  = (h - 1) / group_size + 1
       q_off = (h - 1) * d_h
 
-      do t = 1, n_pos
+      do t = t0, n_pos
         acc = 0.0_real64
         do i = 1, d_h
           prod = q(q_off + i) * k_layer(i, kv_h, t)
           acc = acc + real(prod, real64)
         end do
-        scores_2d(t, h) = real(acc, real32) * inv_sqrt_d
+        scores_2d(t - t0 + 1, h) = real(acc, real32) * inv_sqrt_d
       end do
 
       vmax = scores_2d(1, h)
-      do t = 2, n_pos
+      do t = 2, n_win
         if (scores_2d(t, h) > vmax) vmax = scores_2d(t, h)
       end do
 
@@ -666,21 +671,21 @@ contains
         p23 = v2 + v3
         sum_d = sum_d + real(p01 + p23, real64)
       end do
-      do t = n4 + 1, n_pos
+      do t = n4 + 1, n_win
         v0 = exp(scores_2d(t, h) - vmax)
         probs_2d(t, h) = v0
         sum_d = sum_d + real(v0, real64)
       end do
 
       inv_sum = real(1.0_real64 / sum_d, real32)
-      do t = 1, n_pos
+      do t = 1, n_win
         probs_2d(t, h) = probs_2d(t, h) * inv_sum
       end do
 
       do i = 1, d_h
         acc = 0.0_real64
-        do t = 1, n_pos
-          prod = v_layer(i, kv_h, t) * probs_2d(t, h)
+        do t = t0, n_pos
+          prod = v_layer(i, kv_h, t) * probs_2d(t - t0 + 1, h)
           acc = acc + real(prod, real64)
         end do
         out(q_off + i) = real(acc, real32)
@@ -691,30 +696,35 @@ contains
   !> Head-parallel causal GQA attention reading binary16 KV cache via the 65,536-entry
   !> F16 LUT (bit-identical to ft_attention_gqa_f16kv_ref).
   pure subroutine ft_attention_gqa_f16kv_dc(out, q, k_layer_f16, v_layer_f16, n_pos, &
-                                            n_heads, n_kv_heads, d_h, scores_2d, probs_2d)
+                                            n_heads, n_kv_heads, d_h, scores_2d, probs_2d, &
+                                            win_start)
     real(real32), contiguous, intent(out) :: out(:)
     real(real32), contiguous, intent(in) :: q(:)
     integer(int16), contiguous, intent(in) :: k_layer_f16(:, :, :), v_layer_f16(:, :, :)
     integer, intent(in) :: n_pos, n_heads, n_kv_heads, d_h
     real(real32), contiguous, intent(inout) :: scores_2d(:, :), probs_2d(:, :)
-    integer :: group_size, h, kv_h, q_off, t, i, n4
+    integer, intent(in), optional :: win_start
+    integer :: group_size, h, kv_h, q_off, t, i, t0, n_win, n4
     integer(int32) :: bits16
     real(real32) :: inv_sqrt_d, vmax, inv_sum, v0, v1, v2, v3, p01, p23, prod, kv_val
     real(real64) :: acc, sum_d
 
+    t0 = 1
+    if (present(win_start)) t0 = max(1, min(n_pos, win_start))
+    n_win = n_pos - t0 + 1
     group_size = n_heads / n_kv_heads
     inv_sqrt_d = 1.0_real32 / sqrt(real(d_h, real32))
-    n4 = n_pos - mod(n_pos, 4)
+    n4 = n_win - mod(n_win, 4)
 
     do concurrent (h = 1:n_heads) default(none) &
         shared(out, q, k_layer_f16, v_layer_f16, scores_2d, probs_2d, &
-               n_pos, n4, d_h, group_size, inv_sqrt_d) &
+               n_pos, t0, n_win, n4, d_h, group_size, inv_sqrt_d) &
         local(kv_h, q_off, t, i, bits16, kv_val, acc, vmax, sum_d, inv_sum, &
               v0, v1, v2, v3, p01, p23, prod)
       kv_h  = (h - 1) / group_size + 1
       q_off = (h - 1) * d_h
 
-      do t = 1, n_pos
+      do t = t0, n_pos
         acc = 0.0_real64
         do i = 1, d_h
           bits16 = iand(int(k_layer_f16(i, kv_h, t), int32), 65535_int32)
@@ -722,11 +732,11 @@ contains
           prod = q(q_off + i) * kv_val
           acc = acc + real(prod, real64)
         end do
-        scores_2d(t, h) = real(acc, real32) * inv_sqrt_d
+        scores_2d(t - t0 + 1, h) = real(acc, real32) * inv_sqrt_d
       end do
 
       vmax = scores_2d(1, h)
-      do t = 2, n_pos
+      do t = 2, n_win
         if (scores_2d(t, h) > vmax) vmax = scores_2d(t, h)
       end do
 
@@ -744,23 +754,23 @@ contains
         p23 = v2 + v3
         sum_d = sum_d + real(p01 + p23, real64)
       end do
-      do t = n4 + 1, n_pos
+      do t = n4 + 1, n_win
         v0 = exp(scores_2d(t, h) - vmax)
         probs_2d(t, h) = v0
         sum_d = sum_d + real(v0, real64)
       end do
 
       inv_sum = real(1.0_real64 / sum_d, real32)
-      do t = 1, n_pos
+      do t = 1, n_win
         probs_2d(t, h) = probs_2d(t, h) * inv_sum
       end do
 
       do i = 1, d_h
         acc = 0.0_real64
-        do t = 1, n_pos
+        do t = t0, n_pos
           bits16 = iand(int(v_layer_f16(i, kv_h, t), int32), 65535_int32)
           kv_val = ft_f16_bits_to_f32_fast(bits16)
-          prod = kv_val * probs_2d(t, h)
+          prod = kv_val * probs_2d(t - t0 + 1, h)
           acc = acc + real(prod, real64)
         end do
         out(q_off + i) = real(acc, real32)

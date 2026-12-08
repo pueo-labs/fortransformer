@@ -14,26 +14,30 @@ module ft_sampler
   public :: ft_sampler_params_t, ft_sampler_default, ft_sample_next_token
 
   type :: ft_sampler_params_t
-    real(real32) :: temperature = 0.0_real32     ! <= 0 means exact greedy argmax
-    integer      :: top_k = 40                   ! 0 or >= V disables top-k
-    real(real32) :: top_p = 0.95_real32          ! (0, 1]; 1.0 disables nucleus
-    real(real32) :: min_p = 0.0_real32           ! [0, 1]; 0.0 disables min-p
-    real(real32) :: repeat_penalty = 1.0_real32  ! 1.0 disables penalty
+    real(real32) :: temperature = 0.0_real32       ! <= 0 means exact greedy argmax
+    integer      :: top_k = 40                     ! 0 or >= V disables top-k
+    real(real32) :: top_p = 0.95_real32            ! (0, 1]; 1.0 disables nucleus
+    real(real32) :: min_p = 0.0_real32             ! [0, 1]; 0.0 disables min-p
+    real(real32) :: repeat_penalty = 1.0_real32    ! 1.0 disables multiplicative penalty
+    real(real32) :: presence_penalty = 0.0_real32  ! 0.0 disables additive presence penalty
+    real(real32) :: frequency_penalty = 0.0_real32 ! 0.0 disables count-scaled frequency penalty
     integer      :: repeat_last_n = 64
-    logical      :: use_gumbel = .false.         ! false = inverse-CDF, true = Gumbel-max
+    logical      :: use_gumbel = .false.           ! false = inverse-CDF, true = Gumbel-max
   end type ft_sampler_params_t
 
 contains
 
   pure function ft_sampler_default() result(p)
     type(ft_sampler_params_t) :: p
-    p%temperature    = 0.0_real32
-    p%top_k          = 40
-    p%top_p          = 0.95_real32
-    p%min_p          = 0.0_real32
-    p%repeat_penalty = 1.0_real32
-    p%repeat_last_n  = 64
-    p%use_gumbel     = .false.
+    p%temperature       = 0.0_real32
+    p%top_k             = 40
+    p%top_p             = 0.95_real32
+    p%min_p             = 0.0_real32
+    p%repeat_penalty    = 1.0_real32
+    p%presence_penalty  = 0.0_real32
+    p%frequency_penalty = 0.0_real32
+    p%repeat_last_n     = 64
+    p%use_gumbel        = .false.
   end function ft_sampler_default
 
   !> Stable bottom-up merge sort of 1-based token indices by (probs DESC, id ASC).
@@ -128,6 +132,11 @@ contains
       status = ft_status_err(FT_ERR_INVALID_ARG, "repeat_penalty must be finite and > 0")
       return
     end if
+    if (.not. ieee_is_finite(params%presence_penalty) .or. &
+        .not. ieee_is_finite(params%frequency_penalty)) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "presence_penalty and frequency_penalty must be finite")
+      return
+    end if
 
     allocate (work(n_vocab))
     has_finite = .false.
@@ -146,8 +155,10 @@ contains
       return
     end if
 
-    ! Apply repetition penalty on distinct tokens within recent window
-    if (abs(params%repeat_penalty - 1.0_real32) > 0.0_real32 .and. &
+    ! Apply repetition, presence, and frequency penalties within recent window
+    if ((abs(params%repeat_penalty - 1.0_real32) > 0.0_real32 .or. &
+         abs(params%presence_penalty) > 0.0_real32 .or. &
+         abs(params%frequency_penalty) > 0.0_real32) .and. &
         present(recent_ids) .and. present(n_recent)) then
       n_rec = min(n_recent, size(recent_ids))
       if (n_rec > 0 .and. params%repeat_last_n > 0) then
@@ -158,13 +169,28 @@ contains
           rid = recent_ids(i)
           if (rid >= 0_int32 .and. int(rid) < n_vocab) then
             t1 = int(rid) + 1
-            if (idx(t1) == 0_int32) then
-              idx(t1) = 1_int32
-              if (work(t1) > 0.0_real32) then
-                work(t1) = work(t1) / params%repeat_penalty
-              else
-                work(t1) = work(t1) * params%repeat_penalty
+            idx(t1) = idx(t1) + 1_int32
+          end if
+        end do
+        do i = start_rec, n_rec
+          rid = recent_ids(i)
+          if (rid >= 0_int32 .and. int(rid) < n_vocab) then
+            t1 = int(rid) + 1
+            if (idx(t1) > 0_int32) then
+              if (abs(params%repeat_penalty - 1.0_real32) > 0.0_real32) then
+                if (work(t1) > 0.0_real32) then
+                  work(t1) = work(t1) / params%repeat_penalty
+                else
+                  work(t1) = work(t1) * params%repeat_penalty
+                end if
               end if
+              if (abs(params%presence_penalty) > 0.0_real32) then
+                work(t1) = work(t1) - params%presence_penalty
+              end if
+              if (abs(params%frequency_penalty) > 0.0_real32) then
+                work(t1) = work(t1) - params%frequency_penalty * real(idx(t1), real32)
+              end if
+              idx(t1) = 0_int32
             end if
           end if
         end do

@@ -2,7 +2,7 @@
 
 A transformer inference engine written in 100% standard Fortran: a deeply crafted passion project built to honor seven decades of numerical Fortran with a modern take. Verified against llama.cpp, run on every CPU and GPU its compilers can target, and kept small enough to read end to end.
 
-**Status: Release candidate (`1.0.0-rc1`): full CPU engine, reusable `fpm` library, multi-core `do concurrent`, and pinned `llama.cpp` oracle verification complete.** Built in 100% standard Fortran 2018 with zero external dependencies, zero C, and zero OpenMP pragmas in source: GGUF v3 LE/BE & split inspector with `quant_mix` (`info`), SentencePiece & Byte-level BPE tokenizers with QoL utilities (`tokenize --ids|--count|--decode|--vocab|--file`), ChatML & Llama-3 templates, **Llama, Qwen2, and Qwen3 (per-head QK-Norm)** inference across `F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q5_0`, `Q4_K`, `Q5_K`, and `Q6_K` weights with `F32` or `F16` KV cache (`--kv-f16`) and configurable `--ctx`, T2/T0-verified optimized (`--opt`) and multi-core `do concurrent` (`--par`) kernels, K18 roofline & KL-divergence benchmark suite (`bench --compare`), `xoshiro128**` RNG and K14 sampling (`run`, interactive `chat`, `--plain`), and `<= 1 ulp` portable `exp` (`--deterministic`). Verified offline in CI and live against pinned `llama.cpp` `b13043` R2 across 7 real open-weight GGUFs (`stories260K` through `Qwen3-0.6B`) on both `gfortran 16.2.0` and LLVM `flang 23.1.7` (1 to 16 threads). GPU offload spikes (Wave 10: `#13`, `#14`, `#15`) and package publishing (`#35`) remain open; see [ROADMAP.md](ROADMAP.md), [docs/parity.md](docs/parity.md), and [docs/benchmarks.md](docs/benchmarks.md).
+**Status: Release candidate (`1.0.0-rc1`): full CPU engine, reusable `fpm` library, multi-core `do concurrent`, and pinned `llama.cpp` oracle verification complete.** Built in 100% standard Fortran 2018 with zero external dependencies, zero C, and zero OpenMP pragmas in source: GGUF v3 LE/BE & multi-shard split loader/inspector with `quant_mix` and pure-Fortran SHA-256 (`info --sha256`), SentencePiece & Byte-level BPE tokenizers with QoL utilities (`tokenize --ids|--count|--decode|--vocab|--file`), auto-detected ChatML & Llama-3 templates (`--chat auto`, `--no-think`), **Llama, Qwen2, Qwen3 (QK-Norm), SmolLM3 (NoPE), and OLMo-2/3 (post-norm + SWA)** inference across `F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q5_0`, `Q4_K`, `Q5_K`, and `Q6_K` weights with `F32`/`F16` KV cache (`--kv-f16`) and SHA-256-verified binary KV snapshots (`--save-kv`/`--load-kv`), T2/T0-verified optimized (`--opt`) and multi-core `do concurrent` (`--par`) kernels, K18 roofline & KL-divergence benchmark suite (`bench --compare`), `xoshiro128**` RNG and K14 sampling (presence/frequency/repeat penalties, stop sequences, live token streaming, TTFT telemetry, multi-turn REPL `chat` with KV prefix reuse and `/help` `/stats` `/kv` `/reset` `/save`, `--plain`), and `<= 1 ulp` portable `exp` (`--deterministic`). Verified offline in CI and live against pinned `llama.cpp` `b13043` R2 across 7 real open-weight GGUFs (`stories260K` through `Qwen3-0.6B`) on both `gfortran 16.2.0` and LLVM `flang 23.1.7` (1 to 16 threads). GPU offload spikes (Wave 10: `#13`, `#14`, `#15`) and package publishing (`#35`) remain open; see [ROADMAP.md](ROADMAP.md), [docs/parity.md](docs/parity.md), and [docs/benchmarks.md](docs/benchmarks.md).
 
 ```
 > be FORTRAN
@@ -138,12 +138,12 @@ fpm run
 CLI subcommands (all 100% offline, zero network calls):
 
 ```
-fortransformer info [--split] <model.gguf>
+fortransformer info [--split] [--sha256] <model.gguf>
 fortransformer tokenize [--bos|--no-bos] [--special] [--ids|--count] [--file] <model.gguf> <text|file>
 fortransformer tokenize --decode [--special] <model.gguf> <id1,id2,...>
 fortransformer tokenize --vocab <model.gguf> <id|substring>
-fortransformer run [--max-tokens N] [--ctx C] [--temp T] [--seed S] [--kv-f16] [--opt|--par] [--deterministic] [--plain] <model.gguf> <prompt>
-fortransformer chat [--chat chatml|llama3] [--system MSG] [--ctx C] [--temp T] [--seed S] [--plain] <model.gguf>
+fortransformer run [--max-tokens N] [--ctx C] [--temp T] [--seed S] [--chat auto|chatml|llama3] [--no-think] [--stop S] [--presence-penalty P] [--frequency-penalty F] [--save-kv F] [--load-kv F] [--kv-f16] [--opt|--par] [--deterministic] [--plain] <model.gguf> <prompt>
+fortransformer chat [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--ctx C] [--temp T] [--seed S] [--kv-f16] [--opt|--par] [--plain] <model.gguf>
 fortransformer bench [--pp N] [--tg M] [--reps R] [--kv-f16] [--opt|--par|--compare] <model.gguf>
 ```
 

@@ -35,6 +35,7 @@ module ft_fixture_gen
             ft_gen_synthetic_split_pair, ft_gen_synthetic_spm_gguf, &
             ft_gen_synthetic_bpe_gguf, ft_gen_synthetic_qwen2_gguf, &
             ft_gen_synthetic_llama_f32_gguf, ft_gen_synthetic_llama_quant_gguf, &
+            ft_gen_synthetic_llama_split_f32_gguf, &
             ft_fixture_truncate_file, ft_fixture_patch_file
 
   type :: ft_byte_builder_t
@@ -837,6 +838,205 @@ contains
     call ft_buf_write_file(b, path, status)
     call ft_buf_free(b)
   end subroutine ft_gen_synthetic_llama_f32_gguf
+
+  !> Build a valid 2-shard split F32 Llama GGUF v3 model (<prefix>-00001-of-00002.gguf
+  !> and <prefix>-00002-of-00002.gguf) with identical weights to
+  !> ft_gen_synthetic_llama_f32_gguf (untied, n_layers >= 2).
+  subroutine ft_gen_synthetic_llama_split_f32_gguf(prefix, n_layers, n_embd, n_heads, n_kv_heads, &
+                                                   n_ff, n_ctx, is_le, status)
+    character(len=*), intent(in) :: prefix
+    integer, intent(in) :: n_layers, n_embd, n_heads, n_kv_heads, n_ff, n_ctx
+    logical, intent(in) :: is_le
+    type(ft_status_t), intent(out) :: status
+    integer, parameter :: N_VOCAB = 287
+    integer(int64), parameter :: ALIGN = 32_int64
+    type(ft_byte_builder_t) :: b
+    integer :: d_h, q_dim, kv_dim, split_l, n_t1, n_t2, n_tot, l, i, j
+    integer(int64) :: rel_off
+    character(len=32) :: lnum
+    character(len=:), allocatable :: pfx
+
+    if (n_layers < 2 .or. n_embd <= 0 .or. n_heads <= 0 .or. n_kv_heads <= 0 .or. &
+        n_ff <= 0 .or. n_ctx <= 0 .or. mod(n_embd, n_heads) /= 0 .or. &
+        mod(n_heads, n_kv_heads) /= 0) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "invalid split synthetic Llama dimensions")
+      return
+    end if
+
+    d_h = n_embd / n_heads
+    q_dim = n_heads * d_h
+    kv_dim = n_kv_heads * d_h
+    split_l = n_layers / 2
+    n_t1 = 1 + 9 * split_l
+    n_t2 = 2 + 9 * (n_layers - split_l)
+    n_tot = n_t1 + n_t2
+
+    ! Shard 1 of 2: metadata + token_embd + first split_l layers
+    call ft_buf_init(b, 131072_int64)
+    call append_gguf_header(b, 3_int64, int(n_t1, int64), 22_int64, is_le)
+    call append_synthetic_spm_kvs(b, is_le)
+    call append_kv_header(b, "general.name", GGUF_TYPE_STRING, is_le)
+    call ft_buf_append_string(b, "fortransformer-mini-llama-f32", is_le)
+    call append_kv_header(b, "general.alignment", GGUF_TYPE_UINT32, is_le)
+    call ft_buf_append_u32(b, ALIGN, is_le)
+    call append_kv_header(b, "split.no", GGUF_TYPE_UINT16, is_le)
+    call ft_buf_append_u16(b, 0_int32, is_le)
+    call append_kv_header(b, "split.count", GGUF_TYPE_UINT16, is_le)
+    call ft_buf_append_u16(b, 2_int32, is_le)
+    call append_kv_header(b, "split.tensors.count", GGUF_TYPE_INT32, is_le)
+    call ft_buf_append_i32(b, int(n_tot, int32), is_le)
+    call append_kv_header(b, "llama.context_length", GGUF_TYPE_UINT32, is_le)
+    call ft_buf_append_u32(b, int(n_ctx, int64), is_le)
+    call append_kv_header(b, "llama.embedding_length", GGUF_TYPE_UINT32, is_le)
+    call ft_buf_append_u32(b, int(n_embd, int64), is_le)
+    call append_kv_header(b, "llama.block_count", GGUF_TYPE_UINT32, is_le)
+    call ft_buf_append_u32(b, int(n_layers, int64), is_le)
+    call append_kv_header(b, "llama.feed_forward_length", GGUF_TYPE_UINT32, is_le)
+    call ft_buf_append_u32(b, int(n_ff, int64), is_le)
+    call append_kv_header(b, "llama.attention.head_count", GGUF_TYPE_UINT32, is_le)
+    call ft_buf_append_u32(b, int(n_heads, int64), is_le)
+    call append_kv_header(b, "llama.attention.head_count_kv", GGUF_TYPE_UINT32, is_le)
+    call ft_buf_append_u32(b, int(n_kv_heads, int64), is_le)
+    call append_kv_header(b, "llama.attention.layer_norm_rms_epsilon", GGUF_TYPE_FLOAT32, is_le)
+    call ft_buf_append_f32(b, 1.0e-5_real32, is_le)
+    call append_kv_header(b, "llama.rope.freq_base", GGUF_TYPE_FLOAT32, is_le)
+    call ft_buf_append_f32(b, 10000.0_real32, is_le)
+
+    rel_off = 0_int64
+    call add_tinfo_2d(b, "token_embd.weight", n_embd, N_VOCAB, rel_off, ALIGN, is_le)
+    do l = 0, split_l - 1
+      write (lnum, '(i0)') l
+      pfx = "blk." // trim(lnum) // "."
+      call add_tinfo_1d(b, pfx // "attn_norm.weight", n_embd, rel_off, ALIGN, is_le)
+      call add_tinfo_2d(b, pfx // "attn_q.weight", n_embd, q_dim, rel_off, ALIGN, is_le)
+      call add_tinfo_2d(b, pfx // "attn_k.weight", n_embd, kv_dim, rel_off, ALIGN, is_le)
+      call add_tinfo_2d(b, pfx // "attn_v.weight", n_embd, kv_dim, rel_off, ALIGN, is_le)
+      call add_tinfo_2d(b, pfx // "attn_output.weight", q_dim, n_embd, rel_off, ALIGN, is_le)
+      call add_tinfo_1d(b, pfx // "ffn_norm.weight", n_embd, rel_off, ALIGN, is_le)
+      call add_tinfo_2d(b, pfx // "ffn_gate.weight", n_embd, n_ff, rel_off, ALIGN, is_le)
+      call add_tinfo_2d(b, pfx // "ffn_up.weight", n_embd, n_ff, rel_off, ALIGN, is_le)
+      call add_tinfo_2d(b, pfx // "ffn_down.weight", n_ff, n_embd, rel_off, ALIGN, is_le)
+    end do
+    call ft_buf_pad_to(b, ALIGN)
+
+    do j = 1, N_VOCAB
+      do i = 1, n_embd
+        call ft_buf_append_f32(b, det_weight(11, i, j, 0.35_real32), is_le)
+      end do
+    end do
+    call ft_buf_pad_to(b, ALIGN)
+    do l = 0, split_l - 1
+      call append_llama_layer_f32(b, l, n_embd, q_dim, kv_dim, n_ff, ALIGN, is_le)
+    end do
+    call ft_buf_write_file(b, trim(prefix) // "-00001-of-00002.gguf", status)
+    call ft_buf_free(b)
+    if (.not. ft_is_ok(status)) return
+
+    ! Shard 2 of 2: remaining layers + output_norm + output
+    call ft_buf_init(b, 131072_int64)
+    call append_gguf_header(b, 3_int64, int(n_t2, int64), 4_int64, is_le)
+    call append_kv_header(b, "general.alignment", GGUF_TYPE_UINT32, is_le)
+    call ft_buf_append_u32(b, ALIGN, is_le)
+    call append_kv_header(b, "split.no", GGUF_TYPE_UINT16, is_le)
+    call ft_buf_append_u16(b, 1_int32, is_le)
+    call append_kv_header(b, "split.count", GGUF_TYPE_UINT16, is_le)
+    call ft_buf_append_u16(b, 2_int32, is_le)
+    call append_kv_header(b, "split.tensors.count", GGUF_TYPE_INT32, is_le)
+    call ft_buf_append_i32(b, int(n_tot, int32), is_le)
+
+    rel_off = 0_int64
+    do l = split_l, n_layers - 1
+      write (lnum, '(i0)') l
+      pfx = "blk." // trim(lnum) // "."
+      call add_tinfo_1d(b, pfx // "attn_norm.weight", n_embd, rel_off, ALIGN, is_le)
+      call add_tinfo_2d(b, pfx // "attn_q.weight", n_embd, q_dim, rel_off, ALIGN, is_le)
+      call add_tinfo_2d(b, pfx // "attn_k.weight", n_embd, kv_dim, rel_off, ALIGN, is_le)
+      call add_tinfo_2d(b, pfx // "attn_v.weight", n_embd, kv_dim, rel_off, ALIGN, is_le)
+      call add_tinfo_2d(b, pfx // "attn_output.weight", q_dim, n_embd, rel_off, ALIGN, is_le)
+      call add_tinfo_1d(b, pfx // "ffn_norm.weight", n_embd, rel_off, ALIGN, is_le)
+      call add_tinfo_2d(b, pfx // "ffn_gate.weight", n_embd, n_ff, rel_off, ALIGN, is_le)
+      call add_tinfo_2d(b, pfx // "ffn_up.weight", n_embd, n_ff, rel_off, ALIGN, is_le)
+      call add_tinfo_2d(b, pfx // "ffn_down.weight", n_ff, n_embd, rel_off, ALIGN, is_le)
+    end do
+    call add_tinfo_1d(b, "output_norm.weight", n_embd, rel_off, ALIGN, is_le)
+    call add_tinfo_2d(b, "output.weight", n_embd, N_VOCAB, rel_off, ALIGN, is_le)
+    call ft_buf_pad_to(b, ALIGN)
+
+    do l = split_l, n_layers - 1
+      call append_llama_layer_f32(b, l, n_embd, q_dim, kv_dim, n_ff, ALIGN, is_le)
+    end do
+    do i = 1, n_embd
+      call ft_buf_append_f32(b, 1.0_real32 + det_weight(13, i, 1, 0.15_real32), is_le)
+    end do
+    call ft_buf_pad_to(b, ALIGN)
+    do j = 1, N_VOCAB
+      do i = 1, n_embd
+        call ft_buf_append_f32(b, det_weight(17, i, j, 0.30_real32), is_le)
+      end do
+    end do
+    call ft_buf_pad_to(b, ALIGN)
+    call ft_buf_write_file(b, trim(prefix) // "-00002-of-00002.gguf", status)
+    call ft_buf_free(b)
+  end subroutine ft_gen_synthetic_llama_split_f32_gguf
+
+  subroutine append_llama_layer_f32(b, l, n_embd, q_dim, kv_dim, n_ff, align, is_le)
+    type(ft_byte_builder_t), intent(inout) :: b
+    integer, intent(in) :: l, n_embd, q_dim, kv_dim, n_ff
+    integer(int64), intent(in) :: align
+    logical, intent(in) :: is_le
+    integer :: i, j
+
+    do i = 1, n_embd
+      call ft_buf_append_f32(b, 1.0_real32 + det_weight(100 + l * 10 + 1, i, 1, 0.15_real32), is_le)
+    end do
+    call ft_buf_pad_to(b, align)
+    do j = 1, q_dim
+      do i = 1, n_embd
+        call ft_buf_append_f32(b, det_weight(100 + l * 10 + 2, i, j, 0.25_real32), is_le)
+      end do
+    end do
+    call ft_buf_pad_to(b, align)
+    do j = 1, kv_dim
+      do i = 1, n_embd
+        call ft_buf_append_f32(b, det_weight(100 + l * 10 + 3, i, j, 0.25_real32), is_le)
+      end do
+    end do
+    call ft_buf_pad_to(b, align)
+    do j = 1, kv_dim
+      do i = 1, n_embd
+        call ft_buf_append_f32(b, det_weight(100 + l * 10 + 4, i, j, 0.25_real32), is_le)
+      end do
+    end do
+    call ft_buf_pad_to(b, align)
+    do j = 1, n_embd
+      do i = 1, q_dim
+        call ft_buf_append_f32(b, det_weight(100 + l * 10 + 5, i, j, 0.22_real32), is_le)
+      end do
+    end do
+    call ft_buf_pad_to(b, align)
+    do i = 1, n_embd
+      call ft_buf_append_f32(b, 1.0_real32 + det_weight(100 + l * 10 + 6, i, 1, 0.15_real32), is_le)
+    end do
+    call ft_buf_pad_to(b, align)
+    do j = 1, n_ff
+      do i = 1, n_embd
+        call ft_buf_append_f32(b, det_weight(100 + l * 10 + 7, i, j, 0.25_real32), is_le)
+      end do
+    end do
+    call ft_buf_pad_to(b, align)
+    do j = 1, n_ff
+      do i = 1, n_embd
+        call ft_buf_append_f32(b, det_weight(100 + l * 10 + 8, i, j, 0.25_real32), is_le)
+      end do
+    end do
+    call ft_buf_pad_to(b, align)
+    do j = 1, n_embd
+      do i = 1, n_ff
+        call ft_buf_append_f32(b, det_weight(100 + l * 10 + 9, i, j, 0.20_real32), is_le)
+      end do
+    end do
+    call ft_buf_pad_to(b, align)
+  end subroutine append_llama_layer_f32
 
   subroutine add_tinfo_1d(b, name, n0, rel_off, align, is_le)
     type(ft_byte_builder_t), intent(inout) :: b

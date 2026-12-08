@@ -8,10 +8,16 @@ module fortransformer
                        FT_ERR_INVALID_ARG, FT_ERR_CANCELLED
   use ft_f16, only: FT_F16_POS_INF, FT_F16_NEG_INF, FT_F16_QNAN, &
                     FT_BF16_POS_INF, FT_BF16_NEG_INF, FT_BF16_QNAN, &
-                    ft_f16_bits_to_f32, ft_f32_bits_to_f16_bits, &
+                    ft_f16_init_lut, ft_f16_lut_ready, &
+                    ft_f16_bits_to_f32, ft_f16_bits_to_f32_fast, &
+                    ft_f32_bits_to_f16_bits, &
                     ft_f32_to_f16_bits, ft_f16_decode_bytes, ft_f16_encode_bytes, &
                     ft_bf16_bits_to_f32, ft_f32_bits_to_bf16_bits, &
                     ft_f32_to_bf16_bits, ft_bf16_decode_bytes, ft_bf16_encode_bytes
+  use ft_sha256, only: ft_sha256_ctx_t, ft_sha256_init, ft_sha256_update, &
+                       ft_sha256_update_str, ft_sha256_final, &
+                       ft_sha256_bytes, ft_sha256_string, ft_sha256_file, &
+                       ft_compiler_version_str, ft_compiler_options_str
   use ft_math_portable, only: ft_exp_portable, ft_silu_portable, &
                               ft_swiglu_portable, ft_softmax_portable
   use ft_gguf, only: ft_gguf_kv_t, ft_gguf_tensor_t, ft_gguf_info_t, &
@@ -26,19 +32,21 @@ module fortransformer
                     ft_bpe_decode_utf8, ft_bpe_pretokenize
   use ft_tokenizer, only: ft_tokenizer_t, ft_detok_stream_t, &
                           ft_tokenizer_load_gguf, ft_tokenizer_free, &
-                          ft_tokenizer_lookup, ft_tokenizer_token_text, &
+                          ft_tokenizer_lookup, ft_tokenizer_is_eog, &
+                          ft_tokenizer_token_text, &
                           ft_tokenizer_encode, ft_tokenizer_detokenize, &
                           ft_detok_stream_init, ft_detok_stream_push, &
                           ft_detok_stream_flush
-  use ft_chat, only: FT_CHAT_CHATML, FT_CHAT_LLAMA3, ft_chat_msg_t, &
-                     ft_chat_format_tokens
+  use ft_chat, only: FT_CHAT_AUTO, FT_CHAT_CHATML, FT_CHAT_LLAMA3, ft_chat_msg_t, &
+                     ft_chat_detect_template, ft_chat_format_tokens
   use ft_kv_cache, only: FT_KV_F32, FT_KV_F16, ft_kv_cache_t, ft_kv_cache_init, &
                          ft_kv_cache_reset, ft_kv_cache_free, ft_kv_cache_store, &
-                         ft_kv_cache_bytes
+                         ft_kv_cache_bytes, ft_kv_cache_save, ft_kv_cache_load
   use ft_model, only: ft_hparams_t, ft_weight_2d_t, ft_layer_t, ft_model_t, &
                       ft_workspace_t, ft_model_load, ft_model_load_f32, &
                       ft_model_free, ft_workspace_init, ft_workspace_free
-  use ft_forward, only: ft_token_trace_t, ft_forward_token_ref, ft_prefill_ref, &
+  use ft_forward, only: ft_token_trace_t, ft_gen_stats_t, ft_token_cb_iface, &
+                        ft_forward_token_ref, ft_prefill_ref, &
                         ft_generate_greedy_ref, ft_generate_sampled_ref, &
                         ft_print_token_trace
   use ft_rng, only: FT_RNG_MASK32, ft_rng_t, ft_rng_seed, ft_rng_set_state, &
@@ -67,10 +75,16 @@ module fortransformer
             FT_ERR_UNSUPPORTED, FT_ERR_LIMIT, FT_ERR_INVALID_ARG, FT_ERR_CANCELLED
   public :: FT_F16_POS_INF, FT_F16_NEG_INF, FT_F16_QNAN, &
             FT_BF16_POS_INF, FT_BF16_NEG_INF, FT_BF16_QNAN, &
-            ft_f16_bits_to_f32, ft_f32_bits_to_f16_bits, &
+            ft_f16_init_lut, ft_f16_lut_ready, &
+            ft_f16_bits_to_f32, ft_f16_bits_to_f32_fast, &
+            ft_f32_bits_to_f16_bits, &
             ft_f32_to_f16_bits, ft_f16_decode_bytes, ft_f16_encode_bytes, &
             ft_bf16_bits_to_f32, ft_f32_bits_to_bf16_bits, &
             ft_f32_to_bf16_bits, ft_bf16_decode_bytes, ft_bf16_encode_bytes
+  public :: ft_sha256_ctx_t, ft_sha256_init, ft_sha256_update, &
+            ft_sha256_update_str, ft_sha256_final, &
+            ft_sha256_bytes, ft_sha256_string, ft_sha256_file, &
+            ft_compiler_version_str, ft_compiler_options_str
   public :: ft_exp_portable, ft_silu_portable, ft_swiglu_portable, ft_softmax_portable
   public :: ft_gguf_kv_t, ft_gguf_tensor_t, ft_gguf_info_t, ft_gguf_split_t
   public :: ft_ggml_type_info, ft_ggml_type_name, ft_gguf_inspect, &
@@ -82,17 +96,20 @@ module fortransformer
   public :: ft_bpe_byte_to_cp, ft_bpe_cp_to_byte, ft_bpe_encode_bytes, &
             ft_bpe_decode_utf8, ft_bpe_pretokenize
   public :: ft_tokenizer_t, ft_detok_stream_t, ft_tokenizer_load_gguf, &
-            ft_tokenizer_free, ft_tokenizer_lookup, ft_tokenizer_token_text, &
+            ft_tokenizer_free, ft_tokenizer_lookup, ft_tokenizer_is_eog, &
+            ft_tokenizer_token_text, &
             ft_tokenizer_encode, ft_tokenizer_detokenize, &
             ft_detok_stream_init, ft_detok_stream_push, ft_detok_stream_flush
-  public :: FT_CHAT_CHATML, FT_CHAT_LLAMA3, ft_chat_msg_t, ft_chat_format_tokens
+  public :: FT_CHAT_AUTO, FT_CHAT_CHATML, FT_CHAT_LLAMA3, ft_chat_msg_t, &
+            ft_chat_detect_template, ft_chat_format_tokens
   public :: FT_KV_F32, FT_KV_F16, ft_kv_cache_t, ft_kv_cache_init, &
             ft_kv_cache_reset, ft_kv_cache_free, ft_kv_cache_store, &
-            ft_kv_cache_bytes
+            ft_kv_cache_bytes, ft_kv_cache_save, ft_kv_cache_load
   public :: ft_hparams_t, ft_weight_2d_t, ft_layer_t, ft_model_t, ft_workspace_t, &
             ft_model_load, ft_model_load_f32, ft_model_free, ft_workspace_init, &
             ft_workspace_free
-  public :: ft_token_trace_t, ft_forward_token_ref, ft_prefill_ref, &
+  public :: ft_token_trace_t, ft_gen_stats_t, ft_token_cb_iface, &
+            ft_forward_token_ref, ft_prefill_ref, &
             ft_generate_greedy_ref, ft_generate_sampled_ref, ft_print_token_trace
   public :: FT_RNG_MASK32, ft_rng_t, ft_rng_seed, ft_rng_set_state, &
             ft_rng_next_u32, ft_rng_uniform_from_u32, ft_rng_uniform_f32, &
