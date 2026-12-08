@@ -110,7 +110,7 @@ Safetensors is a possible later format only. Typical framework tensors in that f
 
 ## 5. The language rule and what it costs
 
-The rule (see the README): standard Fortran 2018 only, no C, no OpenMP in the source, no libraries, optional extras in one module that is off by default. Enforced automatically on every CI run by `test/test_language_rule.f90` across all 73 source, CLI, example, and test files:
+The rule (see the README): standard Fortran 2018 only, no C, no OpenMP in the source, no libraries, optional extras in one module that is off by default. Enforced automatically on every CI run by `test/test_language_rule.f90` across all 79 source, CLI, example, and test files:
 
 - `iso_c_binding`, `bind(c)`, `mmap`, `omp_lib`, and OpenMP/OpenACC directives: none in `src/`, `app/` or `test/`. No OpenMP-spelled compiler flags in `fpm.toml` (only used on labeled `flang` compile-only `do concurrent` host runs in CI and benchmarks).
 - `fpm test --profile strict` (`gfortran 16.2.0 -std=f2018 -Wall -Wextra -Werror=...`) and `fpm build --profile reference` (`-ffp-contract=off`): zero diagnostics, zero `-Warray-temporaries` warnings. Nothing in the tree requires Fortran 2023.
