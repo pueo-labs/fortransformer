@@ -21,15 +21,19 @@ program main
                             ft_gguf_free, ft_gguf_split_free, ft_tokenizer_t, &
                             ft_tokenizer_load_gguf, ft_tokenizer_free, &
                             ft_tokenizer_token_text, ft_tokenizer_encode, &
-                            ft_tokenizer_detokenize, FT_CHAT_CHATML, FT_CHAT_LLAMA3, &
-                            ft_chat_msg_t, ft_chat_format_tokens, &
+                            ft_tokenizer_detokenize, FT_CHAT_AUTO, FT_CHAT_CHATML, &
+                            FT_CHAT_LLAMA3, ft_chat_msg_t, ft_chat_detect_template, &
+                            ft_chat_format_tokens, &
                             ft_model_t, ft_kv_cache_t, &
                             FT_KV_F32, FT_KV_F16, &
-                            ft_workspace_t, ft_token_trace_t, ft_model_load, &
-                            ft_model_free, ft_kv_cache_init, ft_kv_cache_reset, &
-                            ft_kv_cache_free, ft_workspace_init, ft_workspace_free, &
+                            ft_workspace_t, ft_token_trace_t, ft_gen_stats_t, &
+                            ft_model_load, ft_model_free, ft_kv_cache_init, &
+                            ft_kv_cache_reset, ft_kv_cache_free, ft_kv_cache_save, &
+                            ft_kv_cache_load, ft_workspace_init, ft_workspace_free, &
                             ft_forward_token_ref, ft_prefill_ref, &
                             ft_generate_sampled_ref, ft_print_token_trace, &
+                            ft_sha256_file, ft_compiler_version_str, &
+                            ft_compiler_options_str, &
                             ft_rng_t, ft_rng_seed, ft_sampler_params_t, &
                             ft_sampler_default, &
                             ft_model_accounting_t, ft_stream_result_t, &
@@ -42,11 +46,7 @@ program main
   implicit none
 
   integer :: n_args
-  character(len=:), allocatable :: cmd, arg1, arg2
-  type(ft_gguf_info_t) :: info
-  type(ft_gguf_split_t) :: split_info
-  type(ft_status_t) :: status
-  integer(int64) :: k
+  character(len=:), allocatable :: cmd
 
   n_args = command_argument_count()
   if (n_args == 0) then
@@ -68,27 +68,7 @@ program main
   call get_arg_alloc(1, cmd)
   select case (cmd)
   case ("info")
-    if (n_args == 2) then
-      call get_arg_alloc(2, arg1)
-      call ft_gguf_inspect(arg1, info, status)
-      if (.not. ft_is_ok(status)) call fail_status(status)
-      call ft_gguf_print_info(info, output_unit)
-      call ft_gguf_free(info)
-    else if (n_args == 3) then
-      call get_arg_alloc(2, arg1)
-      call get_arg_alloc(3, arg2)
-      if (arg1 /= "--split") call print_usage_and_fail()
-      call ft_gguf_inspect_split(arg2, split_info, status)
-      if (.not. ft_is_ok(status)) call fail_status(status)
-      write (output_unit, '(a,i0,a,i0)') "FORTRANSFORMER SPLIT GGUF SET: shards=", &
-        split_info%shard_count, " total_tensors=", split_info%total_tensors
-      do k = 1_int64, split_info%shard_count
-        call ft_gguf_print_info(split_info%shards(k), output_unit)
-      end do
-      call ft_gguf_split_free(split_info)
-    else
-      call print_usage_and_fail()
-    end if
+    call run_info_cmd(n_args)
   case ("tokenize")
     call run_tokenize_cmd(n_args)
   case ("run")
@@ -118,6 +98,71 @@ program main
   end select
 
 contains
+
+  !> Live token streaming callback writing UTF-8 pieces immediately to stdout.
+  subroutine stream_stdout_cb(token_id, piece, cancel)
+    integer(int32), intent(in) :: token_id
+    character(len=*), intent(in) :: piece
+    logical, intent(inout) :: cancel
+
+    if (token_id == -999999_int32) cancel = .true.
+    if (len(piece) > 0) then
+      write (output_unit, '(a)', advance='no') piece
+      flush (output_unit)
+    end if
+  end subroutine stream_stdout_cb
+
+  subroutine run_info_cmd(total_args)
+    integer, intent(in) :: total_args
+    integer :: idx
+    integer(int64) :: k
+    logical :: do_split, do_sha
+    character(len=:), allocatable :: a, model_path
+    character(len=64) :: digest
+    type(ft_gguf_info_t) :: info
+    type(ft_gguf_split_t) :: split_info
+    type(ft_status_t) :: st
+
+    do_split = .false.
+    do_sha = .false.
+    idx = 2
+    do while (idx <= total_args)
+      call get_arg_alloc(idx, a)
+      if (a == "--split") then
+        do_split = .true.; idx = idx + 1
+      else if (a == "--sha256") then
+        do_sha = .true.; idx = idx + 1
+      else
+        exit
+      end if
+    end do
+    if (idx /= total_args) call print_usage_and_fail()
+    call get_arg_alloc(idx, model_path)
+
+    if (do_split) then
+      call ft_gguf_inspect_split(model_path, split_info, st)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+      write (output_unit, '(a,i0,a,i0)') "FORTRANSFORMER SPLIT GGUF SET: shards=", &
+        split_info%shard_count, " total_tensors=", split_info%total_tensors
+      do k = 1_int64, split_info%shard_count
+        call ft_gguf_print_info(split_info%shards(k), output_unit)
+      end do
+      call ft_gguf_split_free(split_info)
+    else
+      call ft_gguf_inspect(model_path, info, st)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+      call ft_gguf_print_info(info, output_unit)
+      call ft_gguf_free(info)
+    end if
+
+    if (do_sha) then
+      call ft_sha256_file(model_path, digest, st)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+      write (output_unit, '(a,a)') "  sha256         ", digest
+    end if
+    write (output_unit, '(a,a)') "  compiler       ", ft_compiler_version_str()
+    if (do_sha) write (output_unit, '(a,a)') "  flags          ", ft_compiler_options_str()
+  end subroutine run_info_cmd
 
   subroutine run_tokenize_cmd(total_args)
     integer, intent(in) :: total_args
@@ -367,21 +412,25 @@ contains
 
   subroutine run_generate_cmd(total_args)
     integer, intent(in) :: total_args
-    integer :: idx, max_new, ios, chat_fmt, bos_mode, ctx_cap, run_ctx
+    integer :: idx, max_new, ios, chat_fmt, bos_mode, ctx_cap, run_ctx, start_p0, i, n_match
     integer(int32) :: kv_mode
     integer(int64) :: seed
     logical :: add_bos, show_trace, dump_ops, use_opt, use_par, plain_mode, has_sys, det_mode
+    logical :: use_chat, no_think, stream_mode, do_sha, has_save_kv, has_load_kv
     character(len=:), allocatable :: a, val_s, model_path, prompt_text, sys_msg
-    character(len=:), allocatable :: p1, p2, detok_gen, detok_all
+    character(len=:), allocatable :: p1, p2, detok_gen, detok_all, stop_seq
+    character(len=:), allocatable :: save_kv_path, load_kv_path
+    character(len=64) :: model_sha
     type(ft_model_t) :: model
     type(ft_kv_cache_t) :: kv
     type(ft_workspace_t) :: ws
     type(ft_token_trace_t) :: trace
+    type(ft_gen_stats_t) :: gstats
     type(ft_sampler_params_t) :: sp
     type(ft_rng_t) :: rng
     type(ft_chat_msg_t), allocatable :: msgs(:)
     type(ft_status_t) :: st
-    integer(int32), allocatable :: prompt_ids(:), gen_ids(:), all_ids(:)
+    integer(int32), allocatable :: prompt_ids(:), gen_ids(:), all_ids(:), loaded_ids(:), delta_ids(:)
 
     bos_mode = -1
     ctx_cap = 4096
@@ -392,6 +441,13 @@ contains
     plain_mode = .false.
     has_sys = .false.
     det_mode = .false.
+    use_chat = .false.
+    no_think = .false.
+    stream_mode = .false.
+    do_sha = .false.
+    has_save_kv = .false.
+    has_load_kv = .false.
+    allocate (character(len=0) :: stop_seq)
     chat_fmt = 0
     kv_mode = FT_KV_F32
     max_new = 16
@@ -418,6 +474,12 @@ contains
         sp%use_gumbel = .true.; idx = idx + 1
       else if (a == "--plain") then
         plain_mode = .true.; idx = idx + 1
+      else if (a == "--stream") then
+        stream_mode = .true.; idx = idx + 1
+      else if (a == "--sha256") then
+        do_sha = .true.; idx = idx + 1
+      else if (a == "--no-think") then
+        no_think = .true.; idx = idx + 1
       else if (a == "--deterministic") then
         det_mode = .true.; idx = idx + 1
       else if (a == "--max-tokens") then
@@ -462,6 +524,32 @@ contains
         read (val_s, *, iostat=ios) sp%repeat_penalty
         if (ios /= 0) call print_usage_and_fail()
         idx = idx + 2
+      else if (a == "--presence-penalty") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) sp%presence_penalty
+        if (ios /= 0) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--frequency-penalty") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) sp%frequency_penalty
+        if (ios /= 0) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--stop") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, stop_seq)
+        idx = idx + 2
+      else if (a == "--save-kv") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, save_kv_path)
+        has_save_kv = .true.
+        idx = idx + 2
+      else if (a == "--load-kv") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, load_kv_path)
+        has_load_kv = .true.
+        idx = idx + 2
       else if (a == "--seed") then
         if (idx + 1 > total_args) call print_usage_and_fail()
         call get_arg_alloc(idx + 1, val_s)
@@ -471,7 +559,10 @@ contains
       else if (a == "--chat") then
         if (idx + 1 > total_args) call print_usage_and_fail()
         call get_arg_alloc(idx + 1, val_s)
-        if (val_s == "chatml") then
+        use_chat = .true.
+        if (val_s == "auto") then
+          chat_fmt = FT_CHAT_AUTO
+        else if (val_s == "chatml") then
           chat_fmt = FT_CHAT_CHATML
         else if (val_s == "llama3") then
           chat_fmt = FT_CHAT_LLAMA3
@@ -496,6 +587,12 @@ contains
     call ft_model_load(model_path, model, st)
     if (.not. ft_is_ok(st)) call fail_status(st)
 
+    model_sha = repeat("0", 64)
+    if (do_sha .or. has_save_kv .or. has_load_kv) then
+      call ft_sha256_file(model_path, model_sha, st)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+    end if
+
     run_ctx = min(model%hp%n_ctx, ctx_cap)
     call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, &
                           model%hp%d_head, run_ctx, st, kv_type=kv_mode)
@@ -508,7 +605,7 @@ contains
       call ft_kv_cache_free(kv); call ft_model_free(model); call fail_status(st)
     end if
 
-    if (chat_fmt /= 0) then
+    if (use_chat) then
       if (has_sys) then
         allocate (msgs(2))
         msgs(1)%role = "system"; msgs(1)%content = sys_msg
@@ -517,7 +614,7 @@ contains
         allocate (msgs(1))
         msgs(1)%role = "user";   msgs(1)%content = prompt_text
       end if
-      call ft_chat_format_tokens(model%tok, chat_fmt, msgs, .true., prompt_ids, st)
+      call ft_chat_format_tokens(model%tok, chat_fmt, msgs, .true., prompt_ids, st, no_think=no_think)
       deallocate (msgs)
     else
       if (bos_mode == 1) then
@@ -534,32 +631,27 @@ contains
       call ft_model_free(model); call fail_status(st)
     end if
 
+    start_p0 = 0
+    if (has_load_kv) then
+      call ft_kv_cache_load(load_kv_path, kv, model_sha, loaded_ids, st)
+      if (.not. ft_is_ok(st)) then
+        call ft_workspace_free(ws); call ft_kv_cache_free(kv)
+        call ft_model_free(model); call fail_status(st)
+      end if
+      n_match = 0
+      do i = 1, min(size(loaded_ids), min(size(prompt_ids) - 1, kv%n_used))
+        if (loaded_ids(i) /= prompt_ids(i)) exit
+        n_match = i
+      end do
+      start_p0 = n_match
+      deallocate (loaded_ids)
+    end if
+
+    allocate (delta_ids(size(prompt_ids) - start_p0))
+    delta_ids = prompt_ids(start_p0 + 1:)
+
     call ft_rng_seed(rng, seed)
-    if (dump_ops) then
-      call ft_generate_sampled_ref(model, kv, ws, prompt_ids, max_new, sp, rng, gen_ids, st, &
-                                   dump_unit=output_unit, first_trace=trace, &
-                                   use_opt=use_opt, use_par=use_par, deterministic=det_mode)
-    else
-      call ft_generate_sampled_ref(model, kv, ws, prompt_ids, max_new, sp, rng, gen_ids, st, &
-                                   first_trace=trace, use_opt=use_opt, use_par=use_par, &
-                                   deterministic=det_mode)
-    end if
-    if (.not. ft_is_ok(st)) then
-      call ft_workspace_free(ws); call ft_kv_cache_free(kv)
-      call ft_model_free(model); call fail_status(st)
-    end if
-
-    call ft_tokenizer_detokenize(model%tok, gen_ids, detok_gen, st)
-    if (.not. ft_is_ok(st)) detok_gen = ""
-    if (plain_mode) then
-      write (output_unit, '(a)') detok_gen
-    else
-      allocate (all_ids(size(prompt_ids) + size(gen_ids)))
-      all_ids(1:size(prompt_ids)) = prompt_ids
-      if (size(gen_ids) > 0) all_ids(size(prompt_ids) + 1:) = gen_ids
-      call ft_tokenizer_detokenize(model%tok, all_ids, detok_all, st)
-      if (.not. ft_is_ok(st)) detok_all = ""
-
+    if (.not. plain_mode .and. .not. dump_ops) then
       write (output_unit, '(a)') "=============================================================================="
       if (use_par) then
         write (output_unit, '(a)') "FORTRANSFORMER INFERENCE (Wave 9 do concurrent path)"
@@ -573,13 +665,73 @@ contains
         "   arch=", model%hp%arch, "   embd=", ft_ggml_type_name(model%token_embd%ggml_type)
       write (output_unit, '(a,i0,a,i0,a,i0,a,i0,a,i0,a,i0)') "  geometry       L=", &
         model%hp%n_layers, "  d=", model%hp%n_embd, "  H=", model%hp%n_heads, &
-        ":", model%hp%n_kv_heads, "  d_ff=", model%hp%n_ff, "  ctx=", model%hp%n_ctx
+        ":", model%hp%n_kv_heads, "  d_ff=", model%hp%n_ff, "  ctx=", run_ctx
       write (output_unit, '(a,f5.2,a,i0,a,f4.2,a,i0)') "  sampler        temp=", &
         sp%temperature, "  top_k=", sp%top_k, "  top_p=", sp%top_p, "  seed=", seed
-      write (output_unit, '(a,i0,a,i0)') "  tokens         prompt=", size(prompt_ids), &
-        "   generated=", size(gen_ids)
+      if (do_sha) write (output_unit, '(a,a)') "  sha256         ", model_sha
+      write (output_unit, '(a,a)') "  compiler       ", ft_compiler_version_str()
       write (output_unit, '(a,a)') "  prompt         ", prompt_text
-      write (output_unit, '(a,a)') "  continuation   ", detok_gen
+      write (output_unit, '(a)', advance='no') "  continuation   "
+      flush (output_unit)
+    end if
+
+    if (dump_ops) then
+      call ft_generate_sampled_ref(model, kv, ws, delta_ids, max_new, sp, rng, gen_ids, st, &
+                                   dump_unit=output_unit, first_trace=trace, &
+                                   use_opt=use_opt, use_par=use_par, deterministic=det_mode, &
+                                   start_pos0=start_p0, stop_str=stop_seq, gen_stats=gstats)
+    else if (stream_mode .or. (.not. plain_mode)) then
+      call ft_generate_sampled_ref(model, kv, ws, delta_ids, max_new, sp, rng, gen_ids, st, &
+                                   first_trace=trace, use_opt=use_opt, use_par=use_par, &
+                                   deterministic=det_mode, start_pos0=start_p0, &
+                                   stop_str=stop_seq, on_token=stream_stdout_cb, gen_stats=gstats)
+    else
+      call ft_generate_sampled_ref(model, kv, ws, delta_ids, max_new, sp, rng, gen_ids, st, &
+                                   first_trace=trace, use_opt=use_opt, use_par=use_par, &
+                                   deterministic=det_mode, start_pos0=start_p0, &
+                                   stop_str=stop_seq, gen_stats=gstats)
+    end if
+    if (.not. ft_is_ok(st)) then
+      call ft_workspace_free(ws); call ft_kv_cache_free(kv)
+      call ft_model_free(model); call fail_status(st)
+    end if
+
+    if (has_save_kv) then
+      allocate (all_ids(size(prompt_ids) + size(gen_ids)))
+      all_ids(1:size(prompt_ids)) = prompt_ids
+      if (size(gen_ids) > 0) all_ids(size(prompt_ids) + 1:) = gen_ids
+      call ft_kv_cache_save(save_kv_path, kv, model_sha, all_ids, st)
+      deallocate (all_ids)
+      if (.not. ft_is_ok(st)) then
+        call ft_workspace_free(ws); call ft_kv_cache_free(kv)
+        call ft_model_free(model); call fail_status(st)
+      end if
+    end if
+
+    call ft_tokenizer_detokenize(model%tok, gen_ids, detok_gen, st)
+    if (.not. ft_is_ok(st)) detok_gen = ""
+    if (plain_mode) then
+      if (stream_mode) then
+        write (output_unit, '(a)') ""
+      else
+        write (output_unit, '(a)') detok_gen
+      end if
+    else
+      if (.not. dump_ops) write (output_unit, '(a)') ""
+      allocate (all_ids(size(prompt_ids) + size(gen_ids)))
+      all_ids(1:size(prompt_ids)) = prompt_ids
+      if (size(gen_ids) > 0) all_ids(size(prompt_ids) + 1:) = gen_ids
+      call ft_tokenizer_detokenize(model%tok, all_ids, detok_all, st)
+      if (.not. ft_is_ok(st)) detok_all = ""
+
+      if (dump_ops) then
+        write (output_unit, '(a,a)') "  continuation   ", detok_gen
+      end if
+      write (output_unit, '(a,i0,a,i0,a,i0)') "  tokens         prompt=", size(prompt_ids), &
+        " (cached=", gstats%n_cached, ")   generated=", gstats%n_generated
+      write (output_unit, '(a,f8.1,a,f7.1,a,f7.1,a)') "  telemetry      ttft=", &
+        gstats%ttft_secs * 1000.0_real64, " ms   prefill=", gstats%prefill_tok_s, &
+        " tok/s   decode=", gstats%decode_tok_s, " tok/s"
       write (output_unit, '(a,a)') "  full_text      ", detok_all
 
       if (show_trace .and. trace%valid) then
@@ -590,32 +742,36 @@ contains
       write (output_unit, '(a)') "=============================================================================="
     end if
 
+    deallocate (delta_ids)
     call ft_workspace_free(ws)
     call ft_kv_cache_free(kv)
     call ft_model_free(model)
   end subroutine run_generate_cmd
 
-  !> Interactive offline chat REPL (plain screen-reader mode supported via --plain).
+  !> Interactive offline chat REPL with auto-template detection, live streaming,
+  !> multi-turn KV prefix reuse, and interactive slash commands (/reset, /stats, /kv, /temp, /system, /save, /help, /quit).
   subroutine run_chat_cmd(total_args)
     integer, intent(in) :: total_args
-    integer :: idx, max_new, ios, chat_fmt, n_msgs, i, ctx_cap, run_ctx
+    integer :: idx, max_new, ios, chat_fmt, n_msgs, i, ctx_cap, run_ctx, n_match, n_prev
     integer(int32) :: kv_mode
     integer(int64) :: seed
-    logical :: use_opt, use_par, plain_mode, has_sys, det_mode
-    character(len=:), allocatable :: a, val_s, model_path, sys_msg, detok_gen
+    logical :: use_opt, use_par, plain_mode, has_sys, det_mode, no_think
+    character(len=:), allocatable :: a, val_s, model_path, sys_msg, detok_gen, stop_seq
     character(len=2048) :: line_buf
+    character(len=64) :: model_sha
     type(ft_model_t) :: model
     type(ft_kv_cache_t) :: kv
     type(ft_workspace_t) :: ws
     type(ft_sampler_params_t) :: sp
     type(ft_rng_t) :: rng
+    type(ft_gen_stats_t) :: gstats, last_stats
     type(ft_chat_msg_t), allocatable :: history(:), tmp_h(:)
     type(ft_status_t) :: st
-    integer(int32), allocatable :: prompt_ids(:), gen_ids(:)
+    integer(int32), allocatable :: prompt_ids(:), gen_ids(:), cached_ids(:), delta_ids(:)
 
-    chat_fmt = FT_CHAT_CHATML
+    chat_fmt = FT_CHAT_AUTO
     kv_mode = FT_KV_F32
-    max_new = 64
+    max_new = 128
     ctx_cap = 4096
     seed = 42_int64
     use_opt = .false.
@@ -623,6 +779,8 @@ contains
     plain_mode = .false.
     has_sys = .false.
     det_mode = .false.
+    no_think = .false.
+    allocate (character(len=0) :: stop_seq)
     sp = ft_sampler_default()
     idx = 2
     do while (idx <= total_args)
@@ -635,6 +793,8 @@ contains
         use_par = .true.; idx = idx + 1
       else if (a == "--plain") then
         plain_mode = .true.; idx = idx + 1
+      else if (a == "--no-think") then
+        no_think = .true.; idx = idx + 1
       else if (a == "--deterministic") then
         det_mode = .true.; idx = idx + 1
       else if (a == "--max-tokens") then
@@ -655,6 +815,22 @@ contains
         read (val_s, *, iostat=ios) sp%temperature
         if (ios /= 0 .or. sp%temperature < 0.0_real32) call print_usage_and_fail()
         idx = idx + 2
+      else if (a == "--presence-penalty") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) sp%presence_penalty
+        if (ios /= 0) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--frequency-penalty") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) sp%frequency_penalty
+        if (ios /= 0) call print_usage_and_fail()
+        idx = idx + 2
+      else if (a == "--stop") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, stop_seq)
+        idx = idx + 2
       else if (a == "--seed") then
         if (idx + 1 > total_args) call print_usage_and_fail()
         call get_arg_alloc(idx + 1, val_s)
@@ -664,7 +840,9 @@ contains
       else if (a == "--chat") then
         if (idx + 1 > total_args) call print_usage_and_fail()
         call get_arg_alloc(idx + 1, val_s)
-        if (val_s == "chatml") then
+        if (val_s == "auto") then
+          chat_fmt = FT_CHAT_AUTO
+        else if (val_s == "chatml") then
           chat_fmt = FT_CHAT_CHATML
         else if (val_s == "llama3") then
           chat_fmt = FT_CHAT_LLAMA3
@@ -687,6 +865,10 @@ contains
 
     call ft_model_load(model_path, model, st)
     if (.not. ft_is_ok(st)) call fail_status(st)
+    if (chat_fmt == FT_CHAT_AUTO) then
+      chat_fmt = ft_chat_detect_template(model%tok)
+      if (chat_fmt == 0) chat_fmt = FT_CHAT_CHATML
+    end if
     run_ctx = min(model%hp%n_ctx, ctx_cap)
     call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, &
                           model%hp%d_head, run_ctx, st, kv_type=kv_mode)
@@ -695,6 +877,7 @@ contains
     if (.not. ft_is_ok(st)) call fail_status(st)
 
     call ft_rng_seed(rng, seed)
+    allocate (cached_ids(0))
     if (has_sys) then
       allocate (history(1))
       history(1)%role = "system"; history(1)%content = sys_msg
@@ -705,46 +888,143 @@ contains
     end if
 
     if (.not. plain_mode) then
-      write (output_unit, '(a,a,a)') "fortransformer chat (", model%hp%name, &
-        ") - type /quit to exit"
+      write (output_unit, '(a,a,a,i0,a)') "fortransformer chat (", model%hp%name, &
+        ", ctx=", run_ctx, ") - local offline inference; outputs may be inaccurate."
+      write (output_unit, '(a)') "Commands: /help  /reset  /stats  /kv  /temp <v>  /system <msg>  /save <file>  /quit"
     end if
 
     do
-      if (.not. plain_mode) write (output_unit, '(a)', advance='no') "user> "
+      if (.not. plain_mode) then
+        write (output_unit, '(a)', advance='no') "user> "
+        flush (output_unit)
+      end if
       read (input_unit, '(a)', iostat=ios) line_buf
       if (ios /= 0) exit
-      if (trim(line_buf) == "/quit" .or. trim(line_buf) == "/exit") exit
-      if (len_trim(line_buf) == 0) cycle
+      a = trim(line_buf)
+      if (len(a) == 0) cycle
+      if (a == "/quit" .or. a == "/exit") exit
+
+      if (a == "/help") then
+        write (output_unit, '(a)') "  /reset         Clear conversation history and KV cache"
+        write (output_unit, '(a)') "  /stats         Show last turn TTFT, prefill/decode tok/s, KV reuse"
+        write (output_unit, '(a)') "  /kv            Show active KV cache usage vs context budget"
+        write (output_unit, '(a)') "  /temp <val>    Change sampling temperature (0 = greedy)"
+        write (output_unit, '(a)') "  /system <msg>  Set system prompt and reset conversation"
+        write (output_unit, '(a)') "  /save <file>   Save active KV cache snapshot (.ftkv)"
+        write (output_unit, '(a)') "  /quit          Exit chat"
+        cycle
+      else if (a == "/reset") then
+        call ft_kv_cache_reset(kv)
+        deallocate (cached_ids); allocate (cached_ids(0))
+        deallocate (history)
+        if (has_sys) then
+          allocate (history(1))
+          history(1)%role = "system"; history(1)%content = sys_msg
+          n_msgs = 1
+        else
+          allocate (history(0))
+          n_msgs = 0
+        end if
+        if (.not. plain_mode) write (output_unit, '(a)') "[chat reset; KV cache cleared]"
+        cycle
+      else if (a == "/stats") then
+        write (output_unit, '(a,i0,a,i0,a,f8.1,a,f7.1,a,f7.1,a)') &
+          "  last turn: prompt=", last_stats%n_prompt, " cached=", last_stats%n_cached, &
+          " ttft=", last_stats%ttft_secs * 1000.0_real64, " ms  pp=", last_stats%prefill_tok_s, &
+          " tok/s  tg=", last_stats%decode_tok_s, " tok/s"
+        cycle
+      else if (a == "/kv") then
+        write (output_unit, '(a,i0,a,i0,a,f5.1,a)') "  kv used: ", kv%n_used, " / ", kv%n_ctx, &
+          " tokens (", 100.0_real64 * real(kv%n_used, real64) / real(max(1, kv%n_ctx), real64), "%)"
+        cycle
+      else if (len(a) > 6 .and. a(1:6) == "/temp ") then
+        read (a(7:), *, iostat=ios) sp%temperature
+        if (ios /= 0 .or. sp%temperature < 0.0_real32) then
+          write (output_unit, '(a)') "[invalid temperature]"
+        else
+          write (output_unit, '(a,f6.3)') "[temperature set to ", sp%temperature
+        end if
+        cycle
+      else if (len(a) > 8 .and. a(1:8) == "/system ") then
+        sys_msg = adjustl(a(9:))
+        has_sys = .true.
+        call ft_kv_cache_reset(kv)
+        deallocate (cached_ids); allocate (cached_ids(0))
+        deallocate (history); allocate (history(1))
+        history(1)%role = "system"; history(1)%content = sys_msg
+        n_msgs = 1
+        if (.not. plain_mode) write (output_unit, '(a)') "[system prompt updated; KV cache reset]"
+        cycle
+      else if (len(a) > 6 .and. a(1:6) == "/save ") then
+        call ft_sha256_file(model_path, model_sha, st)
+        if (.not. ft_is_ok(st)) model_sha = repeat("0", 64)
+        call ft_kv_cache_save(trim(adjustl(a(7:))), kv, model_sha, cached_ids, st)
+        if (ft_is_ok(st)) then
+          write (output_unit, '(a,a,a,i0,a)') "[saved KV snapshot to ", trim(adjustl(a(7:))), &
+            " (", kv%n_used, " tokens)]"
+        else
+          write (error_unit, '(a,a)') "save error: ", st%message
+        end if
+        cycle
+      end if
 
       allocate (tmp_h(n_msgs + 1))
       do i = 1, n_msgs
         tmp_h(i) = history(i)
       end do
       tmp_h(n_msgs + 1)%role = "user"
-      tmp_h(n_msgs + 1)%content = trim(line_buf)
+      tmp_h(n_msgs + 1)%content = a
       call move_alloc(tmp_h, history)
       n_msgs = n_msgs + 1
 
-      call ft_chat_format_tokens(model%tok, chat_fmt, history, .true., prompt_ids, st)
+      call ft_chat_format_tokens(model%tok, chat_fmt, history, .true., prompt_ids, st, no_think=no_think)
       if (.not. ft_is_ok(st)) then
         write (error_unit, '(a,a)') "chat format error: ", st%message
         exit
       end if
 
-      call ft_kv_cache_reset(kv)
-      call ft_generate_sampled_ref(model, kv, ws, prompt_ids, max_new, sp, rng, gen_ids, st, &
-                                   use_opt=use_opt, use_par=use_par, deterministic=det_mode)
+      ! Multi-turn KV prefix reuse: find longest common token prefix already in KV cache
+      n_prev = min(size(cached_ids), kv%n_used)
+      n_match = 0
+      do i = 1, min(n_prev, size(prompt_ids) - 1)
+        if (cached_ids(i) /= prompt_ids(i)) exit
+        n_match = i
+      end do
+      if (n_match == 0) call ft_kv_cache_reset(kv)
+
+      allocate (delta_ids(size(prompt_ids) - n_match))
+      delta_ids = prompt_ids(n_match + 1:)
+
+      if (plain_mode) then
+        call ft_generate_sampled_ref(model, kv, ws, delta_ids, max_new, sp, rng, gen_ids, st, &
+                                     use_opt=use_opt, use_par=use_par, deterministic=det_mode, &
+                                     start_pos0=n_match, stop_str=stop_seq, gen_stats=gstats)
+      else
+        write (output_unit, '(a)', advance='no') "assistant> "
+        flush (output_unit)
+        call ft_generate_sampled_ref(model, kv, ws, delta_ids, max_new, sp, rng, gen_ids, st, &
+                                     use_opt=use_opt, use_par=use_par, deterministic=det_mode, &
+                                     start_pos0=n_match, stop_str=stop_seq, &
+                                     on_token=stream_stdout_cb, gen_stats=gstats)
+        write (output_unit, '(a)') ""
+      end if
+      deallocate (delta_ids)
       if (.not. ft_is_ok(st)) then
         write (error_unit, '(a,a)') "generation error: ", st%message
         exit
       end if
+      last_stats = gstats
+
+      ! Update cached KV token prefix (prompt_ids + generated tokens without trailing EOG)
+      deallocate (cached_ids)
+      allocate (cached_ids(size(prompt_ids) + max(0, size(gen_ids) - 1)))
+      cached_ids(1:size(prompt_ids)) = prompt_ids
+      if (size(gen_ids) > 1) cached_ids(size(prompt_ids) + 1:) = gen_ids(1:size(gen_ids) - 1)
 
       call ft_tokenizer_detokenize(model%tok, gen_ids, detok_gen, st)
       if (.not. ft_is_ok(st)) detok_gen = ""
       if (plain_mode) then
         write (output_unit, '(a)') detok_gen
-      else
-        write (output_unit, '(a,a)') "assistant> ", detok_gen
       end if
 
       allocate (tmp_h(n_msgs + 1))
@@ -757,7 +1037,7 @@ contains
       n_msgs = n_msgs + 1
     end do
 
-    deallocate (history)
+    deallocate (history, cached_ids)
     call ft_workspace_free(ws)
     call ft_kv_cache_free(kv)
     call ft_model_free(model)
@@ -852,6 +1132,7 @@ contains
     if (.not. ft_is_ok(st)) call fail_status(st)
 
     call ft_bench_print_model_header(model, acct, n_pp + n_tg / 2, kv_mode, output_unit)
+    write (output_unit, '(a,a)') "  compiler       ", ft_compiler_version_str()
 
     allocate (prompt_ids(n_pp), pp_rates(n_reps), tg_rates(n_reps))
     prompt_ids = max(0_int32, model%tok%bos_id)

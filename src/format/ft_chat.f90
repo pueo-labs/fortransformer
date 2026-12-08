@@ -9,9 +9,10 @@ module ft_chat
   implicit none
   private
 
-  public :: FT_CHAT_CHATML, FT_CHAT_LLAMA3
-  public :: ft_chat_msg_t, ft_chat_format_tokens
+  public :: FT_CHAT_AUTO, FT_CHAT_CHATML, FT_CHAT_LLAMA3
+  public :: ft_chat_msg_t, ft_chat_detect_template, ft_chat_format_tokens
 
+  integer(int32), parameter :: FT_CHAT_AUTO   = 0_int32
   integer(int32), parameter :: FT_CHAT_CHATML = 1_int32
   integer(int32), parameter :: FT_CHAT_LLAMA3 = 2_int32
 
@@ -49,29 +50,62 @@ contains
     end do
   end subroutine append_ids
 
+  !> Auto-detect the model's native chat template from its vocabulary special tokens.
+  !> Returns FT_CHAT_CHATML, FT_CHAT_LLAMA3, or 0 if no chat markers are present.
+  pure integer(int32) function ft_chat_detect_template(tok) result(tpl)
+    type(ft_tokenizer_t), intent(in) :: tok
+
+    tpl = 0_int32
+    if (.not. tok%loaded) return
+    if (ft_tokenizer_lookup(tok, "<|im_start|>") >= 0_int32 .and. &
+        ft_tokenizer_lookup(tok, "<|im_end|>") >= 0_int32) then
+      tpl = FT_CHAT_CHATML
+    else if (ft_tokenizer_lookup(tok, "<|begin_of_text|>") >= 0_int32 .and. &
+             ft_tokenizer_lookup(tok, "<|start_header_id|>") >= 0_int32 .and. &
+             ft_tokenizer_lookup(tok, "<|end_header_id|>") >= 0_int32 .and. &
+             ft_tokenizer_lookup(tok, "<|eot_id|>") >= 0_int32) then
+      tpl = FT_CHAT_LLAMA3
+    end if
+  end function ft_chat_detect_template
+
   !> Assemble exact prompt token IDs for single-turn or multi-turn chat inputs.
-  subroutine ft_chat_format_tokens(tok, template_id, messages, add_gen_prompt, ids, status)
+  subroutine ft_chat_format_tokens(tok, template_id, messages, add_gen_prompt, ids, status, no_think)
     type(ft_tokenizer_t), intent(in) :: tok
     integer(int32), intent(in) :: template_id
     type(ft_chat_msg_t), intent(in) :: messages(:)
     logical, intent(in) :: add_gen_prompt
     integer(int32), allocatable, intent(out) :: ids(:)
     type(ft_status_t), intent(out) :: status
+    logical, intent(in), optional :: no_think
     character(len=1), parameter :: LF = achar(10)
-    integer(int32) :: id_im_start, id_im_end, id_bot, id_sh, id_eh, id_eot
+    integer(int32) :: tpl, id_im_start, id_im_end, id_bot, id_sh, id_eh, id_eot
+    integer(int32) :: id_th_open, id_th_close
     integer(int32), allocatable :: buf(:), part(:)
     integer :: i, n, cap
+    logical :: do_no_think
 
     if (.not. tok%loaded) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "tokenizer is not loaded")
       return
     end if
 
+    tpl = template_id
+    if (tpl == FT_CHAT_AUTO) then
+      tpl = ft_chat_detect_template(tok)
+      if (tpl == 0_int32) then
+        status = ft_status_err(FT_ERR_FORMAT, &
+          "could not auto-detect ChatML or Llama-3 special tokens in vocabulary")
+        return
+      end if
+    end if
+    do_no_think = .false.
+    if (present(no_think)) do_no_think = no_think
+
     n = 0
     cap = 64
     allocate (buf(cap))
 
-    select case (template_id)
+    select case (tpl)
     case (FT_CHAT_CHATML)
       ! ChatML (SmolLM2-Instruct, Qwen2-Instruct):
       !   <|im_start|>{role}\n{content}<|im_end|>\n
@@ -115,6 +149,18 @@ contains
           return
         end if
         call append_ids(buf, n, cap, part)
+        if (do_no_think) then
+          id_th_open  = ft_tokenizer_lookup(tok, "<think>")
+          id_th_close = ft_tokenizer_lookup(tok, "</think>")
+          if (id_th_open >= 0_int32 .and. id_th_close >= 0_int32) then
+            call append_id(buf, n, cap, id_th_open)
+            call ft_tokenizer_encode(tok, LF // LF, .false., .false., part, status)
+            if (ft_is_ok(status)) call append_ids(buf, n, cap, part)
+            call append_id(buf, n, cap, id_th_close)
+            call ft_tokenizer_encode(tok, LF // LF, .false., .false., part, status)
+            if (ft_is_ok(status)) call append_ids(buf, n, cap, part)
+          end if
+        end if
       end if
 
     case (FT_CHAT_LLAMA3)

@@ -28,6 +28,7 @@ module ft_tokenizer
             FT_TOK_USER_DEFINED, FT_TOK_UNUSED, FT_TOK_BYTE
   public :: ft_tokenizer_t, ft_detok_stream_t
   public :: ft_tokenizer_load_gguf, ft_tokenizer_free, ft_tokenizer_lookup
+  public :: ft_tokenizer_is_eog
   public :: ft_tokenizer_token_text, ft_tokenizer_encode, ft_tokenizer_detokenize
   public :: ft_detok_stream_init, ft_detok_stream_push, ft_detok_stream_flush
   public :: ft_fnv1a_hash32
@@ -55,6 +56,8 @@ module ft_tokenizer
     integer(int32) :: bos_id = 1_int32
     integer(int32) :: eos_id = 2_int32
     integer(int32) :: unk_id = 0_int32
+    integer :: n_eog = 0
+    integer(int32) :: eog_ids(16) = -1_int32
     logical :: add_bos_default = .true.
     logical :: add_space_prefix = .true.
     character(len=:), allocatable :: model_name
@@ -324,8 +327,65 @@ contains
     end do
 
     tok%loaded = .true.
+
+    ! Populate multi-EOG stop set (eos_id, eot_token_id, and standard control EOG markers)
+    tok%n_eog = 0
+    tok%eog_ids = -1_int32
+    call add_eog_id(tok, tok%eos_id)
+    call ft_gguf_get_int64(info, "tokenizer.ggml.eot_token_id", ival, found)
+    if (found .and. ival >= 0_int64 .and. ival < vcount) call add_eog_id(tok, int(ival, int32))
+    call add_eog_token_by_name(tok, "<|im_end|>")
+    call add_eog_token_by_name(tok, "<|eot_id|>")
+    call add_eog_token_by_name(tok, "<|endoftext|>")
+    call add_eog_token_by_name(tok, "<|end_of_text|>")
+    call add_eog_token_by_name(tok, "<end_of_turn>")
+
     status = ft_status_ok()
   end subroutine ft_tokenizer_load_gguf
+
+  subroutine add_eog_id(tok, id0)
+    type(ft_tokenizer_t), intent(inout) :: tok
+    integer(int32), intent(in) :: id0
+    integer :: k
+
+    if (id0 < 0_int32 .or. id0 >= tok%vocab_size) return
+    do k = 1, tok%n_eog
+      if (tok%eog_ids(k) == id0) return
+    end do
+    if (tok%n_eog < size(tok%eog_ids)) then
+      tok%n_eog = tok%n_eog + 1
+      tok%eog_ids(tok%n_eog) = id0
+    end if
+  end subroutine add_eog_id
+
+  subroutine add_eog_token_by_name(tok, name)
+    type(ft_tokenizer_t), intent(inout) :: tok
+    character(len=*), intent(in) :: name
+    integer(int32) :: id0
+
+    id0 = ft_tokenizer_lookup(tok, name)
+    if (id0 >= 0_int32) call add_eog_id(tok, id0)
+  end subroutine add_eog_token_by_name
+
+  !> Return true if id0 is an end-of-generation token (eos_id, eot_id, <|im_end|>, etc.).
+  pure logical function ft_tokenizer_is_eog(tok, id0) result(is_eog)
+    type(ft_tokenizer_t), intent(in) :: tok
+    integer(int32), intent(in) :: id0
+    integer :: k
+
+    is_eog = .false.
+    if (id0 < 0_int32) return
+    if (id0 == tok%eos_id) then
+      is_eog = .true.
+      return
+    end if
+    do k = 1, tok%n_eog
+      if (tok%eog_ids(k) == id0) then
+        is_eog = .true.
+        return
+      end if
+    end do
+  end function ft_tokenizer_is_eog
 
   subroutine ht_insert(tok, id0)
     type(ft_tokenizer_t), intent(inout) :: tok

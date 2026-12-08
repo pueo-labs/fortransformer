@@ -5,7 +5,7 @@
 module ft_kv_cache
   use ft_kinds, only: int16, int32, int64, real32
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, &
-                       FT_ERR_INVALID_ARG, FT_ERR_LIMIT
+                       FT_ERR_INVALID_ARG, FT_ERR_LIMIT, FT_ERR_IO, FT_ERR_FORMAT
   use ft_bytes, only: ft_safe_mul_i64
   use ft_f16, only: ft_f32_to_f16_bits, ft_f16_init_lut
   implicit none
@@ -14,7 +14,8 @@ module ft_kv_cache
   public :: FT_KV_F32, FT_KV_F16
   public :: ft_kv_cache_t
   public :: ft_kv_cache_init, ft_kv_cache_reset, ft_kv_cache_free, &
-            ft_kv_cache_store, ft_kv_cache_bytes
+            ft_kv_cache_store, ft_kv_cache_bytes, &
+            ft_kv_cache_save, ft_kv_cache_load
 
   integer(int32), parameter :: FT_KV_F32 = 0_int32
   integer(int32), parameter :: FT_KV_F16 = 1_int32
@@ -219,5 +220,142 @@ contains
     if (pos1 > cache%n_used) cache%n_used = pos1
     status = ft_status_ok()
   end subroutine ft_kv_cache_store
+
+  !> Save the used portion of a KV cache and its cached prompt prefix to a
+  !> compact pure-Fortran stream file ("FTKV0001") verified by model SHA-256.
+  subroutine ft_kv_cache_save(path, cache, model_sha256, prompt_ids, status)
+    character(len=*), intent(in) :: path
+    type(ft_kv_cache_t), intent(in) :: cache
+    character(len=64), intent(in) :: model_sha256
+    integer(int32), contiguous, intent(in) :: prompt_ids(:)
+    type(ft_status_t), intent(out) :: status
+    integer :: u, ios
+    integer(int32) :: endian_tag, n_prompt, n_used32, n_lay32, n_kvh32, d_h32
+
+    if (cache%n_layers <= 0 .or. cache%n_used < 0 .or. cache%n_used > cache%n_ctx) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "KV cache is not initialized for save")
+      return
+    end if
+    n_prompt = size(prompt_ids, kind=int32)
+    endian_tag = 1_int32
+    n_used32 = int(cache%n_used, int32)
+    n_lay32  = int(cache%n_layers, int32)
+    n_kvh32  = int(cache%n_kv_heads, int32)
+    d_h32    = int(cache%d_h, int32)
+
+    open (newunit=u, file=path, access="stream", form="unformatted", &
+          status="replace", action="write", iostat=ios)
+    if (ios /= 0) then
+      status = ft_status_err(FT_ERR_IO, "cannot open KV snapshot for write: " // trim(path))
+      return
+    end if
+
+    write (u, iostat=ios) "FTKV0001", endian_tag, cache%kv_type, n_lay32, n_kvh32, &
+                          d_h32, n_used32, model_sha256, n_prompt
+    if (ios == 0 .and. n_prompt > 0_int32) write (u, iostat=ios) prompt_ids(1:n_prompt)
+    if (ios == 0 .and. cache%n_used > 0) then
+      if (cache%kv_type == FT_KV_F16) then
+        write (u, iostat=ios) cache%k_f16(:, :, 1:cache%n_used, :)
+        if (ios == 0) write (u, iostat=ios) cache%v_f16(:, :, 1:cache%n_used, :)
+      else
+        write (u, iostat=ios) cache%k(:, :, 1:cache%n_used, :)
+        if (ios == 0) write (u, iostat=ios) cache%v(:, :, 1:cache%n_used, :)
+      end if
+    end if
+    close (u)
+    if (ios /= 0) then
+      status = ft_status_err(FT_ERR_IO, "write error saving KV snapshot: " // trim(path))
+      return
+    end if
+    status = ft_status_ok()
+  end subroutine ft_kv_cache_save
+
+  !> Load a pure-Fortran KV snapshot ("FTKV0001") into an initialized KV cache,
+  !> validating endianness, shape, KV type, and model SHA-256 digest.
+  subroutine ft_kv_cache_load(path, cache, expected_sha256, prompt_ids, status)
+    character(len=*), intent(in) :: path
+    type(ft_kv_cache_t), intent(inout) :: cache
+    character(len=64), intent(in) :: expected_sha256
+    integer(int32), allocatable, intent(out) :: prompt_ids(:)
+    type(ft_status_t), intent(out) :: status
+    character(len=8) :: magic
+    character(len=64) :: file_sha
+    integer(int32) :: endian_tag, kv_t, n_lay32, n_kvh32, d_h32, n_used32, n_prompt
+    integer :: u, ios
+    logical :: ex
+
+    inquire (file=path, exist=ex)
+    if (.not. ex) then
+      status = ft_status_err(FT_ERR_IO, "KV snapshot file not found: " // trim(path))
+      return
+    end if
+
+    open (newunit=u, file=path, access="stream", form="unformatted", &
+          status="old", action="read", iostat=ios)
+    if (ios /= 0) then
+      status = ft_status_err(FT_ERR_IO, "cannot open KV snapshot for read: " // trim(path))
+      return
+    end if
+
+    read (u, iostat=ios) magic, endian_tag, kv_t, n_lay32, n_kvh32, d_h32, &
+                         n_used32, file_sha, n_prompt
+    if (ios /= 0 .or. magic /= "FTKV0001") then
+      close (u)
+      status = ft_status_err(FT_ERR_FORMAT, "invalid KV snapshot header: " // trim(path))
+      return
+    end if
+    if (endian_tag /= 1_int32) then
+      close (u)
+      status = ft_status_err(FT_ERR_FORMAT, "KV snapshot endianness mismatch")
+      return
+    end if
+    if (len_trim(expected_sha256) > 0 .and. expected_sha256 /= repeat("0", 64) .and. &
+        file_sha /= expected_sha256) then
+      close (u)
+      status = ft_status_err(FT_ERR_FORMAT, "KV snapshot model SHA-256 mismatch")
+      return
+    end if
+    if (kv_t /= cache%kv_type .or. int(n_lay32) /= cache%n_layers .or. &
+        int(n_kvh32) /= cache%n_kv_heads .or. int(d_h32) /= cache%d_h) then
+      close (u)
+      status = ft_status_err(FT_ERR_FORMAT, "KV snapshot geometry or KV type mismatch")
+      return
+    end if
+    if (n_used32 < 0_int32 .or. int(n_used32) > cache%n_ctx .or. n_prompt < 0_int32) then
+      close (u)
+      status = ft_status_err(FT_ERR_LIMIT, "KV snapshot exceeds active context length")
+      return
+    end if
+
+    allocate (prompt_ids(n_prompt))
+    if (n_prompt > 0_int32) then
+      read (u, iostat=ios) prompt_ids(1:n_prompt)
+      if (ios /= 0) then
+        close (u)
+        status = ft_status_err(FT_ERR_IO, "truncated prompt IDs in KV snapshot")
+        return
+      end if
+    end if
+
+    call ft_kv_cache_reset(cache)
+    if (n_used32 > 0_int32) then
+      if (cache%kv_type == FT_KV_F16) then
+        read (u, iostat=ios) cache%k_f16(:, :, 1:n_used32, :)
+        if (ios == 0) read (u, iostat=ios) cache%v_f16(:, :, 1:n_used32, :)
+      else
+        read (u, iostat=ios) cache%k(:, :, 1:n_used32, :)
+        if (ios == 0) read (u, iostat=ios) cache%v(:, :, 1:n_used32, :)
+      end if
+      if (ios /= 0) then
+        close (u)
+        call ft_kv_cache_reset(cache)
+        status = ft_status_err(FT_ERR_IO, "truncated KV payload in snapshot")
+        return
+      end if
+    end if
+    close (u)
+    cache%n_used = int(n_used32)
+    status = ft_status_ok()
+  end subroutine ft_kv_cache_load
 
 end module ft_kv_cache

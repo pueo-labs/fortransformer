@@ -41,14 +41,43 @@ module ft_forward
   use ft_math_portable, only: ft_swiglu_portable, ft_attention_gqa_portable
   use ft_kv_cache, only: FT_KV_F16, ft_kv_cache_t, ft_kv_cache_store
   use ft_model, only: ft_model_t, ft_weight_2d_t, ft_workspace_t
+  use ft_tokenizer, only: ft_detok_stream_t, ft_detok_stream_init, ft_detok_stream_push, &
+                          ft_detok_stream_flush, ft_tokenizer_is_eog
   use ft_rng, only: ft_rng_t
   use ft_sampler, only: ft_sampler_params_t, ft_sample_next_token
   implicit none
   private
 
-  public :: ft_token_trace_t
+  public :: ft_token_trace_t, ft_gen_stats_t, ft_token_cb_iface
   public :: ft_forward_token_ref, ft_prefill_ref, ft_generate_greedy_ref, &
             ft_generate_sampled_ref, ft_print_token_trace
+
+  !> Abstract callback invoked as each generated token decodes to UTF-8 text.
+  !> Set cancel = .true. inside the callback to stop generation immediately.
+  abstract interface
+    subroutine ft_token_cb_iface(token_id, piece, cancel)
+      use ft_kinds, only: int32
+      implicit none
+      integer(int32), intent(in) :: token_id
+      character(len=*), intent(in) :: piece
+      logical, intent(inout) :: cancel
+    end subroutine ft_token_cb_iface
+  end interface
+
+  !> End-to-end generation timing and KV-reuse telemetry.
+  type :: ft_gen_stats_t
+    integer :: n_prompt = 0
+    integer :: n_cached = 0
+    integer :: n_generated = 0
+    real(real64) :: prefill_secs = 0.0_real64
+    real(real64) :: decode_secs = 0.0_real64
+    real(real64) :: ttft_secs = 0.0_real64
+    real(real64) :: prefill_tok_s = 0.0_real64
+    real(real64) :: decode_tok_s = 0.0_real64
+    logical :: stopped_by_eog = .false.
+    logical :: stopped_by_seq = .false.
+    logical :: stopped_by_cb = .false.
+  end type ft_gen_stats_t
 
   !> Lightweight one-token diagnostic capture for the Wave 3 inspector demo.
   type :: ft_token_trace_t
@@ -84,7 +113,7 @@ contains
     type(ft_token_trace_t), intent(out), optional :: trace
     logical, intent(in), optional :: use_opt, use_par, deterministic, compute_logits
     logical :: do_dump, do_trace, do_opt, do_par, do_det, do_logits
-    integer :: l, n_pos, d, n_ff, q_dim, kv_dim, du, tq, tk, tv, tg, tu
+    integer :: l, n_pos, d, n_ff, q_dim, kv_dim, du, tq, tk, tv, tg, tu, win_s
 
     if (.not. model%loaded) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "model is not loaded")
@@ -144,11 +173,15 @@ contains
 
     ! K8: build RoPE cos/sin table once for this position
     call ft_rope_table_ref(ws%rope_cs, ws%rope_sn, pos0, model%hp%n_rot, &
-                           model%hp%rope_freq_base)
+                           model%hp%rope_freq_base, model%hp%rope_freq_scale)
 
     do l = 1, model%hp%n_layers
-      ! K7: attention pre-norm
-      call ft_rmsnorm_f32_ref(ws%xb, ws%x, model%layers(l)%attn_norm, model%hp%rms_eps)
+      ! K7: attention pre-norm (optional for post-norm architectures like OLMo2/OLMo3)
+      if (allocated(model%layers(l)%attn_norm)) then
+        call ft_rmsnorm_f32_ref(ws%xb, ws%x, model%layers(l)%attn_norm, model%hp%rms_eps)
+      else
+        ws%xb(1:d) = ws%x(1:d)
+      end if
       if (do_dump) call dump_op(du, "attn_norm", l - 1, pos0, ws%xb, d)
       if (do_trace .and. l == 1) trace%l0_attn_norm_l2 = vec_l2_f64(ws%xb, d)
 
@@ -195,27 +228,37 @@ contains
       if (allocated(model%layers(l)%bk)) call ft_bias_add_f32_ref(ws%k, model%layers(l)%bk, kv_dim)
       if (allocated(model%layers(l)%bv)) call ft_bias_add_f32_ref(ws%v, model%layers(l)%bv, kv_dim)
 
-      ! Qwen3 per-head QK RMSNorm (applied per head before RoPE, matching qwen3.cpp)
+      ! Optional QK RMSNorm (per-head for Qwen3, full-vector for OLMo2/OLMo3)
       if (allocated(model%layers(l)%attn_q_norm)) then
-        call rmsnorm_heads_inplace(ws%q, model%hp%n_heads, model%hp%d_head, &
-                                   model%layers(l)%attn_q_norm, model%hp%rms_eps)
+        if (model%hp%qk_norm_full) then
+          call rmsnorm_inplace(ws%q, q_dim, model%layers(l)%attn_q_norm, model%hp%rms_eps)
+        else
+          call rmsnorm_heads_inplace(ws%q, model%hp%n_heads, model%hp%d_head, &
+                                     model%layers(l)%attn_q_norm, model%hp%rms_eps)
+        end if
       end if
       if (allocated(model%layers(l)%attn_k_norm)) then
-        call rmsnorm_heads_inplace(ws%k, model%hp%n_kv_heads, model%hp%d_head, &
-                                   model%layers(l)%attn_k_norm, model%hp%rms_eps)
+        if (model%hp%qk_norm_full) then
+          call rmsnorm_inplace(ws%k, kv_dim, model%layers(l)%attn_k_norm, model%hp%rms_eps)
+        else
+          call rmsnorm_heads_inplace(ws%k, model%hp%n_kv_heads, model%hp%d_head, &
+                                     model%layers(l)%attn_k_norm, model%hp%rms_eps)
+        end if
       end if
 
-      ! K8: RoPE (NORMAL for Llama, NEOX half-split for Qwen2) on Q and K
-      if (model%hp%rope_is_neox) then
-        call ft_rope_apply_neox_ref(ws%q, model%hp%n_heads, model%hp%d_head, &
-                                    model%hp%n_rot, ws%rope_cs, ws%rope_sn)
-        call ft_rope_apply_neox_ref(ws%k, model%hp%n_kv_heads, model%hp%d_head, &
-                                    model%hp%n_rot, ws%rope_cs, ws%rope_sn)
-      else
-        call ft_rope_apply_normal_ref(ws%q, model%hp%n_heads, model%hp%d_head, &
+      ! K8: RoPE (NORMAL for Llama/OLMo/SmolLM3, NEOX half-split for Qwen2/Qwen3; skipped on NoPE layers)
+      if (model%layers(l)%use_rope) then
+        if (model%hp%rope_is_neox) then
+          call ft_rope_apply_neox_ref(ws%q, model%hp%n_heads, model%hp%d_head, &
                                       model%hp%n_rot, ws%rope_cs, ws%rope_sn)
-        call ft_rope_apply_normal_ref(ws%k, model%hp%n_kv_heads, model%hp%d_head, &
+          call ft_rope_apply_neox_ref(ws%k, model%hp%n_kv_heads, model%hp%d_head, &
                                       model%hp%n_rot, ws%rope_cs, ws%rope_sn)
+        else
+          call ft_rope_apply_normal_ref(ws%q, model%hp%n_heads, model%hp%d_head, &
+                                        model%hp%n_rot, ws%rope_cs, ws%rope_sn)
+          call ft_rope_apply_normal_ref(ws%k, model%hp%n_kv_heads, model%hp%d_head, &
+                                        model%hp%n_rot, ws%rope_cs, ws%rope_sn)
+        end if
       end if
       if (do_dump) then
         call dump_op(du, "Qcur", l - 1, pos0, ws%q, q_dim)
@@ -228,49 +271,58 @@ contains
       call ft_kv_cache_store(kv, l, pos0, ws%k, ws%v, status)
       if (.not. ft_is_ok(status)) return
 
-      ! K9: causal grouped-query attention over positions 1..n_pos (F32 or F16 KV cache)
+      ! K9: causal GQA attention (with optional sliding window) over [win_s..n_pos]
+      win_s = 1
+      if (model%layers(l)%swa_window > 0) win_s = max(1, n_pos - model%layers(l)%swa_window + 1)
       if (kv%kv_type == FT_KV_F16) then
         if (do_par) then
           call ft_attention_gqa_f16kv_dc(ws%att_out, ws%q, &
                                          kv%k_f16(:, :, :, l), kv%v_f16(:, :, :, l), &
                                          n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
-                                         model%hp%d_head, ws%att_scores_2d, ws%att_probs_2d)
+                                         model%hp%d_head, ws%att_scores_2d, ws%att_probs_2d, win_s)
         else
           call ft_attention_gqa_f16kv_ref(ws%att_out, ws%q, &
                                           kv%k_f16(:, :, :, l), kv%v_f16(:, :, :, l), &
                                           n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
-                                          model%hp%d_head, ws%att_scores, ws%att_probs)
+                                          model%hp%d_head, ws%att_scores, ws%att_probs, win_s)
         end if
       else if (do_det) then
         call ft_attention_gqa_portable(ws%att_out, ws%q, &
                                        kv%k(:, :, :, l), kv%v(:, :, :, l), &
                                        n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
-                                       model%hp%d_head, ws%att_scores_2d, ws%att_probs_2d)
+                                       model%hp%d_head, ws%att_scores_2d, ws%att_probs_2d, win_s)
       else if (do_par) then
         call ft_attention_gqa_f32_dc(ws%att_out, ws%q, &
                                      kv%k(:, :, :, l), kv%v(:, :, :, l), &
                                      n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
-                                     model%hp%d_head, ws%att_scores_2d, ws%att_probs_2d)
+                                     model%hp%d_head, ws%att_scores_2d, ws%att_probs_2d, win_s)
       else
         call ft_attention_gqa_f32_ref(ws%att_out, ws%q, &
                                       kv%k(:, :, :, l), kv%v(:, :, :, l), &
                                       n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
-                                      model%hp%d_head, ws%att_scores, ws%att_probs)
+                                      model%hp%d_head, ws%att_scores, ws%att_probs, win_s)
       end if
       if (do_dump) call dump_op(du, "kqv", l - 1, pos0, ws%att_out, q_dim)
 
-      ! K4/K6: output projection + optional bias + K12 residual
+      ! K4/K6: output projection + optional bias + optional post-norm + K12 residual
       call matvec_weight_dispatch(ws%xb2, model%layers(l)%wo, ws%att_out, ws%act_q8_scales, ws%act_q8_vals, &
                                   ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
       if (allocated(model%layers(l)%bo)) call ft_bias_add_f32_ref(ws%xb2, model%layers(l)%bo, d)
+      if (allocated(model%layers(l)%attn_post_norm)) then
+        call rmsnorm_inplace(ws%xb2, d, model%layers(l)%attn_post_norm, model%hp%rms_eps)
+      end if
       if (do_dump) call dump_op(du, "attn_out", l - 1, pos0, ws%xb2, d)
       if (do_trace .and. l == 1) trace%l0_attn_out_l2 = vec_l2_f64(ws%xb2, d)
 
       call ft_residual_add_f32_ref(ws%x, ws%xb2, d)
       if (do_dump) call dump_op(du, "ffn_inp", l - 1, pos0, ws%x, d)
 
-      ! K7: FFN pre-norm
-      call ft_rmsnorm_f32_ref(ws%xb, ws%x, model%layers(l)%ffn_norm, model%hp%rms_eps)
+      ! K7: FFN pre-norm (optional for post-norm architectures like OLMo2/OLMo3)
+      if (allocated(model%layers(l)%ffn_norm)) then
+        call ft_rmsnorm_f32_ref(ws%xb, ws%x, model%layers(l)%ffn_norm, model%hp%rms_eps)
+      else
+        ws%xb(1:d) = ws%x(1:d)
+      end if
       if (do_dump) call dump_op(du, "ffn_norm", l - 1, pos0, ws%xb, d)
 
       ! K4/K6: gate and up projections + optional biases + K11 SwiGLU + K4/K6 down projection
@@ -322,6 +374,9 @@ contains
       call matvec_weight_dispatch(ws%xb2, model%layers(l)%wdown, ws%hb_out, ws%act_q8_scales, ws%act_q8_vals, &
                                   ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
       if (allocated(model%layers(l)%bdown)) call ft_bias_add_f32_ref(ws%xb2, model%layers(l)%bdown, d)
+      if (allocated(model%layers(l)%ffn_post_norm)) then
+        call rmsnorm_inplace(ws%xb2, d, model%layers(l)%ffn_post_norm, model%hp%rms_eps)
+      end if
       if (do_dump) call dump_op(du, "ffn_out", l - 1, pos0, ws%xb2, d)
 
       ! K12: residual
@@ -362,24 +417,26 @@ contains
   !> is fetched and unpacked once per chunk, and computes lm_head only on the
   !> final prompt token (T0 bit-identical to sequential prefill).
   subroutine ft_prefill_ref(model, kv, ws, prompt_ids, status, dump_unit, last_trace, &
-                            use_opt, use_par, deterministic)
+                            use_opt, use_par, deterministic, start_pos0)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
     integer(int32), contiguous, intent(in) :: prompt_ids(:)
     type(ft_status_t), intent(out) :: status
-    integer, intent(in), optional :: dump_unit
+    integer, intent(in), optional :: dump_unit, start_pos0
     type(ft_token_trace_t), intent(out), optional :: last_trace
     logical, intent(in), optional :: use_opt, use_par, deterministic
     logical :: do_opt, do_par, do_det
-    integer :: i, n_prompt
+    integer :: i, n_prompt, p0
 
     n_prompt = size(prompt_ids)
+    p0 = 0
+    if (present(start_pos0)) p0 = start_pos0
     if (n_prompt <= 0) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "prompt_ids must not be empty")
       return
     end if
-    if (n_prompt > kv%n_ctx) then
+    if (p0 < 0 .or. p0 + n_prompt > kv%n_ctx) then
       status = ft_status_err(FT_ERR_LIMIT, "prompt length exceeds active context_length")
       return
     end if
@@ -392,18 +449,18 @@ contains
     if (present(deterministic)) do_det = deterministic
 
     if (.not. present(dump_unit) .and. (do_opt .or. do_par) .and. n_prompt >= 2) then
-      call prefill_batched(model, kv, ws, prompt_ids, status, last_trace, do_opt, do_par, do_det)
+      call prefill_batched(model, kv, ws, prompt_ids, status, last_trace, do_opt, do_par, do_det, p0)
       return
     end if
 
     do i = 1, n_prompt
       if (i == n_prompt .and. present(last_trace)) then
-        call ft_forward_token_ref(model, kv, ws, prompt_ids(i), i - 1, status, &
+        call ft_forward_token_ref(model, kv, ws, prompt_ids(i), p0 + i - 1, status, &
                                   dump_unit=dump_unit, trace=last_trace, &
                                   use_opt=use_opt, use_par=use_par, deterministic=deterministic, &
                                   compute_logits=.true.)
       else
-        call ft_forward_token_ref(model, kv, ws, prompt_ids(i), i - 1, status, &
+        call ft_forward_token_ref(model, kv, ws, prompt_ids(i), p0 + i - 1, status, &
                                   dump_unit=dump_unit, use_opt=use_opt, use_par=use_par, &
                                   deterministic=deterministic, &
                                   compute_logits=(present(dump_unit) .or. i == n_prompt))
@@ -416,7 +473,7 @@ contains
   !> Multi-token batched prompt prefill (chunks of up to FT_PREFILL_TBLK=8 tokens).
   !> Bit-identical to token-by-token prefill under use_opt / use_par while cutting
   !> DRAM weight traffic up to 8x and skipping unused non-final lm_head projections.
-  subroutine prefill_batched(model, kv, ws, prompt_ids, status, last_trace, do_opt, do_par, do_det)
+  subroutine prefill_batched(model, kv, ws, prompt_ids, status, last_trace, do_opt, do_par, do_det, p0)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
@@ -424,8 +481,9 @@ contains
     type(ft_status_t), intent(out) :: status
     type(ft_token_trace_t), intent(out), optional :: last_trace
     logical, intent(in) :: do_opt, do_par, do_det
+    integer, intent(in) :: p0
     integer :: n_prompt, d, n_ff, q_dim, kv_dim, n_rot, max_dim, n_q8_blk, n_qk_sb
-    integer :: start_idx, nb, t, l, pos0, n_pos
+    integer :: start_idx, nb, t, l, pos0, n_pos, win_s
     integer :: tq, tk, tv, tg, tu
     logical :: do_trace, is_last_chunk
     real(real32), allocatable :: x_blk(:, :), xb_blk(:, :), xb2_blk(:, :)
@@ -488,21 +546,26 @@ contains
 
       ! Embed chunk tokens and build RoPE tables
       do t = 1, nb
-        pos0 = start_idx + t - 2
+        pos0 = p0 + start_idx + t - 2
         call embed_weight_ref(x_blk(:, t), model%token_embd, prompt_ids(start_idx + t - 1))
-        call ft_rope_table_ref(cs_blk(:, t), sn_blk(:, t), pos0, n_rot, model%hp%rope_freq_base)
+        call ft_rope_table_ref(cs_blk(:, t), sn_blk(:, t), pos0, n_rot, &
+                               model%hp%rope_freq_base, model%hp%rope_freq_scale)
       end do
       if (do_trace .and. is_last_chunk) then
         last_trace%valid = .true.
         last_trace%input_token_id = prompt_ids(n_prompt)
-        last_trace%pos0 = n_prompt - 1
+        last_trace%pos0 = p0 + n_prompt - 1
         last_trace%embd_l2 = vec_l2_f64(x_blk(:, nb), d)
       end if
 
       do l = 1, model%hp%n_layers
-        ! K7: attention pre-norm
+        ! K7: attention pre-norm (optional for post-norm architectures)
         do t = 1, nb
-          call ft_rmsnorm_f32_ref(xb_blk(:, t), x_blk(:, t), model%layers(l)%attn_norm, model%hp%rms_eps)
+          if (allocated(model%layers(l)%attn_norm)) then
+            call ft_rmsnorm_f32_ref(xb_blk(:, t), x_blk(:, t), model%layers(l)%attn_norm, model%hp%rms_eps)
+          else
+            xb_blk(1:d, t) = x_blk(1:d, t)
+          end if
         end do
         if (do_trace .and. is_last_chunk .and. l == 1) then
           last_trace%l0_attn_norm_l2 = vec_l2_f64(xb_blk(:, nb), d)
@@ -528,30 +591,40 @@ contains
         call matmul_weight_prequant(k_blk, model%layers(l)%wk, xb_blk, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
         call matmul_weight_prequant(v_blk, model%layers(l)%wv, xb_blk, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
 
-        ! Biases, optional Qwen3 QK norm, RoPE, KV store
+        ! Biases, optional QK norm, RoPE (skipped on NoPE layers), KV store
         do t = 1, nb
-          pos0 = start_idx + t - 2
+          pos0 = p0 + start_idx + t - 2
           if (allocated(model%layers(l)%bq)) call ft_bias_add_f32_ref(q_blk(:, t), model%layers(l)%bq, q_dim)
           if (allocated(model%layers(l)%bk)) call ft_bias_add_f32_ref(k_blk(:, t), model%layers(l)%bk, kv_dim)
           if (allocated(model%layers(l)%bv)) call ft_bias_add_f32_ref(v_blk(:, t), model%layers(l)%bv, kv_dim)
           if (allocated(model%layers(l)%attn_q_norm)) then
-            call rmsnorm_heads_inplace(q_blk(:, t), model%hp%n_heads, model%hp%d_head, &
-                                       model%layers(l)%attn_q_norm, model%hp%rms_eps)
+            if (model%hp%qk_norm_full) then
+              call rmsnorm_inplace(q_blk(:, t), q_dim, model%layers(l)%attn_q_norm, model%hp%rms_eps)
+            else
+              call rmsnorm_heads_inplace(q_blk(:, t), model%hp%n_heads, model%hp%d_head, &
+                                         model%layers(l)%attn_q_norm, model%hp%rms_eps)
+            end if
           end if
           if (allocated(model%layers(l)%attn_k_norm)) then
-            call rmsnorm_heads_inplace(k_blk(:, t), model%hp%n_kv_heads, model%hp%d_head, &
-                                       model%layers(l)%attn_k_norm, model%hp%rms_eps)
+            if (model%hp%qk_norm_full) then
+              call rmsnorm_inplace(k_blk(:, t), kv_dim, model%layers(l)%attn_k_norm, model%hp%rms_eps)
+            else
+              call rmsnorm_heads_inplace(k_blk(:, t), model%hp%n_kv_heads, model%hp%d_head, &
+                                         model%layers(l)%attn_k_norm, model%hp%rms_eps)
+            end if
           end if
-          if (model%hp%rope_is_neox) then
-            call ft_rope_apply_neox_ref(q_blk(:, t), model%hp%n_heads, model%hp%d_head, &
-                                        n_rot, cs_blk(:, t), sn_blk(:, t))
-            call ft_rope_apply_neox_ref(k_blk(:, t), model%hp%n_kv_heads, model%hp%d_head, &
-                                        n_rot, cs_blk(:, t), sn_blk(:, t))
-          else
-            call ft_rope_apply_normal_ref(q_blk(:, t), model%hp%n_heads, model%hp%d_head, &
+          if (model%layers(l)%use_rope) then
+            if (model%hp%rope_is_neox) then
+              call ft_rope_apply_neox_ref(q_blk(:, t), model%hp%n_heads, model%hp%d_head, &
                                           n_rot, cs_blk(:, t), sn_blk(:, t))
-            call ft_rope_apply_normal_ref(k_blk(:, t), model%hp%n_kv_heads, model%hp%d_head, &
+              call ft_rope_apply_neox_ref(k_blk(:, t), model%hp%n_kv_heads, model%hp%d_head, &
                                           n_rot, cs_blk(:, t), sn_blk(:, t))
+            else
+              call ft_rope_apply_normal_ref(q_blk(:, t), model%hp%n_heads, model%hp%d_head, &
+                                            n_rot, cs_blk(:, t), sn_blk(:, t))
+              call ft_rope_apply_normal_ref(k_blk(:, t), model%hp%n_kv_heads, model%hp%d_head, &
+                                            n_rot, cs_blk(:, t), sn_blk(:, t))
+            end if
           end if
           call ft_kv_cache_store(kv, l, pos0, k_blk(:, t), v_blk(:, t), status)
           if (.not. ft_is_ok(status)) return
@@ -560,50 +633,59 @@ contains
           last_trace%l0_q_l2 = vec_l2_f64(q_blk(:, nb), q_dim)
         end if
 
-        ! Causal GQA attention for each token in the chunk
+        ! Causal GQA attention for each token in the chunk (with optional SWA)
         do t = 1, nb
-          n_pos = start_idx + t - 1
+          n_pos = p0 + start_idx + t - 1
+          win_s = 1
+          if (model%layers(l)%swa_window > 0) win_s = max(1, n_pos - model%layers(l)%swa_window + 1)
           if (kv%kv_type == FT_KV_F16) then
             if (do_par) then
               call ft_attention_gqa_f16kv_dc(att_blk(:, t), q_blk(:, t), &
                                              kv%k_f16(:, :, :, l), kv%v_f16(:, :, :, l), &
                                              n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
-                                             model%hp%d_head, ws%att_scores_2d, ws%att_probs_2d)
+                                             model%hp%d_head, ws%att_scores_2d, ws%att_probs_2d, win_s)
             else
               call ft_attention_gqa_f16kv_ref(att_blk(:, t), q_blk(:, t), &
                                               kv%k_f16(:, :, :, l), kv%v_f16(:, :, :, l), &
                                               n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
-                                              model%hp%d_head, ws%att_scores, ws%att_probs)
+                                              model%hp%d_head, ws%att_scores, ws%att_probs, win_s)
             end if
           else if (do_det) then
             call ft_attention_gqa_portable(att_blk(:, t), q_blk(:, t), &
                                            kv%k(:, :, :, l), kv%v(:, :, :, l), &
                                            n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
-                                           model%hp%d_head, ws%att_scores_2d, ws%att_probs_2d)
+                                           model%hp%d_head, ws%att_scores_2d, ws%att_probs_2d, win_s)
           else if (do_par) then
             call ft_attention_gqa_f32_dc(att_blk(:, t), q_blk(:, t), &
                                          kv%k(:, :, :, l), kv%v(:, :, :, l), &
                                          n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
-                                         model%hp%d_head, ws%att_scores_2d, ws%att_probs_2d)
+                                         model%hp%d_head, ws%att_scores_2d, ws%att_probs_2d, win_s)
           else
             call ft_attention_gqa_f32_ref(att_blk(:, t), q_blk(:, t), &
                                           kv%k(:, :, :, l), kv%v(:, :, :, l), &
                                           n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
-                                          model%hp%d_head, ws%att_scores, ws%att_probs)
+                                          model%hp%d_head, ws%att_scores, ws%att_probs, win_s)
           end if
         end do
 
-        ! Batched wo projection + residual
+        ! Batched wo projection + optional post-norm + residual
         call matmul_weight_dispatch(xb2_blk, model%layers(l)%wo, att_blk, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
         do t = 1, nb
           if (allocated(model%layers(l)%bo)) call ft_bias_add_f32_ref(xb2_blk(:, t), model%layers(l)%bo, d)
+          if (allocated(model%layers(l)%attn_post_norm)) then
+            call rmsnorm_inplace(xb2_blk(:, t), d, model%layers(l)%attn_post_norm, model%hp%rms_eps)
+          end if
         end do
         if (do_trace .and. is_last_chunk .and. l == 1) then
           last_trace%l0_attn_out_l2 = vec_l2_f64(xb2_blk(:, nb), d)
         end if
         do t = 1, nb
           call ft_residual_add_f32_ref(x_blk(:, t), xb2_blk(:, t), d)
-          call ft_rmsnorm_f32_ref(xb_blk(:, t), x_blk(:, t), model%layers(l)%ffn_norm, model%hp%rms_eps)
+          if (allocated(model%layers(l)%ffn_norm)) then
+            call ft_rmsnorm_f32_ref(xb_blk(:, t), x_blk(:, t), model%layers(l)%ffn_norm, model%hp%rms_eps)
+          else
+            xb_blk(1:d, t) = x_blk(1:d, t)
+          end if
         end do
 
         ! Quantize chunk once for Gate + Up
@@ -632,10 +714,13 @@ contains
           end if
         end do
 
-        ! Batched wdown projection + residual
+        ! Batched wdown projection + optional post-norm + residual
         call matmul_weight_dispatch(xb2_blk, model%layers(l)%wdown, hbo_blk, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
         do t = 1, nb
           if (allocated(model%layers(l)%bdown)) call ft_bias_add_f32_ref(xb2_blk(:, t), model%layers(l)%bdown, d)
+          if (allocated(model%layers(l)%ffn_post_norm)) then
+            call rmsnorm_inplace(xb2_blk(:, t), d, model%layers(l)%ffn_post_norm, model%hp%rms_eps)
+          end if
           call ft_residual_add_f32_ref(x_blk(:, t), xb2_blk(:, t), d)
         end do
         if (do_trace .and. is_last_chunk .and. l == 1) then
@@ -676,7 +761,8 @@ contains
   !> Context overflow returns FT_ERR_LIMIT cleanly without silent shifting.
   subroutine ft_generate_greedy_ref(model, kv, ws, prompt_ids, max_new_tokens, &
                                     gen_ids, status, stop_on_eos, dump_unit, first_trace, &
-                                    use_opt, use_par, deterministic)
+                                    use_opt, use_par, deterministic, &
+                                    start_pos0, stop_str, on_token, gen_stats)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
@@ -685,17 +771,33 @@ contains
     integer(int32), allocatable, intent(out) :: gen_ids(:)
     type(ft_status_t), intent(out) :: status
     logical, intent(in), optional :: stop_on_eos
-    integer, intent(in), optional :: dump_unit
+    integer, intent(in), optional :: dump_unit, start_pos0
     type(ft_token_trace_t), intent(out), optional :: first_trace
     logical, intent(in), optional :: use_opt, use_par, deterministic
-    logical :: do_eos
-    integer :: n_prompt, step, produced, pos0
+    character(len=*), intent(in), optional :: stop_str
+    procedure(ft_token_cb_iface), optional :: on_token
+    type(ft_gen_stats_t), intent(out), optional :: gen_stats
+    logical :: do_eos, do_stop, cancel_gen, is_eog
+    integer :: n_prompt, p0, step, produced, pos0, slen
     integer(int32) :: next_id, second_id
+    integer(int64) :: t_start, t_prefill, t_first, t_end, clk_rate
     real(real32) :: best_val, second_val
     integer(int32), allocatable :: buf(:)
+    type(ft_detok_stream_t) :: dstream
+    type(ft_status_t) :: dst
+    character(len=:), allocatable :: piece, tail_acc
+    type(ft_gen_stats_t) :: st_loc
 
     do_eos = .true.
     if (present(stop_on_eos)) do_eos = stop_on_eos
+    p0 = 0
+    if (present(start_pos0)) p0 = start_pos0
+    do_stop = .false.
+    slen = 0
+    if (present(stop_str)) then
+      slen = len(stop_str)
+      do_stop = (slen > 0)
+    end if
 
     n_prompt = size(prompt_ids)
     if (n_prompt <= 0) then
@@ -706,43 +808,102 @@ contains
       status = ft_status_err(FT_ERR_INVALID_ARG, "max_new_tokens must be non-negative")
       return
     end if
-    if (int(n_prompt, int64) + int(max_new_tokens, int64) > int(kv%n_ctx, int64)) then
+    if (p0 < 0 .or. int(p0, int64) + int(n_prompt, int64) + int(max_new_tokens, int64) > int(kv%n_ctx, int64)) then
       status = ft_status_err(FT_ERR_LIMIT, &
         "prompt_len + max_new_tokens exceeds active context_length")
       return
     end if
 
+    call system_clock(count=t_start, count_rate=clk_rate)
     call ft_prefill_ref(model, kv, ws, prompt_ids, status, &
                         dump_unit=dump_unit, last_trace=first_trace, &
-                        use_opt=use_opt, use_par=use_par, deterministic=deterministic)
+                        use_opt=use_opt, use_par=use_par, deterministic=deterministic, &
+                        start_pos0=p0)
+    call system_clock(count=t_prefill)
     if (.not. ft_is_ok(status)) return
+
+    st_loc%n_prompt = n_prompt
+    st_loc%n_cached = p0
+    if (clk_rate > 0_int64) then
+      st_loc%prefill_secs = real(max(0_int64, t_prefill - t_start), real64) / real(clk_rate, real64)
+      if (st_loc%prefill_secs > 0.0_real64) then
+        st_loc%prefill_tok_s = real(n_prompt, real64) / st_loc%prefill_secs
+      end if
+    end if
 
     if (max_new_tokens == 0) then
       allocate (gen_ids(0))
+      if (present(gen_stats)) gen_stats = st_loc
       status = ft_status_ok()
       return
     end if
 
+    call ft_detok_stream_init(dstream, .false.)
+    tail_acc = ""
     allocate (buf(max_new_tokens))
     produced = 0
+    t_first = t_prefill
+    cancel_gen = .false.
+
     do step = 1, max_new_tokens
       call ft_argmax_f32_ref(ws%logits, model%hp%n_vocab, next_id, best_val, &
                              second_id, second_val)
+      if (step == 1) call system_clock(count=t_first)
       produced = produced + 1
       buf(produced) = next_id
 
-      if (do_eos .and. model%tok%eos_id >= 0_int32) then
-        if (next_id == model%tok%eos_id) exit
+      is_eog = (do_eos .and. ft_tokenizer_is_eog(model%tok, next_id))
+      if (is_eog) then
+        st_loc%stopped_by_eog = .true.
+        exit
+      end if
+
+      if (present(on_token) .or. do_stop) then
+        call ft_detok_stream_push(model%tok, dstream, next_id, piece, dst)
+        if (.not. ft_is_ok(dst)) piece = ""
+        if (present(on_token)) then
+          call on_token(next_id, piece, cancel_gen)
+          if (cancel_gen) then
+            st_loc%stopped_by_cb = .true.
+            exit
+          end if
+        end if
+        if (do_stop .and. len(piece) > 0) then
+          tail_acc = tail_acc // piece
+          if (index(tail_acc, stop_str) > 0) then
+            st_loc%stopped_by_seq = .true.
+            exit
+          end if
+          if (len(tail_acc) > 4 * slen + 64) then
+            tail_acc = tail_acc(len(tail_acc) - 2 * slen + 1:)
+          end if
+        end if
       end if
 
       if (step < max_new_tokens) then
-        pos0 = n_prompt + step - 1
+        pos0 = p0 + n_prompt + step - 1
         call ft_forward_token_ref(model, kv, ws, next_id, pos0, status, &
                                   dump_unit=dump_unit, use_opt=use_opt, use_par=use_par, &
                                   deterministic=deterministic)
         if (.not. ft_is_ok(status)) return
       end if
     end do
+
+    if (present(on_token) .and. .not. cancel_gen) then
+      call ft_detok_stream_flush(dstream, piece)
+      if (len(piece) > 0) call on_token(-1_int32, piece, cancel_gen)
+    end if
+
+    call system_clock(count=t_end)
+    st_loc%n_generated = produced
+    if (clk_rate > 0_int64) then
+      st_loc%ttft_secs = real(max(0_int64, t_first - t_start), real64) / real(clk_rate, real64)
+      st_loc%decode_secs = real(max(0_int64, t_end - t_prefill), real64) / real(clk_rate, real64)
+      if (st_loc%decode_secs > 0.0_real64 .and. produced > 0) then
+        st_loc%decode_tok_s = real(produced, real64) / st_loc%decode_secs
+      end if
+    end if
+    if (present(gen_stats)) gen_stats = st_loc
 
     allocate (gen_ids(produced))
     if (produced > 0) gen_ids(1:produced) = buf(1:produced)
@@ -751,10 +912,12 @@ contains
   end subroutine ft_generate_greedy_ref
 
   !> Run prefill + K14 sampled generation (temperature, top-k, min-p, top-p,
-  !> repetition penalty, deterministic xoshiro128** RNG).
+  !> repetition/presence/frequency penalties, deterministic xoshiro128** RNG),
+  !> with optional live token streaming callback, stop sequence, and KV reuse.
   subroutine ft_generate_sampled_ref(model, kv, ws, prompt_ids, max_new_tokens, &
                                      sampler, rng, gen_ids, status, stop_on_eos, &
-                                     dump_unit, first_trace, use_opt, use_par, deterministic)
+                                     dump_unit, first_trace, use_opt, use_par, deterministic, &
+                                     start_pos0, stop_str, on_token, gen_stats)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
@@ -765,16 +928,32 @@ contains
     integer(int32), allocatable, intent(out) :: gen_ids(:)
     type(ft_status_t), intent(out) :: status
     logical, intent(in), optional :: stop_on_eos
-    integer, intent(in), optional :: dump_unit
+    integer, intent(in), optional :: dump_unit, start_pos0
     type(ft_token_trace_t), intent(out), optional :: first_trace
     logical, intent(in), optional :: use_opt, use_par, deterministic
-    logical :: do_eos
-    integer :: n_prompt, step, produced, pos0, hist_len
+    character(len=*), intent(in), optional :: stop_str
+    procedure(ft_token_cb_iface), optional :: on_token
+    type(ft_gen_stats_t), intent(out), optional :: gen_stats
+    logical :: do_eos, do_stop, cancel_gen, is_eog
+    integer :: n_prompt, p0, step, produced, pos0, hist_len, slen
     integer(int32) :: next_id
+    integer(int64) :: t_start, t_prefill, t_first, t_end, clk_rate
     integer(int32), allocatable :: buf(:), history(:)
+    type(ft_detok_stream_t) :: dstream
+    type(ft_status_t) :: dst
+    character(len=:), allocatable :: piece, tail_acc
+    type(ft_gen_stats_t) :: st_loc
 
     do_eos = .true.
     if (present(stop_on_eos)) do_eos = stop_on_eos
+    p0 = 0
+    if (present(start_pos0)) p0 = start_pos0
+    do_stop = .false.
+    slen = 0
+    if (present(stop_str)) then
+      slen = len(stop_str)
+      do_stop = (slen > 0)
+    end if
 
     n_prompt = size(prompt_ids)
     if (n_prompt <= 0) then
@@ -785,28 +964,45 @@ contains
       status = ft_status_err(FT_ERR_INVALID_ARG, "max_new_tokens must be non-negative")
       return
     end if
-    if (int(n_prompt, int64) + int(max_new_tokens, int64) > int(kv%n_ctx, int64)) then
+    if (p0 < 0 .or. int(p0, int64) + int(n_prompt, int64) + int(max_new_tokens, int64) > int(kv%n_ctx, int64)) then
       status = ft_status_err(FT_ERR_LIMIT, &
         "prompt_len + max_new_tokens exceeds active context_length")
       return
     end if
 
+    call system_clock(count=t_start, count_rate=clk_rate)
     call ft_prefill_ref(model, kv, ws, prompt_ids, status, &
                         dump_unit=dump_unit, last_trace=first_trace, &
-                        use_opt=use_opt, use_par=use_par, deterministic=deterministic)
+                        use_opt=use_opt, use_par=use_par, deterministic=deterministic, &
+                        start_pos0=p0)
+    call system_clock(count=t_prefill)
     if (.not. ft_is_ok(status)) return
+
+    st_loc%n_prompt = n_prompt
+    st_loc%n_cached = p0
+    if (clk_rate > 0_int64) then
+      st_loc%prefill_secs = real(max(0_int64, t_prefill - t_start), real64) / real(clk_rate, real64)
+      if (st_loc%prefill_secs > 0.0_real64) then
+        st_loc%prefill_tok_s = real(n_prompt, real64) / st_loc%prefill_secs
+      end if
+    end if
 
     if (max_new_tokens == 0) then
       allocate (gen_ids(0))
+      if (present(gen_stats)) gen_stats = st_loc
       status = ft_status_ok()
       return
     end if
 
+    call ft_detok_stream_init(dstream, .false.)
+    tail_acc = ""
     allocate (buf(max_new_tokens))
     allocate (history(n_prompt + max_new_tokens))
     history(1:n_prompt) = prompt_ids
     hist_len = n_prompt
     produced = 0
+    t_first = t_prefill
+    cancel_gen = .false.
 
     do step = 1, max_new_tokens
       call ft_sample_next_token(ws%logits, model%hp%n_vocab, sampler, rng, next_id, status, &
@@ -815,17 +1011,42 @@ contains
         deallocate (buf, history)
         return
       end if
+      if (step == 1) call system_clock(count=t_first)
       produced = produced + 1
       buf(produced) = next_id
       hist_len = hist_len + 1
       history(hist_len) = next_id
 
-      if (do_eos .and. model%tok%eos_id >= 0_int32) then
-        if (next_id == model%tok%eos_id) exit
+      is_eog = (do_eos .and. ft_tokenizer_is_eog(model%tok, next_id))
+      if (is_eog) then
+        st_loc%stopped_by_eog = .true.
+        exit
+      end if
+
+      if (present(on_token) .or. do_stop) then
+        call ft_detok_stream_push(model%tok, dstream, next_id, piece, dst)
+        if (.not. ft_is_ok(dst)) piece = ""
+        if (present(on_token)) then
+          call on_token(next_id, piece, cancel_gen)
+          if (cancel_gen) then
+            st_loc%stopped_by_cb = .true.
+            exit
+          end if
+        end if
+        if (do_stop .and. len(piece) > 0) then
+          tail_acc = tail_acc // piece
+          if (index(tail_acc, stop_str) > 0) then
+            st_loc%stopped_by_seq = .true.
+            exit
+          end if
+          if (len(tail_acc) > 4 * slen + 64) then
+            tail_acc = tail_acc(len(tail_acc) - 2 * slen + 1:)
+          end if
+        end if
       end if
 
       if (step < max_new_tokens) then
-        pos0 = n_prompt + step - 1
+        pos0 = p0 + n_prompt + step - 1
         call ft_forward_token_ref(model, kv, ws, next_id, pos0, status, &
                                   dump_unit=dump_unit, use_opt=use_opt, use_par=use_par, &
                                   deterministic=deterministic)
@@ -835,6 +1056,22 @@ contains
         end if
       end if
     end do
+
+    if (present(on_token) .and. .not. cancel_gen) then
+      call ft_detok_stream_flush(dstream, piece)
+      if (len(piece) > 0) call on_token(-1_int32, piece, cancel_gen)
+    end if
+
+    call system_clock(count=t_end)
+    st_loc%n_generated = produced
+    if (clk_rate > 0_int64) then
+      st_loc%ttft_secs = real(max(0_int64, t_first - t_start), real64) / real(clk_rate, real64)
+      st_loc%decode_secs = real(max(0_int64, t_end - t_prefill), real64) / real(clk_rate, real64)
+      if (st_loc%decode_secs > 0.0_real64 .and. produced > 0) then
+        st_loc%decode_tok_s = real(produced, real64) / st_loc%decode_secs
+      end if
+    end if
+    if (present(gen_stats)) gen_stats = st_loc
 
     allocate (gen_ids(produced))
     if (produced > 0) gen_ids(1:produced) = buf(1:produced)
@@ -1130,6 +1367,28 @@ contains
       end select
     end if
   end subroutine matvec_weight_dispatch
+
+  pure subroutine rmsnorm_inplace(vec, n, weight, eps)
+    real(real32), contiguous, intent(inout) :: vec(:)
+    integer, intent(in) :: n
+    real(real32), contiguous, intent(in) :: weight(:)
+    real(real32), intent(in) :: eps
+    integer :: i
+    real(real64) :: ss
+    real(real32) :: sq, mean_f32, inv_rms
+
+    if (n <= 0) return
+    ss = 0.0_real64
+    do i = 1, n
+      sq = vec(i) * vec(i)
+      ss = ss + real(sq, real64)
+    end do
+    mean_f32 = real(ss / real(n, real64), real32)
+    inv_rms = 1.0_real32 / sqrt(mean_f32 + eps)
+    do i = 1, n
+      vec(i) = (vec(i) * inv_rms) * weight(i)
+    end do
+  end subroutine rmsnorm_inplace
 
   pure subroutine rmsnorm_heads_inplace(vec, n_heads, d_h, weight, eps)
     real(real32), contiguous, intent(inout) :: vec(:)

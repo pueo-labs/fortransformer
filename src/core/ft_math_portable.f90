@@ -116,55 +116,60 @@ contains
   !> Head-parallel deterministic causal GQA attention using ft_exp_portable
   !> (bit-identical across thread counts, compilers, and OS libm implementations).
   pure subroutine ft_attention_gqa_portable(out, q, k_layer, v_layer, n_pos, &
-                                            n_heads, n_kv_heads, d_h, scores_2d, probs_2d)
+                                            n_heads, n_kv_heads, d_h, scores_2d, probs_2d, &
+                                            win_start)
     real(real32), contiguous, intent(out) :: out(:)
     real(real32), contiguous, intent(in) :: q(:), k_layer(:, :, :), v_layer(:, :, :)
     integer, intent(in) :: n_pos, n_heads, n_kv_heads, d_h
     real(real32), contiguous, intent(inout) :: scores_2d(:, :), probs_2d(:, :)
-    integer :: group_size, h, kv_h, q_off, t, i
+    integer, intent(in), optional :: win_start
+    integer :: group_size, h, kv_h, q_off, t, i, t0, n_win
     real(real32) :: inv_sqrt_d, vmax, inv_sum, v, prod
     real(real64) :: acc, sum_d
 
+    t0 = 1
+    if (present(win_start)) t0 = max(1, min(n_pos, win_start))
+    n_win = n_pos - t0 + 1
     group_size = n_heads / n_kv_heads
     inv_sqrt_d = 1.0_real32 / sqrt(real(d_h, real32))
 
     do concurrent (h = 1:n_heads) default(none) &
         shared(out, q, k_layer, v_layer, scores_2d, probs_2d, &
-               n_pos, d_h, group_size, inv_sqrt_d) &
+               n_pos, t0, n_win, d_h, group_size, inv_sqrt_d) &
         local(kv_h, q_off, t, i, acc, vmax, sum_d, inv_sum, v, prod)
       kv_h  = (h - 1) / group_size + 1
       q_off = (h - 1) * d_h
 
-      do t = 1, n_pos
+      do t = t0, n_pos
         acc = 0.0_real64
         do i = 1, d_h
           prod = q(q_off + i) * k_layer(i, kv_h, t)
           acc = acc + real(prod, real64)
         end do
-        scores_2d(t, h) = real(acc, real32) * inv_sqrt_d
+        scores_2d(t - t0 + 1, h) = real(acc, real32) * inv_sqrt_d
       end do
 
       vmax = scores_2d(1, h)
-      do t = 2, n_pos
+      do t = 2, n_win
         if (scores_2d(t, h) > vmax) vmax = scores_2d(t, h)
       end do
 
       sum_d = 0.0_real64
-      do t = 1, n_pos
+      do t = 1, n_win
         v = ft_exp_portable(scores_2d(t, h) - vmax)
         probs_2d(t, h) = v
         sum_d = sum_d + real(v, real64)
       end do
 
       inv_sum = real(1.0_real64 / sum_d, real32)
-      do t = 1, n_pos
+      do t = 1, n_win
         probs_2d(t, h) = probs_2d(t, h) * inv_sum
       end do
 
       do i = 1, d_h
         acc = 0.0_real64
-        do t = 1, n_pos
-          prod = v_layer(i, kv_h, t) * probs_2d(t, h)
+        do t = t0, n_pos
+          prod = v_layer(i, kv_h, t) * probs_2d(t - t0 + 1, h)
           acc = acc + real(prod, real64)
         end do
         out(q_off + i) = real(acc, real32)
