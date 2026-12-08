@@ -143,3 +143,8 @@ jobs:
           EOF
           (cd /tmp/ft_consumer && fpm run --flag "-std=f2018 -Wall -Wextra -Werror")
           rm -rf /tmp/ft_consumer
+
+      - name: External fpm sample consumer (Issue #42)
+        shell: bash
+        run: |
+          (cd samples/maintenance_extract && fpm test --profile strict && fpm run -- --benchmark)
