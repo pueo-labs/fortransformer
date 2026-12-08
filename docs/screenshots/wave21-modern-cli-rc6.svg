@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="680" viewBox="0 0 820 680">
+  <rect x="1" y="1" width="818" height="678" rx="10" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+  <path d="M11 1 H809 Q819 1 819 11 V38 H1 V11 Q1 1 11 1 Z" fill="#161b22"/>
+  <line x1="1" y1="38" x2="819" y2="38" stroke="#30363d" stroke-width="1"/>
+  <circle cx="22" cy="20" r="5.5" fill="#ff5f56"/>
+  <circle cx="40" cy="20" r="5.5" fill="#ffbd2e"/>
+  <circle cx="58" cy="20" r="5.5" fill="#27c93f"/>
+  <text x="410" y="24" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">fortransformer 1.0.0-rc6: Modern 2026+ CLI UI/X &amp; Zero-Ceremony Ergonomics</text>
+  <text x="20" y="66" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ fortransformer</text>
+  <text x="20" y="86" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">fortransformer 1.0.0-rc6 (100% standard Fortran 2018 transformer engine, zero deps)</text>
+  <text x="20" y="106" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">&gt; be FORTRAN  |  1957  |  still doing your matmuls</text>
+  <text x="20" y="126" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">Start here:</text>
+  <text x="20" y="146" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  fortransformer &lt;model.gguf&gt;             Interactive chat (auto template + parallel)</text>
+  <text x="20" y="166" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  fortransformer &lt;model.gguf&gt; &quot;&lt;prompt&gt;&quot;  Streamed one-shot answer</text>
+  <text x="20" y="186" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  fortransformer ask &quot;&lt;prompt&gt;&quot;           Uses FORTRANSFORMER_MODEL env var</text>
+  <text x="20" y="206" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">Commands: Chat &amp; Run | Inspect &amp; Verify | Workbench &amp; Eval | Agents &amp; Protocols</text>
+  <text x="20" y="226" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13"></text>
+  <text x="20" y="246" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ fortransformer chatt</text>
+  <text x="20" y="266" xml:space="preserve" fill="#f85149" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">error: unknown command 'chatt'</text>
+  <text x="20" y="286" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">Did you mean 'chat'? Run 'fortransformer --help' for all commands.</text>
+  <text x="20" y="306" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13"></text>
+  <text x="20" y="326" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ FORTRANSFORMER_MODEL=Qwen3-0.6B-Q4_K_M.gguf fortransformer ask --no-think \</text>
+  <text x="20" y="346" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">    --choices &quot;1957,1972,1995&quot; --json &quot;What year was Fortran first released?&quot;</text>
+  <text x="20" y="366" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">{&quot;choice&quot;:&quot;1957&quot;,&quot;prob&quot;:0.999919,&quot;entropy_bits&quot;:0.001293}</text>
+  <text x="20" y="386" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13"></text>
+  <text x="20" y="406" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ fortransformer Qwen3-0.6B-Q4_K_M.gguf</text>
+  <text x="20" y="426" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">+----------------------------------------------------------------------------+</text>
+  <text x="20" y="446" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  fortransformer chat  Qwen3-0.6B  (qwen3, par-dc, kv=F32, ctx=512)</text>
+  <text x="20" y="466" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  100% offline Fortran 2018  |  /help /stats /kv /temp /think /save /quit</text>
+  <text x="20" y="486" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">+----------------------------------------------------------------------------+</text>
+  <text x="20" y="506" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">you&gt; Define RMSNorm in one short sentence.</text>
+  <text x="20" y="526" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">assistant&gt; RMSNorm normalizes input magnitude by its root-mean-square to stabilize training.</text>
+  <text x="20" y="546" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  [tg 22.3 tok/s | pp 34.2 tok/s | 37 tok | ctx 56/512 (10.9%)]</text>
+  <text x="20" y="566" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">you&gt; /kv</text>
+  <text x="20" y="586" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  kv [##------------------] 10.9%  (56 / 512 tok, 112.0 MiB)</text>
+  <text x="20" y="606" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">PASS: 32 core + 4 companion suites | Linux/macOS/Windows binaries | NO_COLOR safe</text>
+  <line x1="20" y1="646" x2="800" y2="646" stroke="#21262d" stroke-width="1"/>
+  <text x="20" y="666" fill="#6e7681" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11">100% standard Fortran 2018 | Zero C | Zero deps | Offline by construction | flang 23 8T live</text>
+</svg>

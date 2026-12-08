@@ -36,6 +36,14 @@ module fortransformer
                           ft_sci_convert_units, ft_sci_units_str
   use ft_math_portable, only: ft_exp_portable, ft_silu_portable, &
                               ft_swiglu_portable, ft_softmax_portable
+  use ft_ui, only: FT_SGR_BOLD, FT_SGR_DIM, FT_SGR_CYAN, FT_SGR_GREEN, &
+                   FT_SGR_YELLOW, FT_SGR_RED, FT_SGR_ACCENT, FT_SGR_MAGENTA, &
+                   ft_ui_color_enabled, ft_ui_style, ft_ui_bold, ft_ui_dim, &
+                   ft_ui_cyan, ft_ui_green, ft_ui_yellow, ft_ui_red, ft_ui_accent, &
+                   ft_ui_meter, ft_ui_human_bytes, &
+                   ft_ui_edit_distance, ft_ui_suggest_command, &
+                   ft_ui_looks_like_model_path, ft_ui_ends_with_ci, &
+                   ft_ui_resolve_model_env
   use ft_gguf, only: ft_gguf_kv_t, ft_gguf_tensor_t, ft_gguf_info_t, &
                      ft_gguf_split_t, ft_ggml_type_info, ft_ggml_type_name, &
                      ft_gguf_inspect, ft_gguf_inspect_split, ft_gguf_free, &
@@ -281,8 +289,16 @@ module fortransformer
             ft_deltanet_state_free, ft_deltanet_state_bytes, &
             ft_conv1d_causal_step, ft_l2_norm_heads_ref, &
             ft_deltanet_step_ref, ft_deltanet_step_dc, ft_deltanet_chunk_ref
+  public :: FT_SGR_BOLD, FT_SGR_DIM, FT_SGR_CYAN, FT_SGR_GREEN, &
+            FT_SGR_YELLOW, FT_SGR_RED, FT_SGR_ACCENT, FT_SGR_MAGENTA, &
+            ft_ui_color_enabled, ft_ui_style, ft_ui_bold, ft_ui_dim, &
+            ft_ui_cyan, ft_ui_green, ft_ui_yellow, ft_ui_red, ft_ui_accent, &
+            ft_ui_meter, ft_ui_human_bytes, &
+            ft_ui_edit_distance, ft_ui_suggest_command, &
+            ft_ui_looks_like_model_path, ft_ui_ends_with_ci, &
+            ft_ui_resolve_model_env
 
-  character(len=*), parameter :: version = "1.0.0-rc5"
+  character(len=*), parameter :: version = "1.0.0-rc6"
 
 contains
 

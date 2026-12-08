@@ -54,7 +54,8 @@ program main
                             ft_a2a_agent_card_json, ft_a2a_serve_stdio, &
                             ft_pi_repl, &
                             ft_model_load, ft_model_free, ft_kv_cache_init, &
-                            ft_kv_cache_reset, ft_kv_cache_free, ft_kv_cache_save, &
+                            ft_kv_cache_reset, ft_kv_cache_free, ft_kv_cache_bytes, &
+                            ft_kv_cache_save, &
                             ft_kv_cache_load, ft_kv_radix_save, ft_kv_radix_load_longest, &
                             ft_workspace_init, ft_workspace_free, &
                             ft_forward_token_ref, ft_prefill_ref, &
@@ -82,105 +83,127 @@ program main
                             ft_print_ppl_report, ft_print_probs_report, &
                             ft_print_logit_lens_report, ft_print_diff_report, &
                             ft_print_attn_map_report, ft_print_imatrix_report, ft_print_doctor_report, &
-                            ft_ggml_type_name, int8, int32, int64, real32, real64
+                            ft_ggml_type_name, &
+                            ft_ui_color_enabled, ft_ui_bold, ft_ui_dim, ft_ui_cyan, &
+                            ft_ui_green, ft_ui_yellow, ft_ui_red, ft_ui_accent, &
+                            ft_ui_meter, ft_ui_human_bytes, ft_ui_suggest_command, &
+                            ft_ui_looks_like_model_path, ft_ui_ends_with_ci, &
+                            ft_ui_resolve_model_env, int8, int32, int64, real32, real64
   implicit none
 
   integer :: n_args
-  character(len=:), allocatable :: cmd
+  logical :: cli_no_color, cli_color
+  character(len=:), allocatable :: cmd, arg2, suggestion
+  character(len=12), parameter :: KNOWN_CMDS(23) = [ &
+    "ask         ", "chat        ", "run         ", "info        ", &
+    "models      ", "tokenize    ", "bench       ", "ppl         ", &
+    "probs       ", "embed       ", "diff        ", "attn        ", &
+    "imatrix     ", "agent       ", "team        ", "pi          ", &
+    "graph       ", "eval        ", "mcp         ", "a2a         ", &
+    "sign        ", "verify      ", "doctor      " ]
 
   n_args = command_argument_count()
-  if (n_args == 0) then
-    print '(a)', banner()
-    print '(a)', "> be FORTRAN"
-    print '(a)', "> 1957"
-    print '(a)', "> still doing your matmuls"
-    print '(a)', ""
-    print '(a)', "Subcommands:"
-    print '(a)', "  fortransformer info [--sha256|--sha512|--sha3-512] <model.gguf|model.safetensors>"
-    print '(a)', "  fortransformer tokenize [--ids|--count|--decode|--vocab|--file] <model.gguf> <arg>"
-    print '(a)', "  fortransformer run [--max-tokens N] [--temp T] [--seed S] [--plain] <model.gguf> <prompt>"
-    print '(a)', "  fortransformer chat [--chat chatml|llama3] [--temp T] [--plain] <model.gguf>"
-    print '(a)', "  fortransformer bench [--pp N] [--tg M] [--reps R] [--opt|--par|--compare] <model.gguf>"
-    print '(a)', "  fortransformer ppl [--file PATH] [--stride N] [--ctx C] [--opt|--par] <model.gguf> [text]"
-    print '(a)', "  fortransformer probs [--top-k K] [--logit-lens] [--opt|--par] <model.gguf> <prompt>"
-    print '(a)', "  fortransformer embed [--pooling last|mean] [--opt|--par] <model.gguf> <text1> [text2 ...]"
-    print '(a)', "  fortransformer diff [--ctx C] [--opt|--par] <modelA.gguf> <modelB.gguf> <prompt>"
-    print '(a)', "  fortransformer attn [--layer L] [--head H] [--opt|--par] <model.gguf> <prompt>"
-    print '(a)', "  fortransformer imatrix [--file PATH] [--ctx C] [--opt|--par] <model.gguf> [text]"
-    print '(a)', "  fortransformer agent [--max-steps N] [--no-think] [--opt|--par] [--json] <model.gguf> <goal>"
-    print '(a)', "  fortransformer team [--max-rounds R] [--no-think] [--opt|--par] [--json] <model.gguf> <goal>"
-    print '(a)', "  fortransformer pi [--ctx C] [--no-think] [--opt|--par] <model.gguf>"
-    print '(a)', "  fortransformer graph [--hops H] [--query Q] [--json] <file1.f90|triples.tsv> [...]"
-    print '(a)', "  fortransformer eval [--suite FILE] [--no-think] [--opt|--par] <model.gguf>"
-    print '(a)', "  fortransformer mcp [--ctx C] [--opt|--par] [model.gguf]"
-    print '(a)', "  fortransformer a2a [--card|--serve] [--ctx C] [--opt|--par] [model.gguf]"
-    print '(a)', "  fortransformer models [--sha256|--sha512|--sha3-512] <file1.gguf> [file2.gguf ...]"
-    print '(a)', "  fortransformer sign [--passphrase P|--passphrase-stdin] <file> <sig.ftsig>"
-    print '(a)', "  fortransformer verify [--trust-embedded-key] <file> <sig.ftsig> [pk_hex]"
-    print '(a)', "  fortransformer doctor"
-    print '(a)', "Run 'fortransformer --help' or 'fortransformer <subcommand> --help' for all flags."
-    print '(a)', "This program never uses the network."
-    stop
-  end if
+  cli_no_color = has_no_color_flag(n_args)
+  cli_color = ft_ui_color_enabled(cli_no_color)
 
-  call get_arg_alloc(1, cmd)
-  if (has_subcmd_help_flag(n_args)) then
-    call print_subcmd_help(cmd)
-    stop
+  if (n_args == 0) then
+    call print_welcome(cli_color)
+  else
+    call get_arg_alloc(1, cmd)
+    if (cmd == "--no-color") then
+      if (n_args == 1) then
+        call print_welcome(.false.)
+      else
+        call fail_usage("place --no-color after the command (or set NO_COLOR=1)", "--help")
+      end if
+    else if (ft_ui_looks_like_model_path(cmd)) then
+      ! Zero-ceremony direct model shorthand:
+      !   fortransformer model.gguf                  -> interactive chat
+      !   fortransformer model.gguf "prompt"         -> streamed one-shot ask
+      !   fortransformer model.safetensors           -> inspect safetensors
+      if (ft_ui_ends_with_ci(cmd, ".safetensors")) then
+        if (n_args > 1) call fail_usage("direct Safetensors inspection takes only <model.safetensors>", "info")
+        call run_info_cmd(n_args, direct_model=cmd)
+      else if (n_args == 1) then
+        call run_chat_cmd(n_args, direct_model=cmd)
+      else if (n_args == 2) then
+        call get_arg_alloc(2, arg2)
+        if (arg2 == "-h" .or. arg2 == "--help") then
+          call print_subcmd_help("ask")
+        else
+          call run_ask_cmd(n_args, direct_model=cmd, direct_prompt=arg2)
+        end if
+      else
+        call fail_usage("direct shorthand supports '<model.gguf>' (chat) or '<model.gguf> <prompt>' (ask)", "ask")
+      end if
+    else if (has_subcmd_help_flag(n_args)) then
+      call print_subcmd_help(cmd)
+    else
+      select case (cmd)
+      case ("ask")
+        call run_ask_cmd(n_args)
+      case ("info")
+        call run_info_cmd(n_args)
+      case ("models")
+        call run_models_cmd(n_args)
+      case ("tokenize")
+        call run_tokenize_cmd(n_args)
+      case ("run")
+        call run_generate_cmd(n_args)
+      case ("chat")
+        call run_chat_cmd(n_args)
+      case ("bench")
+        call run_bench_cmd(n_args)
+      case ("ppl")
+        call run_ppl_cmd(n_args)
+      case ("probs")
+        call run_probs_cmd(n_args)
+      case ("embed")
+        call run_embed_cmd(n_args)
+      case ("diff")
+        call run_diff_cmd(n_args)
+      case ("attn")
+        call run_attn_cmd(n_args)
+      case ("imatrix")
+        call run_imatrix_cmd(n_args)
+      case ("agent")
+        call run_agent_cmd(n_args)
+      case ("team")
+        call run_team_cmd(n_args)
+      case ("pi")
+        call run_pi_cmd(n_args)
+      case ("graph")
+        call run_graph_cmd(n_args)
+      case ("eval")
+        call run_eval_cmd(n_args)
+      case ("mcp")
+        call run_mcp_cmd(n_args)
+      case ("a2a")
+        call run_a2a_cmd(n_args)
+      case ("sign")
+        call run_sign_cmd(n_args)
+      case ("verify")
+        call run_verify_cmd(n_args)
+      case ("doctor")
+        if (n_args > 1) call fail_usage("doctor takes no arguments", "doctor")
+        call ft_print_doctor_report(output_unit)
+      case ("-v", "-V", "--version", "version")
+        print '(a)', banner()
+      case ("-h", "--help", "help")
+        call print_full_help()
+      case default
+        suggestion = ft_ui_suggest_command(cmd, KNOWN_CMDS)
+        if (len_trim(suggestion) > 0) then
+          write (error_unit, '(a,a,a)') ft_ui_red("error:", cli_color), &
+            " unknown command '", cmd // "'"
+          write (error_unit, '(a,a,a)') "Did you mean '", ft_ui_bold(suggestion, cli_color), &
+            "'? Run 'fortransformer --help' for all commands."
+          stop 2
+        end if
+        call fail_usage("unknown subcommand '" // cmd // "'", "--help")
+      end select
+    end if
   end if
-  select case (cmd)
-  case ("info")
-    call run_info_cmd(n_args)
-  case ("models")
-    call run_models_cmd(n_args)
-  case ("tokenize")
-    call run_tokenize_cmd(n_args)
-  case ("run")
-    call run_generate_cmd(n_args)
-  case ("chat")
-    call run_chat_cmd(n_args)
-  case ("bench")
-    call run_bench_cmd(n_args)
-  case ("ppl")
-    call run_ppl_cmd(n_args)
-  case ("probs")
-    call run_probs_cmd(n_args)
-  case ("embed")
-    call run_embed_cmd(n_args)
-  case ("diff")
-    call run_diff_cmd(n_args)
-  case ("attn")
-    call run_attn_cmd(n_args)
-  case ("imatrix")
-    call run_imatrix_cmd(n_args)
-  case ("agent")
-    call run_agent_cmd(n_args)
-  case ("team")
-    call run_team_cmd(n_args)
-  case ("pi")
-    call run_pi_cmd(n_args)
-  case ("graph")
-    call run_graph_cmd(n_args)
-  case ("eval")
-    call run_eval_cmd(n_args)
-  case ("mcp")
-    call run_mcp_cmd(n_args)
-  case ("a2a")
-    call run_a2a_cmd(n_args)
-  case ("sign")
-    call run_sign_cmd(n_args)
-  case ("verify")
-    call run_verify_cmd(n_args)
-  case ("doctor")
-    if (n_args > 1) call fail_usage("doctor takes no arguments", "doctor")
-    call ft_print_doctor_report(output_unit)
-  case ("-v", "-V", "--version", "version")
-    print '(a)', banner()
-  case ("-h", "--help", "help")
-    call print_full_help()
-  case default
-    call fail_usage("unknown subcommand '" // cmd // "'", "--help")
-  end select
 
 contains
 
@@ -197,11 +220,12 @@ contains
     end if
   end subroutine stream_stdout_cb
 
-  subroutine run_info_cmd(total_args)
+  subroutine run_info_cmd(total_args, direct_model)
     integer, intent(in) :: total_args
+    character(len=*), intent(in), optional :: direct_model
     integer :: idx
     integer(int64) :: k, n_ctx_v, n_embd_v, n_lay_v
-    logical :: do_split, do_sha, do_sha512, do_sha3, do_json, fnd
+    logical :: do_split, do_sha, do_sha512, do_sha3, do_json, fnd, has_env_m
     character(len=:), allocatable :: a, model_path, arch_s, name_s
     character(len=64) :: digest
     character(len=128) :: digest512, digest3
@@ -216,28 +240,41 @@ contains
     do_sha512 = .false.
     do_sha3 = .false.
     do_json = .false.
-    idx = 2
-    do while (idx <= total_args)
-      call get_arg_alloc(idx, a)
-      if (a == "--split") then
-        do_split = .true.; idx = idx + 1
-      else if (a == "--sha256") then
-        do_sha = .true.; idx = idx + 1
-      else if (a == "--sha512") then
-        do_sha512 = .true.; idx = idx + 1
-      else if (a == "--sha3-512") then
-        do_sha3 = .true.; idx = idx + 1
-      else if (a == "--json") then
-        do_json = .true.; idx = idx + 1
-      else if (a == "--") then
-        idx = idx + 1; exit
+    allocate (character(len=0) :: model_path)
+    if (present(direct_model)) then
+      model_path = direct_model
+    else
+      idx = 2
+      do while (idx <= total_args)
+        call get_arg_alloc(idx, a)
+        if (a == "--split") then
+          do_split = .true.; idx = idx + 1
+        else if (a == "--sha256") then
+          do_sha = .true.; idx = idx + 1
+        else if (a == "--sha512") then
+          do_sha512 = .true.; idx = idx + 1
+        else if (a == "--sha3-512") then
+          do_sha3 = .true.; idx = idx + 1
+        else if (a == "--json") then
+          do_json = .true.; idx = idx + 1
+        else if (a == "--no-color") then
+          idx = idx + 1
+        else if (a == "--") then
+          idx = idx + 1; exit
+        else
+          call reject_unknown_opt(a, "info")
+          exit
+        end if
+      end do
+      if (idx == total_args) then
+        call get_arg_alloc(idx, model_path)
+      else if (idx > total_args) then
+        call ft_ui_resolve_model_env(model_path, has_env_m)
+        if (.not. has_env_m) call fail_usage("info expects <model.gguf|model.safetensors> (or set FORTRANSFORMER_MODEL)", "info")
       else
-        call reject_unknown_opt(a, "info")
-        exit
+        call fail_usage("info expects <model.gguf|model.safetensors>", "info")
       end if
-    end do
-    if (idx /= total_args) call fail_usage("info expects <model.gguf|model.safetensors>", "info")
-    call get_arg_alloc(idx, model_path)
+    end if
 
     if (do_split .and. do_json) then
       call fail_usage("--split cannot be combined with --json", "info")
@@ -1283,18 +1320,351 @@ contains
     call ft_model_free(draft_model)
   end subroutine run_speculative_helper
 
-  !> Interactive offline chat REPL with auto-template detection, live streaming,
-  !> multi-turn KV prefix reuse, and interactive slash commands (/reset, /stats, /kv, /temp, /system, /save, /help, /quit).
-  subroutine run_chat_cmd(total_args)
+  !> Wave 21 zero-ceremony one-shot prompt command (`ask` or `fortransformer model.gguf "prompt"`).
+  !> Defaults to --par, auto-detected chat template (falls back to raw prompt if base model),
+  !> live token streaming, FORTRANSFORMER_MODEL fallback, and a compact dim telemetry footer.
+  subroutine run_ask_cmd(total_args, direct_model, direct_prompt)
     integer, intent(in) :: total_args
+    character(len=*), intent(in), optional :: direct_model, direct_prompt
+    integer :: idx, max_new, ios, chat_fmt, ctx_cap, run_ctx, i, n_rem
+    integer(int32) :: kv_mode
+    integer(int64) :: seed
+    logical :: use_opt, use_par, use_chat, raw_mode, has_sys, det_mode, no_think
+    logical :: quiet_mode, json_mode, json_obj_mode, namelist_mode, has_choices
+    logical :: use_color, no_color_opt, has_env_m
+    character(len=:), allocatable :: a, val_s, model_path, prompt_text, sys_msg
+    character(len=:), allocatable :: choices_csv, detok_gen, stop_seq, path_lbl
+    character(len=160) :: footer_buf
+    type(ft_model_t) :: model
+    type(ft_kv_cache_t) :: kv
+    type(ft_workspace_t) :: ws
+    type(ft_sampler_params_t) :: sp
+    type(ft_rng_t) :: rng
+    type(ft_gen_stats_t) :: gstats
+    type(ft_choice_result_t) :: ch_res
+    type(ft_chat_msg_t), allocatable :: msgs(:)
+    type(ft_status_t) :: st
+    integer(int32), allocatable :: prompt_ids(:), gen_ids(:)
+    character(len=128), allocatable :: choice_items(:)
+    integer :: n_ch, p0, pc, k_ch
+
+    chat_fmt = FT_CHAT_AUTO
+    kv_mode = FT_KV_F32
+    max_new = 256
+    ctx_cap = 4096
+    seed = 42_int64
+    use_opt = .false.
+    use_par = .true.
+    use_chat = .true.
+    raw_mode = .false.
+    has_sys = .false.
+    det_mode = .false.
+    no_think = .false.
+    quiet_mode = .false.
+    json_mode = .false.
+    json_obj_mode = .false.
+    namelist_mode = .false.
+    has_choices = .false.
+    no_color_opt = .false.
+    allocate (character(len=0) :: stop_seq, choices_csv, sys_msg, model_path, prompt_text)
+    sp = ft_sampler_default()
+
+    if (present(direct_model) .and. present(direct_prompt)) then
+      model_path = direct_model
+      prompt_text = direct_prompt
+    else
+      idx = 2
+      do while (idx <= total_args)
+        call get_arg_alloc(idx, a)
+        if (a == "--ref") then
+          use_par = .false.; use_opt = .false.; idx = idx + 1
+        else if (a == "--opt") then
+          use_opt = .true.; use_par = .false.; idx = idx + 1
+        else if (a == "--par") then
+          use_par = .true.; use_opt = .false.; idx = idx + 1
+        else if (a == "--raw") then
+          raw_mode = .true.; use_chat = .false.; idx = idx + 1
+        else if (a == "--no-think") then
+          no_think = .true.; idx = idx + 1
+        else if (a == "--deterministic") then
+          det_mode = .true.; idx = idx + 1
+        else if (a == "--kv-f16") then
+          kv_mode = FT_KV_F16; idx = idx + 1
+        else if (a == "--kv-q8") then
+          kv_mode = FT_KV_Q8_0; idx = idx + 1
+        else if (a == "--json") then
+          json_mode = .true.; idx = idx + 1
+        else if (a == "--json-object") then
+          json_obj_mode = .true.; idx = idx + 1
+        else if (a == "--namelist") then
+          namelist_mode = .true.; idx = idx + 1
+        else if (a == "--quiet" .or. a == "-q") then
+          quiet_mode = .true.; idx = idx + 1
+        else if (a == "--no-color") then
+          no_color_opt = .true.; idx = idx + 1
+        else if (a == "--max-tokens" .or. a == "-n") then
+          if (idx + 1 > total_args) call fail_usage("--max-tokens requires a value", "ask")
+          call get_arg_alloc(idx + 1, val_s)
+          read (val_s, *, iostat=ios) max_new
+          if (ios /= 0 .or. max_new <= 0) call fail_usage("--max-tokens must be positive", "ask")
+          idx = idx + 2
+        else if (a == "--ctx") then
+          if (idx + 1 > total_args) call fail_usage("--ctx requires a value", "ask")
+          call get_arg_alloc(idx + 1, val_s)
+          read (val_s, *, iostat=ios) ctx_cap
+          if (ios /= 0 .or. ctx_cap <= 0) call fail_usage("--ctx must be positive", "ask")
+          idx = idx + 2
+        else if (a == "--temp") then
+          if (idx + 1 > total_args) call fail_usage("--temp requires a value", "ask")
+          call get_arg_alloc(idx + 1, val_s)
+          read (val_s, *, iostat=ios) sp%temperature
+          if (ios /= 0 .or. .not. ieee_is_finite(sp%temperature) .or. &
+              sp%temperature < 0.0_real32) call fail_usage("--temp must be finite and >= 0", "ask")
+          idx = idx + 2
+        else if (a == "--top-p") then
+          if (idx + 1 > total_args) call fail_usage("--top-p requires a value", "ask")
+          call get_arg_alloc(idx + 1, val_s)
+          read (val_s, *, iostat=ios) sp%top_p
+          if (ios /= 0 .or. .not. ieee_is_finite(sp%top_p) .or. &
+              sp%top_p <= 0.0_real32 .or. sp%top_p > 1.0_real32) &
+            call fail_usage("--top-p must be in (0, 1]", "ask")
+          idx = idx + 2
+        else if (a == "--top-k") then
+          if (idx + 1 > total_args) call fail_usage("--top-k requires a value", "ask")
+          call get_arg_alloc(idx + 1, val_s)
+          read (val_s, *, iostat=ios) sp%top_k
+          if (ios /= 0 .or. sp%top_k < 0) call fail_usage("--top-k must be >= 0", "ask")
+          idx = idx + 2
+        else if (a == "--min-p") then
+          if (idx + 1 > total_args) call fail_usage("--min-p requires a value", "ask")
+          call get_arg_alloc(idx + 1, val_s)
+          read (val_s, *, iostat=ios) sp%min_p
+          if (ios /= 0 .or. .not. ieee_is_finite(sp%min_p) .or. &
+              sp%min_p < 0.0_real32 .or. sp%min_p > 1.0_real32) &
+            call fail_usage("--min-p must be in [0, 1]", "ask")
+          idx = idx + 2
+        else if (a == "--seed") then
+          if (idx + 1 > total_args) call fail_usage("--seed requires a value", "ask")
+          call get_arg_alloc(idx + 1, val_s)
+          read (val_s, *, iostat=ios) seed
+          if (ios /= 0) call fail_usage("--seed must be an integer", "ask")
+          idx = idx + 2
+        else if (a == "--stop") then
+          if (idx + 1 > total_args) call fail_usage("--stop requires a value", "ask")
+          call get_arg_alloc(idx + 1, stop_seq)
+          idx = idx + 2
+        else if (a == "--system" .or. a == "-s") then
+          if (idx + 1 > total_args) call fail_usage("--system requires a value", "ask")
+          call get_arg_alloc(idx + 1, sys_msg)
+          has_sys = .true.; idx = idx + 2
+        else if (a == "--chat") then
+          if (idx + 1 > total_args) call fail_usage("--chat requires auto|chatml|llama3", "ask")
+          call get_arg_alloc(idx + 1, val_s)
+          if (val_s == "auto") then
+            chat_fmt = FT_CHAT_AUTO
+          else if (val_s == "chatml") then
+            chat_fmt = FT_CHAT_CHATML
+          else if (val_s == "llama3") then
+            chat_fmt = FT_CHAT_LLAMA3
+          else
+            call fail_usage("--chat must be auto, chatml, or llama3", "ask")
+          end if
+          use_chat = .true.; raw_mode = .false.; idx = idx + 2
+        else if (a == "--choices") then
+          if (idx + 1 > total_args) call fail_usage("--choices requires comma-separated labels", "ask")
+          call get_arg_alloc(idx + 1, choices_csv)
+          has_choices = .true.; idx = idx + 2
+        else if (a == "--") then
+          idx = idx + 1; exit
+        else
+          call reject_unknown_opt(a, "ask")
+          exit
+        end if
+      end do
+
+      n_rem = total_args - idx + 1
+      if (n_rem == 2) then
+        call get_arg_alloc(idx, model_path)
+        call get_arg_alloc(idx + 1, prompt_text)
+      else if (n_rem == 1) then
+        call ft_ui_resolve_model_env(model_path, has_env_m)
+        if (.not. has_env_m) then
+          call fail_usage("no model specified; pass <model.gguf> <prompt> or set FORTRANSFORMER_MODEL", "ask")
+        end if
+        call get_arg_alloc(idx, prompt_text)
+      else
+        call fail_usage("ask expects [model.gguf] <prompt>", "ask")
+      end if
+    end if
+
+    use_color = ft_ui_color_enabled(no_color_opt .or. json_mode .or. quiet_mode)
+
+    call ft_model_load(model_path, model, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+
+    run_ctx = min(model%hp%n_ctx, ctx_cap)
+    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, &
+                          model%hp%d_head, run_ctx, st, kv_type=kv_mode)
+    if (.not. ft_is_ok(st)) then
+      call ft_model_free(model); call fail_status(st)
+    end if
+    call ft_workspace_init(ws, model%hp, st, max_ctx=run_ctx)
+    if (.not. ft_is_ok(st)) then
+      call ft_kv_cache_free(kv); call ft_model_free(model); call fail_status(st)
+    end if
+
+    ! Auto-detect chat template; fall back cleanly to raw prompt on base models
+    if (use_chat .and. .not. raw_mode) then
+      if (chat_fmt == FT_CHAT_AUTO) then
+        chat_fmt = ft_chat_detect_template(model%tok)
+        if (chat_fmt == 0) use_chat = .false.
+      end if
+    end if
+
+    if (use_chat) then
+      if (has_sys) then
+        allocate (msgs(2))
+        msgs(1)%role = "system"; msgs(1)%content = sys_msg
+        msgs(2)%role = "user";   msgs(2)%content = prompt_text
+      else
+        allocate (msgs(1))
+        msgs(1)%role = "user"; msgs(1)%content = prompt_text
+      end if
+      call ft_chat_format_tokens(model%tok, chat_fmt, msgs, .true., prompt_ids, st, no_think=no_think)
+      deallocate (msgs)
+    else
+      call ft_tokenizer_encode(model%tok, prompt_text, model%tok%add_bos_default, &
+                               .false., prompt_ids, st)
+    end if
+    if (.not. ft_is_ok(st)) then
+      call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(model)
+      call fail_status(st)
+    end if
+
+    call ft_rng_seed(rng, seed)
+
+    if (has_choices) then
+      if (len_trim(choices_csv) == 0) then
+        call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(model)
+        call fail_usage("--choices cannot be empty", "ask")
+      end if
+      n_ch = 1
+      do i = 1, len_trim(choices_csv)
+        if (choices_csv(i:i) == ',') n_ch = n_ch + 1
+      end do
+      allocate (choice_items(n_ch))
+      p0 = 1; k_ch = 1
+      do
+        pc = index(choices_csv(p0:), ',')
+        if (pc > 0) then
+          choice_items(k_ch) = trim(adjustl(choices_csv(p0:p0 + pc - 2)))
+          p0 = p0 + pc
+        else
+          choice_items(k_ch) = trim(adjustl(choices_csv(p0:)))
+        end if
+        k_ch = k_ch + 1
+        if (pc == 0) exit
+      end do
+      call ft_generate_choices_constrained(model, kv, ws, prompt_ids, choice_items, &
+                                           ch_res, st, use_opt=use_opt, use_par=use_par, &
+                                           deterministic=det_mode)
+      deallocate (choice_items)
+      if (.not. ft_is_ok(st)) then
+        call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(model)
+        call fail_status(st)
+      end if
+      if (json_mode) then
+        write (output_unit, '(a,a,a,a,a,a,a)') &
+          '{"choice":"', ft_json_escape(ch_res%chosen_text), &
+          '","prob":', ft_json_real64(ch_res%chosen_prob), &
+          ',"entropy_bits":', ft_json_real64(ch_res%entropy_bits), '}'
+      else
+        write (output_unit, '(a)') trim(ch_res%chosen_text)
+        if (.not. quiet_mode) then
+          write (footer_buf, '(a,f5.1,a)') "  [constrained choice | confidence ", &
+            100.0_real64 * ch_res%chosen_prob, "%]"
+          write (output_unit, '(a)') ft_ui_dim(trim(footer_buf), use_color)
+        end if
+      end if
+    else if (json_obj_mode) then
+      call ft_generate_json_constrained(model, kv, ws, prompt_ids, max_new, sp, rng, &
+                                        gen_ids, detok_gen, st, &
+                                        use_opt=use_opt, use_par=use_par, &
+                                        deterministic=det_mode, gen_stats=gstats)
+      if (.not. ft_is_ok(st)) then
+        call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(model)
+        call fail_status(st)
+      end if
+      write (output_unit, '(a)') detok_gen
+    else if (namelist_mode) then
+      call ft_generate_namelist_constrained(model, kv, ws, prompt_ids, max_new, sp, rng, &
+                                            gen_ids, detok_gen, st, &
+                                            use_opt=use_opt, use_par=use_par, &
+                                            deterministic=det_mode, gen_stats=gstats)
+      if (.not. ft_is_ok(st)) then
+        call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(model)
+        call fail_status(st)
+      end if
+      write (output_unit, '(a)') detok_gen
+    else
+      if (json_mode) then
+        call ft_generate_sampled_ref(model, kv, ws, prompt_ids, max_new, sp, rng, gen_ids, st, &
+                                     use_opt=use_opt, use_par=use_par, deterministic=det_mode, &
+                                     stop_str=stop_seq, gen_stats=gstats)
+      else
+        call ft_generate_sampled_ref(model, kv, ws, prompt_ids, max_new, sp, rng, gen_ids, st, &
+                                     use_opt=use_opt, use_par=use_par, deterministic=det_mode, &
+                                     stop_str=stop_seq, on_token=stream_stdout_cb, gen_stats=gstats)
+        write (output_unit, '(a)') ""
+      end if
+      if (.not. ft_is_ok(st)) then
+        call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(model)
+        call fail_status(st)
+      end if
+      if (json_mode) then
+        call ft_tokenizer_detokenize(model%tok, gen_ids, detok_gen, st)
+        if (.not. ft_is_ok(st)) detok_gen = ""
+        write (output_unit, '(a)') ft_json_format_run_object(model%hp%name, model%hp%arch, &
+          prompt_text, detok_gen, size(prompt_ids), gstats, .false.)
+      else if (.not. quiet_mode) then
+        if (use_par) then
+          path_lbl = "par-dc"
+        else if (use_opt) then
+          path_lbl = "opt"
+        else
+          path_lbl = "ref"
+        end if
+        write (footer_buf, '(a,a,a,a,a,a,a,i0,a,i0,a,i0,a)') &
+          "  [", path_lbl, " | tg ", fmt_f1(gstats%decode_tok_s), " tok/s | pp ", &
+          fmt_f1(gstats%prefill_tok_s), " tok/s | ", gstats%n_generated, &
+          " tok | ctx ", kv%n_used, "/", kv%n_ctx, "]"
+        write (output_unit, '(a)') ft_ui_dim(trim(footer_buf), use_color)
+      end if
+    end if
+
+    if (allocated(prompt_ids)) deallocate (prompt_ids)
+    if (allocated(gen_ids)) deallocate (gen_ids)
+    call ft_workspace_free(ws)
+    call ft_kv_cache_free(kv)
+    call ft_model_free(model)
+  end subroutine run_ask_cmd
+
+  !> Interactive offline chat REPL with auto-template detection, live streaming,
+  !> multi-turn KV prefix reuse, live turn telemetry, and interactive slash commands.
+  subroutine run_chat_cmd(total_args, direct_model)
+    integer, intent(in) :: total_args
+    character(len=*), intent(in), optional :: direct_model
     integer :: idx, max_new, ios, chat_fmt, n_msgs, i, ctx_cap, run_ctx, n_match, n_prev
-    integer :: yarn_orig_override
+    integer :: yarn_orig_override, n_turns, tot_gen_toks, u_md
     integer(int32) :: kv_mode
     integer(int64) :: seed
     real(real32) :: yarn_scale_override
     logical :: use_opt, use_par, plain_mode, has_sys, det_mode, no_think
+    logical :: no_color_opt, use_color, has_env_m
     character(len=:), allocatable :: a, val_s, model_path, sys_msg, detok_gen, stop_seq
+    character(len=:), allocatable :: kv_lbl, path_lbl, save_target
     character(len=2048) :: line_buf
+    character(len=180) :: footer_buf
     character(len=64) :: model_sha
     type(ft_model_t) :: model
     type(ft_kv_cache_t) :: kv
@@ -1308,132 +1678,158 @@ contains
 
     chat_fmt = FT_CHAT_AUTO
     kv_mode = FT_KV_F32
-    max_new = 128
+    max_new = 256
     ctx_cap = 4096
     seed = 42_int64
     use_opt = .false.
-    use_par = .false.
+    use_par = .true.
     plain_mode = .false.
     has_sys = .false.
     det_mode = .false.
     no_think = .false.
+    no_color_opt = .false.
+    n_turns = 0
+    tot_gen_toks = 0
     yarn_scale_override = 0.0_real32
     yarn_orig_override = 0
-    allocate (character(len=0) :: stop_seq)
+    allocate (character(len=0) :: stop_seq, model_path, sys_msg)
     sp = ft_sampler_default()
-    idx = 2
-    do while (idx <= total_args)
-      call get_arg_alloc(idx, a)
-      if (a == "--kv-f16") then
-        kv_mode = FT_KV_F16; idx = idx + 1
-      else if (a == "--kv-q8") then
-        kv_mode = FT_KV_Q8_0; idx = idx + 1
-      else if (a == "--opt") then
-        use_opt = .true.; use_par = .false.; idx = idx + 1
-      else if (a == "--par") then
-        use_par = .true.; use_opt = .false.; idx = idx + 1
-      else if (a == "--plain") then
-        plain_mode = .true.; idx = idx + 1
-      else if (a == "--no-think") then
-        no_think = .true.; idx = idx + 1
-      else if (a == "--deterministic") then
-        det_mode = .true.; idx = idx + 1
-      else if (a == "--max-tokens") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
-        call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) max_new
-        if (ios /= 0 .or. max_new <= 0) call print_usage_and_fail()
-        idx = idx + 2
-      else if (a == "--ctx") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
-        call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) ctx_cap
-        if (ios /= 0 .or. ctx_cap <= 0) call print_usage_and_fail()
-        idx = idx + 2
-      else if (a == "--temp") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
-        call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) sp%temperature
-        if (ios /= 0 .or. .not. ieee_is_finite(sp%temperature) .or. &
-            sp%temperature < 0.0_real32) call print_usage_and_fail()
-        idx = idx + 2
-      else if (a == "--dry-multiplier") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
-        call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) sp%dry_multiplier
-        if (ios /= 0 .or. .not. ieee_is_finite(sp%dry_multiplier) .or. &
-            sp%dry_multiplier < 0.0_real32) call print_usage_and_fail()
-        idx = idx + 2
-      else if (a == "--xtc-prob") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
-        call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) sp%xtc_probability
-        if (ios /= 0 .or. .not. ieee_is_finite(sp%xtc_probability) .or. &
-            sp%xtc_probability < 0.0_real32 .or. sp%xtc_probability > 1.0_real32) call print_usage_and_fail()
-        idx = idx + 2
-      else if (a == "--presence-penalty") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
-        call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) sp%presence_penalty
-        if (ios /= 0 .or. .not. ieee_is_finite(sp%presence_penalty)) call print_usage_and_fail()
-        idx = idx + 2
-      else if (a == "--frequency-penalty") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
-        call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) sp%frequency_penalty
-        if (ios /= 0 .or. .not. ieee_is_finite(sp%frequency_penalty)) call print_usage_and_fail()
-        idx = idx + 2
-      else if (a == "--yarn-scale") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
-        call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) yarn_scale_override
-        if (ios /= 0 .or. .not. ieee_is_finite(yarn_scale_override) .or. &
-            yarn_scale_override < 1.0_real32 .or. yarn_scale_override > 1024.0_real32) call print_usage_and_fail()
-        idx = idx + 2
-      else if (a == "--yarn-orig-ctx") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
-        call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) yarn_orig_override
-        if (ios /= 0 .or. yarn_orig_override < 1) call print_usage_and_fail()
-        idx = idx + 2
-      else if (a == "--stop") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
-        call get_arg_alloc(idx + 1, stop_seq)
-        idx = idx + 2
-      else if (a == "--seed") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
-        call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) seed
-        if (ios /= 0) call print_usage_and_fail()
-        idx = idx + 2
-      else if (a == "--chat") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
-        call get_arg_alloc(idx + 1, val_s)
-        if (val_s == "auto") then
-          chat_fmt = FT_CHAT_AUTO
-        else if (val_s == "chatml") then
-          chat_fmt = FT_CHAT_CHATML
-        else if (val_s == "llama3") then
-          chat_fmt = FT_CHAT_LLAMA3
-        else
-          call print_usage_and_fail()
-        end if
-        idx = idx + 2
-      else if (a == "--system") then
-        if (idx + 1 > total_args) call fail_usage("--system requires a value", "chat")
-        call get_arg_alloc(idx + 1, sys_msg)
-        has_sys = .true.
-        idx = idx + 2
-      else if (a == "--") then
-        idx = idx + 1; exit
-      else
-        call reject_unknown_opt(a, "chat")
-        exit
-      end if
-    end do
 
-    if (idx /= total_args) call fail_usage("chat expects <model.gguf>", "chat")
-    call get_arg_alloc(idx, model_path)
+    if (present(direct_model)) then
+      model_path = direct_model
+    else
+      idx = 2
+      do while (idx <= total_args)
+        call get_arg_alloc(idx, a)
+        if (a == "--kv-f16") then
+          kv_mode = FT_KV_F16; idx = idx + 1
+        else if (a == "--kv-q8") then
+          kv_mode = FT_KV_Q8_0; idx = idx + 1
+        else if (a == "--ref") then
+          use_opt = .false.; use_par = .false.; idx = idx + 1
+        else if (a == "--opt") then
+          use_opt = .true.; use_par = .false.; idx = idx + 1
+        else if (a == "--par") then
+          use_par = .true.; use_opt = .false.; idx = idx + 1
+        else if (a == "--plain") then
+          plain_mode = .true.; idx = idx + 1
+        else if (a == "--no-color") then
+          no_color_opt = .true.; idx = idx + 1
+        else if (a == "--no-think") then
+          no_think = .true.; idx = idx + 1
+        else if (a == "--deterministic") then
+          det_mode = .true.; idx = idx + 1
+        else if (a == "--max-tokens" .or. a == "-n") then
+          if (idx + 1 > total_args) call fail_usage("--max-tokens requires a value", "chat")
+          call get_arg_alloc(idx + 1, val_s)
+          read (val_s, *, iostat=ios) max_new
+          if (ios /= 0 .or. max_new <= 0) call fail_usage("--max-tokens must be positive", "chat")
+          idx = idx + 2
+        else if (a == "--ctx") then
+          if (idx + 1 > total_args) call fail_usage("--ctx requires a value", "chat")
+          call get_arg_alloc(idx + 1, val_s)
+          read (val_s, *, iostat=ios) ctx_cap
+          if (ios /= 0 .or. ctx_cap <= 0) call fail_usage("--ctx must be positive", "chat")
+          idx = idx + 2
+        else if (a == "--temp") then
+          if (idx + 1 > total_args) call fail_usage("--temp requires a value", "chat")
+          call get_arg_alloc(idx + 1, val_s)
+          read (val_s, *, iostat=ios) sp%temperature
+          if (ios /= 0 .or. .not. ieee_is_finite(sp%temperature) .or. &
+              sp%temperature < 0.0_real32) call fail_usage("--temp must be finite and >= 0", "chat")
+          idx = idx + 2
+        else if (a == "--dry-multiplier") then
+          if (idx + 1 > total_args) call fail_usage("--dry-multiplier requires a value", "chat")
+          call get_arg_alloc(idx + 1, val_s)
+          read (val_s, *, iostat=ios) sp%dry_multiplier
+          if (ios /= 0 .or. .not. ieee_is_finite(sp%dry_multiplier) .or. &
+              sp%dry_multiplier < 0.0_real32) call fail_usage("--dry-multiplier must be >= 0", "chat")
+          idx = idx + 2
+        else if (a == "--xtc-prob") then
+          if (idx + 1 > total_args) call fail_usage("--xtc-prob requires a value", "chat")
+          call get_arg_alloc(idx + 1, val_s)
+          read (val_s, *, iostat=ios) sp%xtc_probability
+          if (ios /= 0 .or. .not. ieee_is_finite(sp%xtc_probability) .or. &
+              sp%xtc_probability < 0.0_real32 .or. sp%xtc_probability > 1.0_real32) &
+            call fail_usage("--xtc-prob must be in [0, 1]", "chat")
+          idx = idx + 2
+        else if (a == "--presence-penalty") then
+          if (idx + 1 > total_args) call fail_usage("--presence-penalty requires a value", "chat")
+          call get_arg_alloc(idx + 1, val_s)
+          read (val_s, *, iostat=ios) sp%presence_penalty
+          if (ios /= 0 .or. .not. ieee_is_finite(sp%presence_penalty)) &
+            call fail_usage("--presence-penalty must be finite", "chat")
+          idx = idx + 2
+        else if (a == "--frequency-penalty") then
+          if (idx + 1 > total_args) call fail_usage("--frequency-penalty requires a value", "chat")
+          call get_arg_alloc(idx + 1, val_s)
+          read (val_s, *, iostat=ios) sp%frequency_penalty
+          if (ios /= 0 .or. .not. ieee_is_finite(sp%frequency_penalty)) &
+            call fail_usage("--frequency-penalty must be finite", "chat")
+          idx = idx + 2
+        else if (a == "--yarn-scale") then
+          if (idx + 1 > total_args) call fail_usage("--yarn-scale requires a value", "chat")
+          call get_arg_alloc(idx + 1, val_s)
+          read (val_s, *, iostat=ios) yarn_scale_override
+          if (ios /= 0 .or. .not. ieee_is_finite(yarn_scale_override) .or. &
+              yarn_scale_override < 1.0_real32 .or. yarn_scale_override > 1024.0_real32) &
+            call fail_usage("--yarn-scale must be in [1, 1024]", "chat")
+          idx = idx + 2
+        else if (a == "--yarn-orig-ctx") then
+          if (idx + 1 > total_args) call fail_usage("--yarn-orig-ctx requires a value", "chat")
+          call get_arg_alloc(idx + 1, val_s)
+          read (val_s, *, iostat=ios) yarn_orig_override
+          if (ios /= 0 .or. yarn_orig_override < 1) call fail_usage("--yarn-orig-ctx must be >= 1", "chat")
+          idx = idx + 2
+        else if (a == "--stop") then
+          if (idx + 1 > total_args) call fail_usage("--stop requires a value", "chat")
+          call get_arg_alloc(idx + 1, stop_seq)
+          idx = idx + 2
+        else if (a == "--seed") then
+          if (idx + 1 > total_args) call fail_usage("--seed requires a value", "chat")
+          call get_arg_alloc(idx + 1, val_s)
+          read (val_s, *, iostat=ios) seed
+          if (ios /= 0) call fail_usage("--seed must be an integer", "chat")
+          idx = idx + 2
+        else if (a == "--chat") then
+          if (idx + 1 > total_args) call fail_usage("--chat requires auto|chatml|llama3", "chat")
+          call get_arg_alloc(idx + 1, val_s)
+          if (val_s == "auto") then
+            chat_fmt = FT_CHAT_AUTO
+          else if (val_s == "chatml") then
+            chat_fmt = FT_CHAT_CHATML
+          else if (val_s == "llama3") then
+            chat_fmt = FT_CHAT_LLAMA3
+          else
+            call fail_usage("--chat must be auto, chatml, or llama3", "chat")
+          end if
+          idx = idx + 2
+        else if (a == "--system" .or. a == "-s") then
+          if (idx + 1 > total_args) call fail_usage("--system requires a value", "chat")
+          call get_arg_alloc(idx + 1, sys_msg)
+          has_sys = .true.
+          idx = idx + 2
+        else if (a == "--") then
+          idx = idx + 1; exit
+        else
+          call reject_unknown_opt(a, "chat")
+          exit
+        end if
+      end do
+
+      if (idx == total_args) then
+        call get_arg_alloc(idx, model_path)
+      else if (idx > total_args) then
+        call ft_ui_resolve_model_env(model_path, has_env_m)
+        if (.not. has_env_m) then
+          call fail_usage("chat expects <model.gguf> (or set FORTRANSFORMER_MODEL)", "chat")
+        end if
+      else
+        call fail_usage("chat expects at most one <model.gguf>", "chat")
+      end if
+    end if
+
+    use_color = ft_ui_color_enabled(no_color_opt .or. plain_mode)
 
     call ft_model_load(model_path, model, st)
     if (.not. ft_is_ok(st)) call fail_status(st)
@@ -1461,15 +1857,38 @@ contains
       n_msgs = 0
     end if
 
+    if (kv_mode == FT_KV_F16) then
+      kv_lbl = "F16"
+    else if (kv_mode == FT_KV_Q8_0) then
+      kv_lbl = "Q8_0"
+    else
+      kv_lbl = "F32"
+    end if
+    if (use_par) then
+      path_lbl = "par-dc"
+    else if (use_opt) then
+      path_lbl = "opt"
+    else
+      path_lbl = "ref"
+    end if
+
     if (.not. plain_mode) then
-      write (output_unit, '(a,a,a,i0,a)') "fortransformer chat (", model%hp%name, &
-        ", ctx=", run_ctx, ") - local offline inference; outputs may be inaccurate."
-      write (output_unit, '(a)') "Commands: /help  /reset  /stats  /kv  /temp <v>  /system <msg>  /save <file>  /quit"
+      write (output_unit, '(a)') ft_ui_dim( &
+        "+----------------------------------------------------------------------------+", use_color)
+      write (footer_buf, '(a,a,a,a,a,a,a,a,a,i0,a)') &
+        "  ", trim(model%hp%name), "  (", trim(model%hp%arch), ", ", path_lbl, &
+        ", kv=", kv_lbl, ", ctx=", run_ctx, ")"
+      write (output_unit, '(a,a)') ft_ui_accent("  fortransformer chat", use_color), &
+        ft_ui_bold(trim(footer_buf), use_color)
+      write (output_unit, '(a)') ft_ui_dim( &
+        "  100% offline Fortran 2018  |  /help  /stats  /kv  /temp  /think  /save  /quit", use_color)
+      write (output_unit, '(a)') ft_ui_dim( &
+        "+----------------------------------------------------------------------------+", use_color)
     end if
 
     do
       if (.not. plain_mode) then
-        write (output_unit, '(a)', advance='no') "user> "
+        write (output_unit, '(a)', advance='no') ft_ui_cyan("you> ", use_color)
         flush (output_unit)
       end if
       read (input_unit, '(a)', iostat=ios) line_buf
@@ -1479,13 +1898,16 @@ contains
       if (a == "/quit" .or. a == "/exit") exit
 
       if (a == "/help") then
-        write (output_unit, '(a)') "  /reset         Clear conversation history and KV cache"
-        write (output_unit, '(a)') "  /stats         Show last turn TTFT, prefill/decode tok/s, KV reuse"
-        write (output_unit, '(a)') "  /kv            Show active KV cache usage vs context budget"
-        write (output_unit, '(a)') "  /temp <val>    Change sampling temperature (0 = greedy)"
-        write (output_unit, '(a)') "  /system <msg>  Set system prompt and reset conversation"
-        write (output_unit, '(a)') "  /save <file>   Save active KV cache snapshot (.ftkv)"
-        write (output_unit, '(a)') "  /quit          Exit chat"
+        write (output_unit, '(a)') ft_ui_bold("  Session commands:", use_color)
+        write (output_unit, '(a)') "    /stats             Session totals, TTFT, prefill/decode tok/s, KV reuse"
+        write (output_unit, '(a)') "    /kv                Context usage meter and KV cache memory footprint"
+        write (output_unit, '(a)') "    /temp <val>        Set sampling temperature (0 = deterministic greedy)"
+        write (output_unit, '(a)') "    /top-p <val>       Set nucleus sampling top-p in (0, 1]"
+        write (output_unit, '(a)') "    /think on|off      Toggle thinking mode (for reasoning models)"
+        write (output_unit, '(a)') "    /system <msg>      Set system prompt and reset conversation"
+        write (output_unit, '(a)') "    /save <file>       Export Markdown (.md/.txt) or KV snapshot (.ftkv)"
+        write (output_unit, '(a)') "    /reset             Clear conversation history and KV cache"
+        write (output_unit, '(a)') "    /quit              Exit chat"
         cycle
       else if (a == "/reset") then
         call ft_kv_cache_reset(kv)
@@ -1499,20 +1921,27 @@ contains
           allocate (history(0))
           n_msgs = 0
         end if
-        if (.not. plain_mode) write (output_unit, '(a)') "[chat reset; KV cache cleared]"
+        n_turns = 0; tot_gen_toks = 0
+        if (.not. plain_mode) write (output_unit, '(a)') &
+          ft_ui_dim("  [chat reset; KV cache cleared]", use_color)
         cycle
       else if (a == "/stats") then
-        write (output_unit, '(a,i0,a,i0,a,f8.1,a,f7.1,a,f7.1,a)') &
-          "  last turn: prompt=", last_stats%n_prompt, " cached=", last_stats%n_cached, &
-          " ttft=", last_stats%ttft_secs * 1000.0_real64, " ms  pp=", last_stats%prefill_tok_s, &
-          " tok/s  tg=", last_stats%decode_tok_s, " tok/s"
+        write (footer_buf, '(a,i0,a,i0,a,i0,a,i0,a,a,a,a,a,a,a)') &
+          "  turns=", n_turns, "  total_gen=", tot_gen_toks, &
+          "  |  last: prompt=", last_stats%n_prompt, " cached=", last_stats%n_cached, &
+          " ttft=", fmt_f1(last_stats%ttft_secs * 1000.0_real64), " ms  pp=", &
+          fmt_f1(last_stats%prefill_tok_s), " tok/s  tg=", &
+          fmt_f1(last_stats%decode_tok_s), " tok/s"
+        write (output_unit, '(a)') ft_ui_dim(trim(footer_buf), use_color)
         cycle
       else if (a == "/kv") then
-        write (output_unit, '(a,i0,a,i0,a,f5.1,a)') "  kv used: ", kv%n_used, " / ", kv%n_ctx, &
-          " tokens (", 100.0_real64 * real(kv%n_used, real64) / real(max(1, kv%n_ctx), real64), "%)"
+        write (footer_buf, '(a,a,a,i0,a,i0,a,a,a)') &
+          "  kv ", ft_ui_meter(kv%n_used, kv%n_ctx, 20), "  (", &
+          kv%n_used, " / ", kv%n_ctx, " tok, ", ft_ui_human_bytes(ft_kv_cache_bytes(kv)), ")"
+        write (output_unit, '(a)') ft_ui_dim(trim(footer_buf), use_color)
         cycle
       else if (a == "/temp") then
-        write (output_unit, '(a,f6.3,a)') "[current temperature=", sp%temperature, "; usage: /temp <val>]"
+        write (output_unit, '(a,f6.3,a)') "  [current temperature=", sp%temperature, "; usage: /temp <val>]"
         cycle
       else if (index(a, "/temp ") == 1) then
         block
@@ -1525,15 +1954,51 @@ contains
             if (ieee_is_finite(new_temp) .and. new_temp >= 0.0_real32) t_ok = .true.
           end if
           if (.not. t_ok) then
-            write (output_unit, '(a)') "[invalid temperature: must be finite and >= 0]"
+            write (output_unit, '(a)') ft_ui_yellow("  [invalid temperature: must be finite and >= 0]", use_color)
           else
             sp%temperature = new_temp
-            write (output_unit, '(a,f6.3,a)') "[temperature set to ", sp%temperature, "]"
+            write (output_unit, '(a,f6.3,a)') "  [temperature set to ", sp%temperature, "]"
           end if
         end block
         cycle
+      else if (a == "/top-p") then
+        write (output_unit, '(a,f6.3,a)') "  [current top-p=", sp%top_p, "; usage: /top-p <val>]"
+        cycle
+      else if (index(a, "/top-p ") == 1) then
+        block
+          real(real32) :: new_tp
+          logical :: tp_ok
+          new_tp = -1.0_real32
+          read (a(8:), *, iostat=ios) new_tp
+          tp_ok = .false.
+          if (ios == 0) then
+            if (ieee_is_finite(new_tp) .and. new_tp > 0.0_real32 .and. new_tp <= 1.0_real32) tp_ok = .true.
+          end if
+          if (.not. tp_ok) then
+            write (output_unit, '(a)') ft_ui_yellow("  [invalid top-p: must be finite and in (0, 1]]", use_color)
+          else
+            sp%top_p = new_tp
+            write (output_unit, '(a,f6.3,a)') "  [top-p set to ", sp%top_p, "]"
+          end if
+        end block
+        cycle
+      else if (a == "/think" .or. index(a, "/think ") == 1) then
+        if (a == "/think on") then
+          no_think = .false.
+          write (output_unit, '(a)') "  [thinking mode: on]"
+        else if (a == "/think off") then
+          no_think = .true.
+          write (output_unit, '(a)') "  [thinking mode: off]"
+        else
+          if (no_think) then
+            write (output_unit, '(a)') "  [thinking mode: off; usage: /think on|off]"
+          else
+            write (output_unit, '(a)') "  [thinking mode: on; usage: /think on|off]"
+          end if
+        end if
+        cycle
       else if (a == "/system") then
-        write (output_unit, '(a)') "[usage: /system <message>]"
+        write (output_unit, '(a)') "  [usage: /system <message>]"
         cycle
       else if (index(a, "/system ") == 1) then
         sys_msg = adjustl(a(9:))
@@ -1543,24 +2008,48 @@ contains
         deallocate (history); allocate (history(1))
         history(1)%role = "system"; history(1)%content = sys_msg
         n_msgs = 1
-        if (.not. plain_mode) write (output_unit, '(a)') "[system prompt updated; KV cache reset]"
+        if (.not. plain_mode) write (output_unit, '(a)') &
+          ft_ui_dim("  [system prompt updated; KV cache reset]", use_color)
         cycle
       else if (a == "/save") then
-        write (output_unit, '(a)') "[usage: /save <snapshot.ftkv>]"
+        write (output_unit, '(a)') "  [usage: /save <transcript.md|snapshot.ftkv>]"
         cycle
       else if (index(a, "/save ") == 1) then
-        call ft_sha256_file(model_path, model_sha, st)
-        if (.not. ft_is_ok(st)) model_sha = repeat("0", 64)
-        call ft_kv_cache_save(trim(adjustl(a(7:))), kv, model_sha, cached_ids, st)
-        if (ft_is_ok(st)) then
-          write (output_unit, '(a,a,a,i0,a)') "[saved KV snapshot to ", trim(adjustl(a(7:))), &
-            " (", kv%n_used, " tokens)]"
+        save_target = trim(adjustl(a(7:)))
+        if (len_trim(save_target) == 0) then
+          write (output_unit, '(a)') "  [usage: /save <transcript.md|snapshot.ftkv>]"
+          cycle
+        end if
+        if (ft_ui_ends_with_ci(save_target, ".md") .or. ft_ui_ends_with_ci(save_target, ".txt")) then
+          open (newunit=u_md, file=save_target, status="replace", action="write", iostat=ios)
+          if (ios /= 0) then
+            write (error_unit, '(a,a)') "save error: cannot open ", save_target
+          else
+            write (u_md, '(a,a)') "# fortransformer chat transcript: ", trim(model%hp%name)
+            write (u_md, '(a)') ""
+            do i = 1, n_msgs
+              write (u_md, '(a,a)') "## ", trim(history(i)%role)
+              write (u_md, '(a)') trim(history(i)%content)
+              write (u_md, '(a)') ""
+            end do
+            close (u_md)
+            write (output_unit, '(a,a,a,i0,a)') "  [exported transcript to ", save_target, &
+              " (", n_msgs, " messages)]"
+          end if
         else
-          write (error_unit, '(a,a)') "save error: ", st%message
+          call ft_sha256_file(model_path, model_sha, st)
+          if (.not. ft_is_ok(st)) model_sha = repeat("0", 64)
+          call ft_kv_cache_save(save_target, kv, model_sha, cached_ids, st)
+          if (ft_is_ok(st)) then
+            write (output_unit, '(a,a,a,i0,a)') "  [saved KV snapshot to ", save_target, &
+              " (", kv%n_used, " tokens)]"
+          else
+            write (error_unit, '(a,a)') "save error: ", st%message
+          end if
         end if
         cycle
       else if (a(1:1) == "/") then
-        write (output_unit, '(a,a,a)') "[unknown command '", a, "'; type /help for commands]"
+        write (output_unit, '(a,a,a)') "  [unknown command '", a, "'; type /help for commands]"
         cycle
       end if
 
@@ -1600,13 +2089,18 @@ contains
                                      use_opt=use_opt, use_par=use_par, deterministic=det_mode, &
                                      start_pos0=n_match, stop_str=stop_seq, gen_stats=gstats)
       else
-        write (output_unit, '(a)', advance='no') "assistant> "
+        write (output_unit, '(a)', advance='no') ft_ui_green("assistant> ", use_color)
         flush (output_unit)
         call ft_generate_sampled_ref(model, kv, ws, delta_ids, max_new, sp, rng, gen_ids, st, &
                                      use_opt=use_opt, use_par=use_par, deterministic=det_mode, &
                                      start_pos0=n_match, stop_str=stop_seq, &
                                      on_token=stream_stdout_cb, gen_stats=gstats)
         write (output_unit, '(a)') ""
+        write (footer_buf, '(a,a,a,a,a,i0,a,i0,a,i0,a,a,a)') &
+          "  [tg ", fmt_f1(gstats%decode_tok_s), " tok/s | pp ", fmt_f1(gstats%prefill_tok_s), &
+          " tok/s | ", gstats%n_generated, " tok | ctx ", kv%n_used, "/", kv%n_ctx, " (", &
+          fmt_f1(100.0_real64 * real(kv%n_used, real64) / real(max(1, kv%n_ctx), real64)), "%)]"
+        write (output_unit, '(a)') ft_ui_dim(trim(footer_buf), use_color)
       end if
       deallocate (delta_ids)
       if (.not. ft_is_ok(st)) then
@@ -1614,6 +2108,8 @@ contains
         exit
       end if
       last_stats = gstats
+      n_turns = n_turns + 1
+      tot_gen_toks = tot_gen_toks + gstats%n_generated
 
       ! Update cached KV token prefix (prompt_ids + generated tokens without trailing EOG)
       deallocate (cached_ids)
@@ -1975,7 +2471,7 @@ contains
     stride_n = 0
     kv_type = FT_KV_F32
     use_opt = .false.; use_par = .false.; use_det = .false.; from_file = .false.
-    allocate (character(len=0) :: file_path)
+    allocate (character(len=0) :: file_path, model_path, text_buf)
 
     idx = 2
     do while (idx <= total_args)
@@ -3270,7 +3766,7 @@ contains
     integer :: idx, ctx_cap, kv_type, ios
     logical :: use_opt, use_par, use_det, from_file
     character(len=:), allocatable :: a, v, model_path, text_arg, file_path, text_buf
-    type(ft_model_t) :: model
+    type(ft_model_t), allocatable :: model
     type(ft_kv_cache_t) :: kv
     type(ft_workspace_t) :: ws
     type(ft_imatrix_layer_t), allocatable :: rows(:)
@@ -3280,7 +3776,7 @@ contains
 
     ctx_cap = 512; kv_type = FT_KV_F32
     use_opt = .false.; use_par = .false.; use_det = .false.; from_file = .false.
-    allocate (character(len=0) :: file_path)
+    allocate (character(len=0) :: file_path, model_path, text_buf)
     idx = 2
     do while (idx <= total_args)
       call get_arg_alloc(idx, a)
@@ -3325,6 +3821,7 @@ contains
       text_buf = text_arg
     end if
 
+    allocate (model)
     call ft_model_load(model_path, model, st)
     if (.not. ft_is_ok(st)) call fail_status(st)
     ctx_cap = min(ctx_cap, model%hp%n_ctx)
@@ -3342,6 +3839,7 @@ contains
 
     deallocate (ids, rows, ch_energy)
     call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(model)
+    deallocate (model)
   end subroutine run_imatrix_cmd
 
   subroutine run_sign_cmd(total_args)
@@ -3653,6 +4151,60 @@ contains
     end if
   end subroutine read_entire_file
 
+  logical function has_no_color_flag(total_args) result(yes)
+    integer, intent(in) :: total_args
+    integer :: k
+    character(len=:), allocatable :: a
+    yes = .false.
+    do k = 1, total_args
+      call get_arg_alloc(k, a)
+      if (a == "--") return
+      if (a == "--no-color" .or. a == "--plain" .or. a == "--json") then
+        yes = .true.
+        return
+      end if
+    end do
+  end function has_no_color_flag
+
+  pure function fmt_f1(x) result(s)
+    real(real64), intent(in) :: x
+    character(len=:), allocatable :: s
+    character(len=32) :: buf
+    write (buf, '(f16.1)') x
+    s = trim(adjustl(buf))
+  end function fmt_f1
+
+  subroutine print_welcome(use_color)
+    logical, intent(in) :: use_color
+
+    print '(a)', ft_ui_accent(banner(), use_color)
+    print '(a)', ft_ui_dim("> be FORTRAN  |  1957  |  still doing your matmuls", use_color)
+    print '(a)', ""
+    print '(a)', ft_ui_bold("Start here:", use_color)
+    print '(a)', "  " // ft_ui_cyan("fortransformer <model.gguf>             ", use_color) // &
+                 "Interactive chat (auto template + parallel)"
+    print '(a)', "  " // ft_ui_cyan("fortransformer <model.gguf> ""<prompt>""  ", use_color) // &
+                 "Streamed one-shot answer"
+    print '(a)', "  " // ft_ui_cyan("fortransformer ask ""<prompt>""           ", use_color) // &
+                 "Uses FORTRANSFORMER_MODEL env var"
+    print '(a)', ""
+    print '(a)', ft_ui_bold("Commands:", use_color)
+    print '(a)', "  " // ft_ui_green("Chat & Run:         ", use_color) // &
+                 "ask, chat, run, tokenize"
+    print '(a)', "  " // ft_ui_green("Inspect & Verify:   ", use_color) // &
+                 "info, models, sign, verify, doctor"
+    print '(a)', "  " // ft_ui_green("Workbench & Eval:   ", use_color) // &
+                 "bench, ppl, probs, diff, attn, embed, imatrix, eval"
+    print '(a)', "  " // ft_ui_green("Agents & Protocols: ", use_color) // &
+                 "agent, team, pi, graph, mcp, a2a"
+    print '(a)', ""
+    print '(a)', ft_ui_dim( &
+      "Run 'fortransformer --help' or 'fortransformer <cmd> --help' for all flags.", use_color)
+    print '(a)', ft_ui_dim( &
+      "Tip: set FORTRANSFORMER_MODEL=/path/to/model.gguf | Set NO_COLOR=1 for plain text | Offline only.", &
+      use_color)
+  end subroutine print_welcome
+
   logical function has_subcmd_help_flag(total_args) result(yes)
     integer, intent(in) :: total_args
     integer :: k
@@ -3689,78 +4241,132 @@ contains
   end subroutine fail_usage
 
   subroutine print_full_help()
-    print '(a)', banner()
-    print '(a)', "Usage:"
-    print '(a)', "  fortransformer info [--split] [--sha256] [--sha512] [--sha3-512] [--json] <model.gguf|model.safetensors>"
-    print '(a)', "  fortransformer models [--sha256|--sha512|--sha3-512] <file1.gguf> [file2.gguf ...]"
-    print '(a)', "  fortransformer tokenize [--bos|--no-bos] [--special] [--ids|--count|--file] <model.gguf> <arg>"
-    print '(a)', "  fortransformer tokenize --decode [--special] <model.gguf> <id1,id2,...>"
-    print '(a)', "  fortransformer tokenize --vocab <model.gguf> <id|substring>"
+    print '(a)', ft_ui_accent(banner(), cli_color)
+    print '(a)', ""
+    print '(a)', ft_ui_bold("Quick Shorthand (Zero Ceremony):", cli_color)
+    print '(a)', "  fortransformer <model.gguf>                  Interactive chat (--par, auto chat template)"
+    print '(a)', "  fortransformer <model.gguf> ""<prompt>""       Streamed one-shot answer (--par, auto template)"
+    print '(a)', "  fortransformer <model.safetensors>           Inspect Safetensors v1 header & tensors"
+    print '(a)', "  FORTRANSFORMER_MODEL=<path> fortransformer ask ""<prompt>"" | chat"
+    print '(a)', ""
+    print '(a)', ft_ui_bold("Chat & Generation:", cli_color)
+    print '(a)', "  fortransformer ask [--raw] [--no-think] [--system MSG] [--temp T] [--max-tokens N]"
+    print '(a)', "                     [--choices A,B,C | --json-object | --namelist] [--json] [--quiet]"
+    print '(a)', "                     [--kv-f16|--kv-q8] [--ref|--opt|--par] [--no-color] [model.gguf] <prompt>"
+    print '(a)', "  fortransformer chat [--chat auto|chatml|llama3] [--system MSG] [--no-think] [--ctx C]"
+    print '(a)', "                      [--max-tokens N] [--temp T] [--kv-f16|--kv-q8] [--ref|--opt|--par]"
+    print '(a)', "                      [--deterministic] [--plain] [--no-color] [--seed S] [model.gguf]"
     print '(a)', "  fortransformer run [--max-tokens N] [--ctx C] [--temp T] [--top-k K] [--top-p P] [--min-p M]"
     print '(a)', "                     [--repeat-penalty R] [--presence-penalty P] [--frequency-penalty F]"
-    print '(a)', "                     [--dry-multiplier M] [--dry-base B] [--dry-allowed-length L]"
-    print '(a)', "                     [--xtc-prob P] [--xtc-threshold T] [--top-n-sigma N] [--typical-p P]"
+    print '(a)', "                     [--dry-multiplier M] [--xtc-prob P] [--top-n-sigma N] [--typical-p P]"
     print '(a)', "                     [--mirostat-tau T] [--mirostat-eta E] [--logit-bias ID:V]"
     print '(a)', "                     [--yarn-scale S] [--yarn-orig-ctx N] [--seed S] [--gumbel]"
-    print '(a)', "                     [--draft M] [--draft-k K] [--lookup] [--lookup-n N] [--lookup-k K]"
-    print '(a)', "                     [--choices A,B,C] [--json-object] [--namelist]"
+    print '(a)', "                     [--draft M] [--lookup] [--choices A,B,C] [--json-object] [--namelist]"
     print '(a)', "                     [--chat auto|chatml|llama3] [--system MSG] [--no-think] [--stop S]"
     print '(a)', "                     [--save-kv F] [--load-kv F] [--kv-dir DIR] [--kv-f16|--kv-q8]"
     print '(a)', "                     [--opt|--par] [--deterministic] [--stream] [--plain|--json] <model.gguf> <prompt>"
-    print '(a)', "  fortransformer chat [--chat auto|chatml|llama3] [--system MSG] [--no-think] [--ctx C] " // &
-                 "[--max-tokens N] [--temp T] [--dry-multiplier M] [--xtc-prob P] [--yarn-scale S]"
-    print '(a)', "                      [--yarn-orig-ctx N] [--stop S] [--kv-f16|--kv-q8] [--opt|--par] " // &
-                 "[--deterministic] [--plain] [--seed S] <model.gguf>"
-    print '(a)', "  fortransformer bench [--pp N] [--tg M] [--reps R] [--kv-f16|--kv-q8] [--opt|--par|--compare] <model.gguf>"
-    print '(a)', "  fortransformer ppl [--file PATH] [--stride N] [--ctx C] [--kv-f16|--kv-q8] " // &
-                 "[--opt|--par] [--deterministic] <model.gguf> [text]"
-    print '(a)', "  fortransformer probs [--top-k K] [--logit-lens] [--ctx C] [--chat auto|chatml|llama3] " // &
-                 "[--no-think] [--opt|--par] [--deterministic] <model.gguf> <prompt>"
-    print '(a)', "  fortransformer embed [--pooling last|mean] [--ctx C] [--opt|--par] [--deterministic] " // &
-                 "<model.gguf> <text1> [text2 ...]"
-    print '(a)', "  fortransformer diff [--ctx C] [--kv-f16|--kv-q8] [--opt|--par] [--deterministic] " // &
-                 "<modelA.gguf> <modelB.gguf> <prompt>"
-    print '(a)', "  fortransformer attn [--layer L] [--head H] [--ctx C] [--kv-f16|--kv-q8] " // &
-                 "[--opt|--par] [--deterministic] <model.gguf> <prompt>"
-    print '(a)', "  fortransformer imatrix [--file PATH] [--ctx C] [--kv-f16|--kv-q8] " // &
-                 "[--opt|--par] [--deterministic] <model.gguf> [text]"
-    print '(a)', "  fortransformer agent [--max-steps N] [--max-tokens M] [--ctx C] [--temp T] [--seed S] " // &
-                 "[--chat auto|chatml|llama3] [--no-think] [--kv-f16|--kv-q8] [--opt|--par] " // &
-                 "[--deterministic] [--json] <model.gguf> <goal>"
-    print '(a)', "  fortransformer team [--max-rounds R] [--max-steps S] [--max-tokens M] [--ctx C] " // &
-                 "[--temp T] [--seed S] [--save-trace F] [--no-think] [--kv-f16|--kv-q8] " // &
-                 "[--opt|--par] [--deterministic] [--json] <model.gguf> <goal>"
-    print '(a)', "  fortransformer pi [--ctx C] [--max-tokens M] [--no-think] [--kv-f16|--kv-q8] [--opt|--par] <model.gguf>"
-    print '(a)', "  fortransformer graph [--hops H] [--query Q] [--json] <file1.f90|triples.tsv> [...]"
-    print '(a)', "  fortransformer eval [--suite FILE] [--ctx C] [--max-tokens M] [--no-think] " // &
-                 "[--kv-f16|--kv-q8] [--opt|--par] <model.gguf>"
-    print '(a)', "  fortransformer mcp [--ctx C] [--max-tokens M] [--kv-f16|--kv-q8] [--opt|--par] [model.gguf]"
-    print '(a)', "  fortransformer a2a [--card|--serve] [--ctx C] [--kv-f16|--kv-q8] [--opt|--par] [model.gguf]"
+    print '(a)', "  fortransformer tokenize [--bos|--no-bos] [--special] [--ids|--count|--file|--decode|--vocab] <model.gguf> <arg>"
+    print '(a)', ""
+    print '(a)', ft_ui_bold("Inspect & Post-Quantum Provenance:", cli_color)
+    print '(a)', "  fortransformer info [--split] [--sha256] [--sha512] [--sha3-512] [--json] [model.gguf|model.safetensors]"
+    print '(a)', "  fortransformer models [--sha256|--sha512|--sha3-512] <file1.gguf> [file2.gguf ...]"
     print '(a)', "  fortransformer sign [--passphrase P|--passphrase-stdin] <file> <sig.ftsig>"
-    print '(a)', "  fortransformer verify <file> <sig.ftsig> <expected_pk_hex>"
-    print '(a)', "  fortransformer verify --trust-embedded-key <file> <sig.ftsig>"
+    print '(a)', "  fortransformer verify <file> <sig.ftsig> <expected_pk_hex> | --trust-embedded-key"
     print '(a)', "  fortransformer doctor"
-    print '(a)', "  fortransformer -v|-V|--version"
+    print '(a)', ""
+    print '(a)', ft_ui_bold("Math/AI Workbench & Evaluation:", cli_color)
+    print '(a)', "  fortransformer bench [--pp N] [--tg M] [--reps R] [--kv-f16|--kv-q8] [--opt|--par|--compare] <model.gguf>"
+    print '(a)', "  fortransformer ppl [--file PATH] [--stride N] [--ctx C] [--kv-f16|--kv-q8] [--opt|--par] <model.gguf> [text]"
+    print '(a)', "  fortransformer probs [--top-k K] [--logit-lens] [--ctx C] [--chat auto] [--no-think] <model.gguf> <prompt>"
+    print '(a)', "  fortransformer embed [--pooling last|mean] [--ctx C] [--opt|--par] <model.gguf> <text1> [text2 ...]"
+    print '(a)', "  fortransformer diff [--ctx C] [--kv-f16|--kv-q8] [--opt|--par] <modelA.gguf> <modelB.gguf> <prompt>"
+    print '(a)', "  fortransformer attn [--layer L] [--head H] [--ctx C] [--kv-f16|--kv-q8] [--opt|--par] <model.gguf> <prompt>"
+    print '(a)', "  fortransformer imatrix [--file PATH] [--ctx C] [--kv-f16|--kv-q8] [--opt|--par] <model.gguf> [text]"
+    print '(a)', "  fortransformer eval [--suite FILE] [--ctx C] [--max-tokens M] [--no-think] [--opt|--par] <model.gguf>"
+    print '(a)', ""
+    print '(a)', ft_ui_bold("Agents, Ontology & Local Protocols (stdio):", cli_color)
+    print '(a)', "  fortransformer agent [--max-steps N] [--max-tokens M] [--no-think] [--opt|--par] [--json] <model.gguf> <goal>"
+    print '(a)', "  fortransformer team [--max-rounds R] [--save-trace F] [--no-think] [--opt|--par] [--json] <model.gguf> <goal>"
+    print '(a)', "  fortransformer pi [--ctx C] [--max-tokens M] [--no-think] [--opt|--par] <model.gguf>"
+    print '(a)', "  fortransformer graph [--hops H] [--query Q] [--json] <file1.f90|triples.tsv> [...]"
+    print '(a)', "  fortransformer mcp [--ctx C] [--kv-f16|--kv-q8] [--opt|--par] [model.gguf]"
+    print '(a)', "  fortransformer a2a [--card|--serve] [--ctx C] [--kv-f16|--kv-q8] [--opt|--par] [model.gguf]"
+    print '(a)', ""
+    print '(a)', ft_ui_dim("Global: -v|-V|--version  |  NO_COLOR=1 or --no-color  |  FORTRANSFORMER_MODEL=<path>", cli_color)
   end subroutine print_full_help
 
   subroutine print_subcmd_help(subcmd)
     character(len=*), intent(in) :: subcmd
     select case (trim(subcmd))
+    case ("ask")
+      print '(a)', ft_ui_bold("Usage:", cli_color) // &
+        " fortransformer ask [options] [model.gguf] <prompt>"
+      print '(a)', "  Zero-ceremony streamed prompt (--par + auto chat template by default)."
+      print '(a)', "  Options: --raw --no-think --system MSG --temp T --max-tokens N --ctx C"
+      print '(a)', "           --choices A,B,C --json-object --namelist --json --quiet --no-color"
+      print '(a)', "           --kv-f16 --kv-q8 --ref --opt --par --deterministic --seed S"
+      print '(a)', ft_ui_bold("Examples:", cli_color)
+      print '(a)', "  fortransformer model.gguf ""Explain RMSNorm concisely."""
+      print '(a)', "  FORTRANSFORMER_MODEL=model.gguf fortransformer ask --choices ""Yes,No"" " // &
+        """Is Fortran 2018 standard?"""
+    case ("chat")
+      print '(a)', ft_ui_bold("Usage:", cli_color) // &
+        " fortransformer chat [options] [model.gguf]"
+      print '(a)', "  Interactive offline chat REPL (--par + auto chat template by default)."
+      print '(a)', "  Slash commands: /help /stats /kv /temp /top-p /think /system " // &
+        "/save <file.md|.ftkv> /reset /quit"
+      print '(a)', ft_ui_bold("Examples:", cli_color)
+      print '(a)', "  fortransformer model.gguf"
+      print '(a)', "  fortransformer chat --kv-q8 --no-think model.gguf"
+    case ("run")
+      print '(a)', ft_ui_bold("Usage:", cli_color) // &
+        " fortransformer run [options] <model.gguf> <prompt>"
+      print '(a)', "  Full low-level inference command (ref path unless --opt/--par)."
+      print '(a)', "  Run 'fortransformer --help' for the complete sampler and KV flag list."
     case ("info")
-      print '(a)', "Usage: fortransformer info [--split] [--sha256] [--sha512] [--sha3-512] [--json] <model.gguf|model.safetensors>"
+      print '(a)', ft_ui_bold("Usage:", cli_color) // &
+        " fortransformer info [--split] [--sha256|--sha512|--sha3-512] [--json]"
+      print '(a)', "                      [model.gguf|model.safetensors]"
+      print '(a)', ft_ui_bold("Example:", cli_color) // " fortransformer info --sha256 model.gguf"
     case ("models")
-      print '(a)', "Usage: fortransformer models [--sha256|--sha512|--sha3-512] <file1.gguf> [file2.gguf ...]"
+      print '(a)', ft_ui_bold("Usage:", cli_color) // &
+        " fortransformer models [--sha256|--sha512|--sha3-512] <file1.gguf> [...]"
     case ("tokenize")
-      print '(a)', "Usage: fortransformer tokenize [--bos|--no-bos] [--special] [--ids|--count|--file] <model.gguf> <arg>"
+      print '(a)', ft_ui_bold("Usage:", cli_color) // &
+        " fortransformer tokenize [--bos|--no-bos] [--special] [--ids|--count|--file]"
+      print '(a)', "                          <model.gguf> <arg>"
       print '(a)', "   or: fortransformer tokenize --decode [--special] <model.gguf> <id1,id2,...>"
       print '(a)', "   or: fortransformer tokenize --vocab <model.gguf> <id|substring>"
+    case ("bench")
+      print '(a)', ft_ui_bold("Usage:", cli_color) // &
+        " fortransformer bench [--pp N] [--tg M] [--reps R] [--kv-f16|--kv-q8]"
+      print '(a)', "                       [--opt|--par|--compare] <model.gguf>"
+      print '(a)', ft_ui_bold("Example:", cli_color) // " fortransformer bench --compare model.gguf"
+    case ("probs")
+      print '(a)', ft_ui_bold("Usage:", cli_color) // &
+        " fortransformer probs [--top-k K] [--logit-lens] [--chat auto] [--no-think]"
+      print '(a)', "                       [--opt|--par] <model.gguf> <prompt>"
+    case ("diff")
+      print '(a)', ft_ui_bold("Usage:", cli_color) // &
+        " fortransformer diff [--ctx C] [--kv-f16|--kv-q8] [--opt|--par]"
+      print '(a)', "                      <modelA.gguf> <modelB.gguf> <prompt>"
+    case ("agent")
+      print '(a)', ft_ui_bold("Usage:", cli_color) // &
+        " fortransformer agent [--max-steps N] [--no-think] [--opt|--par] [--json]"
+      print '(a)', "                       <model.gguf> <goal>"
+    case ("team")
+      print '(a)', ft_ui_bold("Usage:", cli_color) // &
+        " fortransformer team [--max-rounds R] [--save-trace F] [--no-think] [--json]"
+      print '(a)', "                      <model.gguf> <goal>"
     case ("sign")
-      print '(a)', "Usage: fortransformer sign [--passphrase P|--passphrase-stdin] <file> <sig.ftsig>"
+      print '(a)', ft_ui_bold("Usage:", cli_color) // &
+        " fortransformer sign [--passphrase P|--passphrase-stdin] <file> <sig.ftsig>"
     case ("verify")
-      print '(a)', "Usage: fortransformer verify <file> <sig.ftsig> <expected_pk_hex>"
+      print '(a)', ft_ui_bold("Usage:", cli_color) // &
+        " fortransformer verify <file> <sig.ftsig> <expected_pk_hex>"
       print '(a)', "   or: fortransformer verify --trust-embedded-key <file> <sig.ftsig>"
     case ("doctor")
-      print '(a)', "Usage: fortransformer doctor"
+      print '(a)', ft_ui_bold("Usage:", cli_color) // " fortransformer doctor"
     case default
       call print_full_help()
     end select
