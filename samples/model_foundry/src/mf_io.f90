@@ -4,11 +4,12 @@
 !> Checkpoints are stored separately from exported GGUF weights and include full
 !> AdamW m/v state, PRNG state, step, example cursor, config, and split digests.
 module mf_io
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use fortransformer, only: int8, int32, int64, real32, real64, &
                             ft_status_t, ft_status_ok, ft_status_err, &
                             FT_ERR_IO, FT_ERR_FORMAT
   use mf_model, only: MF_MAX_VOCAB, mf_config_t, mf_weights_t, mf_state_t, &
-                      mf_build_spm_vocab, mf_weights_alloc
+                      mf_build_spm_vocab, mf_weights_alloc, mf_state_free
   implicit none
   private
 
@@ -114,13 +115,44 @@ contains
     if (ios /= 0) status = ft_status_err(FT_ERR_IO, "checkpoint write error")
   end subroutine mf_ckpt_save
 
-  !> Load and validate a versioned checkpoint, refusing corrupt/truncated files
-  !> and config or split-digest mismatches.
+  pure integer(int8) function u8_to_i8(u) result(b)
+    integer(int64), intent(in) :: u
+    integer(int64) :: m
+    m = iand(u, 255_int64)
+    if (m > 127_int64) then
+      b = int(m - 256_int64, int8)
+    else
+      b = int(m, int8)
+    end if
+  end function u8_to_i8
+
+  pure logical function weights_all_finite(w, require_nonneg) result(ok)
+    type(mf_weights_t), intent(in) :: w
+    logical, intent(in) :: require_nonneg
+    ok = all(ieee_is_finite(w%tok_embd)) .and. all(ieee_is_finite(w%attn_norm)) .and. &
+         all(ieee_is_finite(w%wq)) .and. all(ieee_is_finite(w%wk)) .and. &
+         all(ieee_is_finite(w%wv)) .and. all(ieee_is_finite(w%wo)) .and. &
+         all(ieee_is_finite(w%ffn_norm)) .and. all(ieee_is_finite(w%w_gate)) .and. &
+         all(ieee_is_finite(w%w_up)) .and. all(ieee_is_finite(w%w_down)) .and. &
+         all(ieee_is_finite(w%out_norm)) .and. all(ieee_is_finite(w%w_out))
+    if (ok .and. require_nonneg) then
+      ok = all(w%tok_embd >= 0.0_real64) .and. all(w%attn_norm >= 0.0_real64) .and. &
+           all(w%wq >= 0.0_real64) .and. all(w%wk >= 0.0_real64) .and. &
+           all(w%wv >= 0.0_real64) .and. all(w%wo >= 0.0_real64) .and. &
+           all(w%ffn_norm >= 0.0_real64) .and. all(w%w_gate >= 0.0_real64) .and. &
+           all(w%w_up >= 0.0_real64) .and. all(w%w_down >= 0.0_real64) .and. &
+           all(w%out_norm >= 0.0_real64) .and. all(w%w_out >= 0.0_real64)
+    end if
+  end function weights_all_finite
+
+  !> Load and validate a versioned checkpoint, refusing corrupt/truncated files,
+  !> non-finite/negative AdamW moments, all-zero PRNG state, and config/digest mismatches.
   subroutine mf_ckpt_load(path, expected_cfg, expected_train_digest, expected_test_digest, st, status)
     character(len=*), intent(in) :: path, expected_train_digest, expected_test_digest
     type(mf_config_t), intent(in) :: expected_cfg
     type(mf_state_t), intent(inout) :: st
     type(ft_status_t), intent(out) :: status
+    type(mf_state_t) :: tmp_st
     integer :: u, ios
     character(len=8) :: magic
     character(len=64) :: d_tr, d_te
@@ -128,6 +160,7 @@ contains
     integer(int64) :: rng_s(4)
 
     status = ft_status_ok()
+    magic = ""; ver = 0_int32; d_tr = ""; d_te = ""
     open (newunit=u, file=trim(path), access="stream", form="unformatted", &
           status="old", action="read", iostat=ios)
     if (ios /= 0) then
@@ -135,9 +168,14 @@ contains
       return
     end if
     read (u, iostat=ios) magic, ver, nv, ne, nh, nkv, nff, nctx, step_i, cur_i, rng_s, d_tr, d_te
-    if (ios /= 0 .or. magic /= CKPT_MAGIC .or. ver /= CKPT_VER) then
+    if (ios /= 0) then
       close (u)
-      status = ft_status_err(FT_ERR_FORMAT, "ERR_CKPT_CORRUPT: invalid magic, version, or truncated header")
+      status = ft_status_err(FT_ERR_FORMAT, "ERR_CKPT_CORRUPT: truncated checkpoint header")
+      return
+    end if
+    if (magic /= CKPT_MAGIC .or. ver /= CKPT_VER) then
+      close (u)
+      status = ft_status_err(FT_ERR_FORMAT, "ERR_CKPT_CORRUPT: invalid magic or version")
       return
     end if
     if (nv /= expected_cfg%n_vocab .or. ne /= expected_cfg%n_embd .or. &
@@ -152,32 +190,41 @@ contains
       status = ft_status_err(FT_ERR_FORMAT, "ERR_CKPT_MISMATCH: corpus split digest mismatch")
       return
     end if
-    if (step_i < 0_int32 .or. cur_i < 0_int32) then
+    if (step_i < 0_int32 .or. cur_i < 0_int32 .or. all(rng_s == 0_int64)) then
       close (u)
-      status = ft_status_err(FT_ERR_FORMAT, "ERR_CKPT_CORRUPT: negative step or cursor")
+      status = ft_status_err(FT_ERR_FORMAT, "ERR_CKPT_CORRUPT: invalid step, cursor, or zero PRNG state")
       return
     end if
 
-    if (.not. allocated(st%w%tok_embd)) then
-      st%cfg = expected_cfg
-      st%cfg%d_head = expected_cfg%n_embd / expected_cfg%n_heads
-      call mf_weights_alloc(st%cfg, st%w)
-      call mf_weights_alloc(st%cfg, st%g)
-      call mf_weights_alloc(st%cfg, st%m)
-      call mf_weights_alloc(st%cfg, st%v)
-    end if
+    tmp_st%cfg = expected_cfg
+    tmp_st%cfg%d_head = expected_cfg%n_embd / expected_cfg%n_heads
+    call mf_weights_alloc(tmp_st%cfg, tmp_st%w)
+    call mf_weights_alloc(tmp_st%cfg, tmp_st%g)
+    call mf_weights_alloc(tmp_st%cfg, tmp_st%m)
+    call mf_weights_alloc(tmp_st%cfg, tmp_st%v)
 
-    call read_weights_stream(u, st%w, ios)
-    if (ios == 0) call read_weights_stream(u, st%m, ios)
-    if (ios == 0) call read_weights_stream(u, st%v, ios)
+    call read_weights_stream(u, tmp_st%w, ios)
+    if (ios == 0) call read_weights_stream(u, tmp_st%m, ios)
+    if (ios == 0) call read_weights_stream(u, tmp_st%v, ios)
     close (u)
     if (ios /= 0) then
+      call mf_state_free(tmp_st)
       status = ft_status_err(FT_ERR_FORMAT, "ERR_CKPT_CORRUPT: truncated weight or optimizer payload")
       return
     end if
-    st%step = int(step_i)
-    st%cursor = int(cur_i)
-    st%rng%s = rng_s
+    if (.not. weights_all_finite(tmp_st%w, .false.) .or. &
+        .not. weights_all_finite(tmp_st%m, .false.) .or. &
+        .not. weights_all_finite(tmp_st%v, .true.)) then
+      call mf_state_free(tmp_st)
+      status = ft_status_err(FT_ERR_FORMAT, "ERR_CKPT_CORRUPT: non-finite weights or invalid AdamW v moments")
+      return
+    end if
+
+    tmp_st%step = int(step_i)
+    tmp_st%cursor = int(cur_i)
+    tmp_st%rng%s = rng_s
+    call mf_state_free(st)
+    st = tmp_st
   end subroutine mf_ckpt_load
 
   ! --- Portable little-endian GGUF v3 stream writer helpers ---
@@ -190,7 +237,7 @@ contains
     integer(int8) :: b(4)
     integer :: k
     do k = 0, 3
-      b(k + 1) = int(iand(ishft(v, -8 * k), 255_int64), int8)
+      b(k + 1) = u8_to_i8(ishft(v, -8 * k))
     end do
     write (u, iostat=ios) b
     pos = pos + 4_int64
@@ -204,7 +251,7 @@ contains
     integer(int8) :: b(8)
     integer :: k
     do k = 0, 7
-      b(k + 1) = int(iand(ishft(v, -8 * k), 255_int64), int8)
+      b(k + 1) = u8_to_i8(ishft(v, -8 * k))
     end do
     write (u, iostat=ios) b
     pos = pos + 8_int64
@@ -220,7 +267,7 @@ contains
     integer :: k
     bits = transfer(x, 0_int32)
     do k = 0, 3
-      b(k + 1) = int(iand(ishft(bits, -8 * k), 255_int32), int8)
+      b(k + 1) = u8_to_i8(int(ishft(bits, -8 * k), int64))
     end do
     write (u, iostat=ios) b
     pos = pos + 4_int64
@@ -238,7 +285,7 @@ contains
     if (ios /= 0 .or. n == 0) return
     allocate (b(n))
     do i = 1, n
-      b(i) = int(iachar(s(i:i)), int8)
+      b(i) = u8_to_i8(int(iachar(s(i:i)), int64))
     end do
     write (u, iostat=ios) b
     deallocate (b)

@@ -137,9 +137,9 @@ module corpus_preflight
     integer(int64) :: bytes_rejected = 0_int64
     integer :: reject_by_reason(CP_N_REASONS) = 0
     integer(int64) :: reject_bytes_by_reason(CP_N_REASONS) = 0_int64
-    type(cp_split_stats_t) :: splits(3)
+    type(cp_split_stats_t) :: splits(3) = cp_split_stats_t()
     type(cp_doc_record_t), allocatable :: docs(:)
-    type(cp_model_metrics_t) :: metrics
+    type(cp_model_metrics_t) :: metrics = cp_model_metrics_t()
   end type cp_receipt_t
 
   public :: cp_reason_name, cp_split_name, cp_parse_split
@@ -222,10 +222,45 @@ contains
     end do
   end function is_safe_group_id
 
+  pure logical function is_win_reserved_name(seg) result(bad)
+    character(len=*), intent(in) :: seg
+    character(len=32) :: up
+    integer :: i, ic, n, dot_pos
+    bad = .false.
+    n = len_trim(seg)
+    if (n <= 0) return
+    if (seg(n:n) == '.' .or. seg(n:n) == ' ') then
+      bad = .true.; return
+    end if
+    dot_pos = index(seg(1:n), '.')
+    if (dot_pos > 1) then
+      n = dot_pos - 1
+    else if (dot_pos == 1) then
+      bad = .true.; return
+    end if
+    if (n > 8) return
+    up = ""
+    do i = 1, n
+      ic = iachar(seg(i:i))
+      if (ic >= iachar('a') .and. ic <= iachar('z')) then
+        up(i:i) = achar(ic - 32)
+      else
+        up(i:i) = seg(i:i)
+      end if
+    end do
+    select case (trim(up))
+    case ("CON", "PRN", "AUX", "NUL", &
+          "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", &
+          "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9")
+      bad = .true.
+    end select
+  end function is_win_reserved_name
+
   pure logical function is_safe_rel_path(rp) result(ok)
     character(len=*), intent(in) :: rp
     integer :: i, n, ic, seg_start
     character(len=256) :: seg
+    logical :: is_sep
     n = len_trim(rp)
     ok = (n > 0 .and. n <= 256)
     if (.not. ok) return
@@ -245,12 +280,14 @@ contains
     end do
     seg_start = 1
     do i = 1, n + 1
-      if (i > n .or. rp(i:i) == '/') then
+      is_sep = (i > n)
+      if (.not. is_sep) is_sep = (rp(i:i) == '/')
+      if (is_sep) then
         if (i == seg_start) then
           ok = .false.; return
         end if
         seg = rp(seg_start:i-1)
-        if (trim(seg) == ".." .or. trim(seg) == ".") then
+        if (trim(seg) == ".." .or. trim(seg) == "." .or. is_win_reserved_name(seg)) then
           ok = .false.; return
         end if
         seg_start = i + 1
@@ -296,7 +333,8 @@ contains
   pure logical function is_valid_utf8_bytes(raw) result(ok)
     integer(int8), intent(in) :: raw(:)
     character(len=:), allocatable :: txt
-    integer :: n, i, p, cp, n_read
+    integer :: n, i, p
+    integer(int32) :: cp, n_read
     logical :: step_ok
     n = size(raw)
     allocate (character(len=n) :: txt)
@@ -307,11 +345,11 @@ contains
     ok = .true.
     do while (p <= n)
       call ft_utf8_decode_strict(txt, p, cp, n_read, step_ok)
-      if (.not. step_ok .or. n_read <= 0) then
+      if (.not. step_ok .or. n_read <= 0_int32) then
         ok = .false.
         return
       end if
-      p = p + n_read
+      p = p + int(n_read)
     end do
   end function is_valid_utf8_bytes
 
@@ -420,7 +458,7 @@ contains
     end if
   end function strip_cr
 
-  subroutine record_rejection(rec, receipt)
+  subroutine record_rejection_buf(rec, receipt)
     type(cp_doc_record_t), intent(inout) :: rec
     type(cp_receipt_t), intent(inout) :: receipt
     integer :: r, s
@@ -444,7 +482,42 @@ contains
           receipt%splits(s)%reject_bytes_by_reason(r) + rec%n_bytes
       end if
     end if
-  end subroutine record_rejection
+  end subroutine record_rejection_buf
+
+  subroutine record_rejection_idx(receipt, idx)
+    type(cp_receipt_t), intent(inout) :: receipt
+    integer, intent(in) :: idx
+    integer :: r, s
+    receipt%docs(idx)%accepted = .false.
+    receipt%docs(idx)%reason_name = cp_reason_name(receipt%docs(idx)%reason_code)
+    receipt%n_rejected = receipt%n_rejected + 1
+    receipt%bytes_rejected = receipt%bytes_rejected + receipt%docs(idx)%n_bytes
+    r = receipt%docs(idx)%reason_code
+    if (r >= 1 .and. r <= CP_N_REASONS) then
+      receipt%reject_by_reason(r) = receipt%reject_by_reason(r) + 1
+      receipt%reject_bytes_by_reason(r) = receipt%reject_bytes_by_reason(r) + receipt%docs(idx)%n_bytes
+    end if
+    s = receipt%docs(idx)%split_id
+    if (s >= 1 .and. s <= 3) then
+      receipt%splits(s)%present_in_manifest = .true.
+      receipt%splits(s)%docs_rejected = receipt%splits(s)%docs_rejected + 1
+      receipt%splits(s)%bytes_rejected = receipt%splits(s)%bytes_rejected + receipt%docs(idx)%n_bytes
+      if (r >= 1 .and. r <= CP_N_REASONS) then
+        receipt%splits(s)%reject_by_reason(r) = receipt%splits(s)%reject_by_reason(r) + 1
+        receipt%splits(s)%reject_bytes_by_reason(r) = &
+          receipt%splits(s)%reject_bytes_by_reason(r) + receipt%docs(idx)%n_bytes
+      end if
+    end if
+  end subroutine record_rejection_idx
+
+  pure integer(int8) function u8_to_i8(u) result(b)
+    integer, intent(in) :: u
+    if (u > 127) then
+      b = int(u - 256, int8)
+    else
+      b = int(u, int8)
+    end if
+  end function u8_to_i8
 
   !> Validate a corpus manifest BEFORE loading any model.
   !> Fails with a named error_code on malformed entries, missing/unusable/non-UTF-8/
@@ -456,15 +529,14 @@ contains
     type(cp_receipt_t), intent(out) :: receipt
     type(ft_status_t), intent(out) :: status
 
-    character(len=:), allocatable :: base_dir, full_path, clean_line, digest_buf
+    character(len=:), allocatable :: base_dir, full_path, clean_line, digest_buf, mstr
     type(cp_doc_record_t), allocatable :: buf(:), tmp(:)
     integer(int8), allocatable :: mraw(:), draw(:)
-    integer :: u, ios, line_no, cap, n_rec, i, j, s, astat, idx_i, idx_j
+    integer :: line_no, cap, n_rec, i, j, s, astat, idx_i, idx_j, mp, ml_end, mlen, bi
     integer(int64) :: msz, dsz
     logical :: m_exists, m_over, d_exists, d_over, saw_data, ok3, is_dup
     logical :: has_malformed, has_utf8_err, has_oversized, has_missing, has_empty_doc
     logical :: has_digest_col, has_group_col
-    character(len=1024) :: raw_line
     character(len=32) :: f1
     character(len=128) :: f2
     character(len=256) :: f3
@@ -476,10 +548,11 @@ contains
     receipt = cp_receipt_t()
     status = ft_status_ok()
 
-    if (cfg%max_docs <= 0 .or. cfg%max_doc_bytes <= 0_int64) then
+    if (cfg%max_docs <= 0 .or. cfg%max_docs > 1000000 .or. &
+        cfg%max_doc_bytes <= 0_int64 .or. cfg%max_doc_bytes > int(huge(0_int32), int64)) then
       receipt%validation_status = "failed"
       receipt%error_code = "ERR_INVALID_CONFIG"
-      receipt%error_detail = "max_docs and max_doc_bytes must be positive"
+      receipt%error_detail = "max_docs or max_doc_bytes out of safe bounds"
       status = ft_status_err(FT_ERR_INVALID_ARG, trim(receipt%error_detail))
       return
     end if
@@ -508,13 +581,32 @@ contains
       return
     end if
     call ft_sha256_bytes(mraw, receipt%manifest_sha256)
+
+    ! Parse lines directly from already-validated mraw buffer (eliminates TOCTOU and silent truncation)
+    mlen = int(msz)
+    allocate (character(len=mlen) :: mstr, stat=astat)
+    if (astat /= 0) then
+      deallocate (mraw)
+      receipt%validation_status = "failed"
+      receipt%error_code = "ERR_OOM"
+      receipt%error_detail = "out of memory decoding manifest buffer"
+      status = ft_status_err(FT_ERR_LIMIT, trim(receipt%error_detail))
+      return
+    end if
+    do bi = 1, mlen
+      mstr(bi:bi) = char(iand(int(mraw(bi)), 255))
+    end do
     deallocate (mraw)
 
     base_dir = dirname_of(manifest_path)
     cap = 64
     allocate (buf(cap), stat=astat)
     if (astat /= 0) then
-      status = ft_status_err(FT_ERR_LIMIT, "out of memory allocating manifest buffer")
+      deallocate (mstr)
+      receipt%validation_status = "failed"
+      receipt%error_code = "ERR_OOM"
+      receipt%error_detail = "out of memory allocating manifest buffer"
+      status = ft_status_err(FT_ERR_LIMIT, trim(receipt%error_detail))
       return
     end if
     n_rec = 0
@@ -524,21 +616,21 @@ contains
     has_missing = .false.; has_empty_doc = .false.
     has_digest_col = .false.; has_group_col = .false.
 
-    open (newunit=u, file=trim(manifest_path), status="old", action="read", iostat=ios)
-    if (ios /= 0) then
-      deallocate (buf)
-      receipt%validation_status = "failed"
-      receipt%error_code = "ERR_MANIFEST_IO"
-      receipt%error_detail = "unable to open manifest for line parsing"
-      status = ft_status_err(FT_ERR_IO, trim(receipt%error_detail))
-      return
-    end if
-
-    do
-      read (u, '(a)', iostat=ios) raw_line
-      if (ios /= 0) exit
+    mp = 1
+    do while (mp <= mlen)
+      ml_end = index(mstr(mp:mlen), achar(10))
       line_no = line_no + 1
-      clean_line = strip_cr(raw_line)
+      if (ml_end == 0) then
+        clean_line = strip_cr(mstr(mp:mlen))
+        mp = mlen + 1
+      else
+        if (ml_end > 1) then
+          clean_line = strip_cr(mstr(mp:mp + ml_end - 2))
+        else
+          clean_line = ""
+        end if
+        mp = mp + ml_end
+      end if
       if (len_trim(clean_line) == 0) cycle
       if (clean_line(1:1) == '#') cycle
 
@@ -552,7 +644,7 @@ contains
       saw_data = .true.
 
       if (n_rec >= cfg%max_docs) then
-        close (u); deallocate (buf)
+        deallocate (buf, mstr)
         receipt%validation_status = "failed"
         receipt%error_code = "ERR_MAX_DOCS"
         receipt%error_detail = "manifest exceeds configured max_docs cap"
@@ -563,8 +655,11 @@ contains
         cap = min(cfg%max_docs, cap * 2)
         allocate (tmp(cap), stat=astat)
         if (astat /= 0) then
-          close (u); deallocate (buf)
-          status = ft_status_err(FT_ERR_LIMIT, "out of memory growing manifest buffer")
+          deallocate (buf, mstr)
+          receipt%validation_status = "failed"
+          receipt%error_code = "ERR_OOM"
+          receipt%error_detail = "out of memory growing manifest buffer"
+          status = ft_status_err(FT_ERR_LIMIT, trim(receipt%error_detail))
           return
         end if
         tmp(1:n_rec) = buf(1:n_rec)
@@ -575,10 +670,17 @@ contains
       buf(n_rec) = cp_doc_record_t()
       buf(n_rec)%line_no = line_no
 
+      if (len(clean_line) > 1024) then
+        buf(n_rec)%reason_code = CP_REASON_MALFORMED_ENTRY
+        call record_rejection_buf(buf(n_rec), receipt)
+        has_malformed = .true.
+        cycle
+      end if
+
       call parse_tsv_three(clean_line, f1, f2, f3, ok3)
       if (.not. ok3) then
         buf(n_rec)%reason_code = CP_REASON_MALFORMED_ENTRY
-        call record_rejection(buf(n_rec), receipt)
+        call record_rejection_buf(buf(n_rec), receipt)
         has_malformed = .true.
         cycle
       end if
@@ -591,7 +693,7 @@ contains
       if (buf(n_rec)%split_id == CP_SPLIT_NONE .or. &
           .not. is_safe_group_id(f2) .or. .not. is_safe_rel_path(f3)) then
         buf(n_rec)%reason_code = CP_REASON_MALFORMED_ENTRY
-        call record_rejection(buf(n_rec), receipt)
+        call record_rejection_buf(buf(n_rec), receipt)
         has_malformed = .true.
         cycle
       end if
@@ -603,20 +705,20 @@ contains
 
       if (.not. d_exists .or. .not. ft_is_ok(io_st)) then
         buf(n_rec)%reason_code = CP_REASON_MISSING_FILE
-        call record_rejection(buf(n_rec), receipt)
+        call record_rejection_buf(buf(n_rec), receipt)
         has_missing = .true.
         cycle
       end if
       if (d_over) then
         buf(n_rec)%reason_code = CP_REASON_OVERSIZED
-        call record_rejection(buf(n_rec), receipt)
+        call record_rejection_buf(buf(n_rec), receipt)
         has_oversized = .true.
         cycle
       end if
       if (dsz == 0_int64) then
         if (allocated(draw)) deallocate (draw)
         buf(n_rec)%reason_code = CP_REASON_EMPTY_DOC
-        call record_rejection(buf(n_rec), receipt)
+        call record_rejection_buf(buf(n_rec), receipt)
         has_empty_doc = .true.
         cycle
       end if
@@ -624,7 +726,7 @@ contains
         call ft_sha256_bytes(draw, buf(n_rec)%sha256)
         deallocate (draw)
         buf(n_rec)%reason_code = CP_REASON_INVALID_UTF8
-        call record_rejection(buf(n_rec), receipt)
+        call record_rejection_buf(buf(n_rec), receipt)
         has_utf8_err = .true.
         cycle
       end if
@@ -632,7 +734,7 @@ contains
         call ft_sha256_bytes(draw, buf(n_rec)%sha256)
         deallocate (draw)
         buf(n_rec)%reason_code = CP_REASON_EMPTY_DOC
-        call record_rejection(buf(n_rec), receipt)
+        call record_rejection_buf(buf(n_rec), receipt)
         has_empty_doc = .true.
         cycle
       end if
@@ -648,36 +750,36 @@ contains
       receipt%splits(s)%docs_accepted = receipt%splits(s)%docs_accepted + 1
       receipt%splits(s)%bytes_accepted = receipt%splits(s)%bytes_accepted + buf(n_rec)%n_bytes
     end do
-    close (u)
+    deallocate (mstr)
 
-    receipt%n_records = n_rec
     allocate (receipt%docs(n_rec), stat=astat)
     if (astat /= 0) then
       deallocate (buf)
-      status = ft_status_err(FT_ERR_LIMIT, "out of memory finalizing receipt records")
+      receipt%validation_status = "failed"
+      receipt%error_code = "ERR_OOM"
+      receipt%error_detail = "out of memory finalizing receipt records"
+      status = ft_status_err(FT_ERR_LIMIT, trim(receipt%error_detail))
       return
     end if
+    receipt%n_records = n_rec
     if (n_rec > 0) receipt%docs = buf(1:n_rec)
     deallocate (buf)
 
-    ! Cross-split leak checks between train and held-out (val/test).
-    ! Exact document digest collision takes priority; same source-group collision
-    ! is also flagged even when file bytes differ.
+    ! Cross-split leak checks across ALL distinct split pairs (train/val, train/test, val/test).
+    ! Demotes the higher-split-id (held-out) colliding document with zero aliasing.
     do i = 1, n_rec
       if (.not. receipt%docs(i)%accepted) cycle
-      if (receipt%docs(i)%split_id == CP_SPLIT_TRAIN) cycle
       do j = 1, n_rec
         if (.not. receipt%docs(j)%accepted) cycle
-        if (receipt%docs(j)%split_id /= CP_SPLIT_TRAIN) cycle
+        if (receipt%docs(j)%split_id >= receipt%docs(i)%split_id) cycle
         if (receipt%docs(i)%sha256 == receipt%docs(j)%sha256) then
-          ! Demote held-out colliding doc and update tallies
           s = receipt%docs(i)%split_id
           receipt%n_accepted = receipt%n_accepted - 1
           receipt%bytes_accepted = receipt%bytes_accepted - receipt%docs(i)%n_bytes
           receipt%splits(s)%docs_accepted = receipt%splits(s)%docs_accepted - 1
           receipt%splits(s)%bytes_accepted = receipt%splits(s)%bytes_accepted - receipt%docs(i)%n_bytes
           receipt%docs(i)%reason_code = CP_REASON_DIGEST_COLLISION
-          call record_rejection(receipt%docs(i), receipt)
+          call record_rejection_idx(receipt, i)
           has_digest_col = .true.
           exit
         end if
@@ -686,10 +788,9 @@ contains
 
     do i = 1, n_rec
       if (.not. receipt%docs(i)%accepted) cycle
-      if (receipt%docs(i)%split_id == CP_SPLIT_TRAIN) cycle
       do j = 1, n_rec
         if (.not. receipt%docs(j)%accepted) cycle
-        if (receipt%docs(j)%split_id /= CP_SPLIT_TRAIN) cycle
+        if (receipt%docs(j)%split_id >= receipt%docs(i)%split_id) cycle
         if (trim(receipt%docs(i)%group_id) == trim(receipt%docs(j)%group_id)) then
           s = receipt%docs(i)%split_id
           receipt%n_accepted = receipt%n_accepted - 1
@@ -697,7 +798,7 @@ contains
           receipt%splits(s)%docs_accepted = receipt%splits(s)%docs_accepted - 1
           receipt%splits(s)%bytes_accepted = receipt%splits(s)%bytes_accepted - receipt%docs(i)%n_bytes
           receipt%docs(i)%reason_code = CP_REASON_GROUP_COLLISION
-          call record_rejection(receipt%docs(i), receipt)
+          call record_rejection_idx(receipt, i)
           has_group_col = .true.
           exit
         end if
@@ -903,7 +1004,9 @@ contains
     if (metrics%docs_scored > 0) then
       metrics%unweighted_mean_doc_ppl = sum_doc_ppl / real(metrics%docs_scored, real64)
     end if
-    if (.not. ieee_is_finite(metrics%weighted_ppl)) then
+    if (.not. (ieee_is_finite(metrics%sum_nll) .and. &
+               ieee_is_finite(metrics%weighted_ppl) .and. &
+               ieee_is_finite(metrics%unweighted_mean_doc_ppl))) then
       metrics%ppl_valid = .false.
       metrics%scoring_status = "non_finite"
       status = ft_status_err(FT_ERR_FORMAT, "ERR_NON_FINITE_PPL: aggregated perplexity is non-finite")
@@ -1172,17 +1275,19 @@ contains
     json = json // '}'
 
     json = json // ',"files":['
-    do i = 1, receipt%n_records
-      if (i > 1) json = json // ','
-      json = json // '{"line":' // i32_str(receipt%docs(i)%line_no) // &
-             ',"split":"' // ft_json_escape(trim(receipt%docs(i)%split_name)) // '"' // &
-             ',"group_id":"' // ft_json_escape(trim(receipt%docs(i)%group_id)) // '"' // &
-             ',"rel_path":"' // ft_json_escape(trim(receipt%docs(i)%rel_path)) // '"' // &
-             ',"bytes":' // i64_str(receipt%docs(i)%n_bytes) // &
-             ',"sha256":"' // trim(receipt%docs(i)%sha256) // '"' // &
-             ',"accepted":' // trim(merge("true ", "false", receipt%docs(i)%accepted)) // &
-             ',"reason":"' // trim(receipt%docs(i)%reason_name) // '"}'
-    end do
+    if (allocated(receipt%docs)) then
+      do i = 1, min(receipt%n_records, size(receipt%docs))
+        if (i > 1) json = json // ','
+        json = json // '{"line":' // i32_str(receipt%docs(i)%line_no) // &
+               ',"split":"' // ft_json_escape(trim(receipt%docs(i)%split_name)) // '"' // &
+               ',"group_id":"' // ft_json_escape(trim(receipt%docs(i)%group_id)) // '"' // &
+               ',"rel_path":"' // ft_json_escape(trim(receipt%docs(i)%rel_path)) // '"' // &
+               ',"bytes":' // i64_str(receipt%docs(i)%n_bytes) // &
+               ',"sha256":"' // trim(receipt%docs(i)%sha256) // '"' // &
+               ',"accepted":' // trim(merge("true ", "false", receipt%docs(i)%accepted)) // &
+               ',"reason":"' // trim(receipt%docs(i)%reason_name) // '"}'
+      end do
+    end if
     json = json // ']'
 
     if (.not. receipt%metrics%ran) then
@@ -1321,7 +1426,7 @@ contains
     status = ft_status_ok()
     allocate (b(len(text)))
     do i = 1, len(text)
-      b(i) = int(iachar(text(i:i)), int8)
+      b(i) = u8_to_i8(iachar(text(i:i)))
     end do
     open (newunit=u, file=trim(path), access="stream", form="unformatted", &
           status="replace", action="write", iostat=ios)

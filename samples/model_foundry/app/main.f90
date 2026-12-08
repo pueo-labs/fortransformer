@@ -115,7 +115,17 @@ program model_foundry_cli
   ! 4. Evaluate trained model + independent GGUF export & fresh fortransformer reload parity
   call mf_eval_model_on_split(cfg, st%w, ds%test, ds%n_test, "fortran_trained_f64", m_tr)
   call mf_verify_gguf_roundtrip(gguf_path, cfg, st%w, ds%test, ds%n_test, parity, status)
-  if (.not. ft_is_ok(status)) error stop "GGUF export/reload parity failed: " // trim(status%message)
+  if (.not. ft_is_ok(status)) then
+    if (.not. keep_gguf) then
+      block
+        integer :: uu
+        open (newunit=uu, file=gguf_path, status="old", iostat=ios)
+        if (ios == 0) close (uu, status="delete", iostat=ios)
+      end block
+    end if
+    call mf_state_free(st)
+    error stop "GGUF export/reload parity failed: " // trim(status%message)
+  end if
 
   call mf_print_benchmark_report(ds, seed, n_steps, tokens_seen, elapsed_s, grad_err, &
                                  m_untr, m_uni, m_rules, m_tr, parity)

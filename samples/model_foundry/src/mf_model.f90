@@ -5,6 +5,7 @@
 !> Kept strictly outside core src/ and app/ so the inference engine's
 !> "no training in default build" promise remains untouched.
 module mf_model
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use fortransformer, only: int32, int64, real32, real64, &
                             ft_rng_t, ft_rng_seed, ft_rng_uniform_f32
   implicit none
@@ -253,8 +254,12 @@ contains
     real(real64) :: s_in, s_ff
 
     if (cfg%n_vocab <= 0) cfg%n_vocab = mf_default_vocab_size()
+    if (cfg%n_heads <= 0 .or. cfg%n_kv_heads <= 0 .or. cfg%n_embd <= 0 .or. &
+        mod(cfg%n_embd, cfg%n_heads) /= 0 .or. mod(cfg%n_heads, cfg%n_kv_heads) /= 0) then
+      cfg%n_embd = 32; cfg%n_heads = 4; cfg%n_kv_heads = 2
+    end if
+    cfg%d_head = cfg%n_embd / cfg%n_heads
     st%cfg = cfg
-    st%cfg%d_head = cfg%n_embd / cfg%n_heads
     st%step = 0
     st%cursor = 0
     call ft_rng_seed(st%rng, seed)
@@ -360,6 +365,17 @@ contains
     end do
   end subroutine rope_apply_bwd
 
+  pure real(real64) function stable_sigmoid(x) result(s)
+    real(real64), intent(in) :: x
+    real(real64) :: ex
+    if (x >= 0.0_real64) then
+      s = 1.0_real64 / (1.0_real64 + exp(-x))
+    else
+      ex = exp(x)
+      s = ex / (1.0_real64 + ex)
+    end if
+  end function stable_sigmoid
+
   !> Forward pass only: returns logits(n_vocab, T) for token sequence toks(1:T).
   subroutine mf_forward_logits(cfg, w, toks, logits)
     type(mf_config_t), intent(in) :: cfg
@@ -423,9 +439,10 @@ contains
     allocate (h_gate(nff, T), h_up(nff, T), h_act(nff, T), ffn_out(d, T))
     allocate (logits(nv, T))
 
-    ! 1. Embeddings
+    ! 1. Embeddings (clamp out-of-range token IDs safely to UNK=0)
     do t_i = 1, T
       v_i = int(toks(t_i)) + 1
+      if (v_i < 1 .or. v_i > nv) v_i = 1
       x0(:, t_i) = w%tok_embd(:, v_i)
     end do
 
@@ -447,7 +464,7 @@ contains
       q0 = (h - 1) * dh + 1
       kv0 = (kvh - 1) * dh + 1
       do t_i = 1, T
-        max_s = -1.0e30_real64
+        max_s = -huge(0.0_real64)
         do j_i = 1, t_i
           dot_p = sum(q(q0:q0+dh-1, t_i) * k(kv0:kv0+dh-1, j_i)) * scale_att
           probs(j_i, t_i, h) = dot_p
@@ -478,7 +495,7 @@ contains
       h_gate(:, t_i) = matmul(transpose(w%w_gate), xn2(:, t_i))
       h_up(:, t_i)   = matmul(transpose(w%w_up), xn2(:, t_i))
       do j_i = 1, nff
-        sig_g = 1.0_real64 / (1.0_real64 + exp(-h_gate(j_i, t_i)))
+        sig_g = stable_sigmoid(h_gate(j_i, t_i))
         h_act(j_i, t_i) = (h_gate(j_i, t_i) * sig_g) * h_up(j_i, t_i)
       end do
       ffn_out(:, t_i) = matmul(transpose(w%w_down), h_act(:, t_i))
@@ -498,9 +515,10 @@ contains
     n_scored = 0
     allocate (dlogits(nv, T))
     dlogits = 0.0_real64
-    do t_i = 1, T - 1
+    do t_i = 1, min(T - 1, size(loss_mask))
       if (.not. loss_mask(t_i)) cycle
       tgt = int(toks(t_i + 1)) + 1
+      if (tgt < 1 .or. tgt > nv) cycle
       max_s = maxval(logits(:, t_i))
       sum_e = sum(exp(logits(:, t_i) - max_s))
       total_nll = total_nll - (logits(tgt, t_i) - max_s - log(sum_e))
@@ -547,7 +565,7 @@ contains
       end do
       dh_act = matmul(w%w_down, dx(:, t_i))
       do j_i = 1, nff
-        sig_g = 1.0_real64 / (1.0_real64 + exp(-h_gate(j_i, t_i)))
+        sig_g = stable_sigmoid(h_gate(j_i, t_i))
         dh_up(j_i) = dh_act(j_i) * (h_gate(j_i, t_i) * sig_g)
         dh_gate(j_i) = dh_act(j_i) * h_up(j_i, t_i) * &
                        (sig_g + h_gate(j_i, t_i) * sig_g * (1.0_real64 - sig_g))
@@ -617,6 +635,7 @@ contains
     ! Backward 1: Token embeddings
     do t_i = 1, T
       v_i = int(toks(t_i)) + 1
+      if (v_i < 1 .or. v_i > nv) v_i = 1
       g%tok_embd(:, v_i) = g%tok_embd(:, v_i) + dx(:, t_i)
     end do
 
@@ -764,9 +783,13 @@ contains
       call set_w(tid, i1, i2, orig - h)
       call mf_forward_backward(cfg, w, toks, loss_mask, lm, nsm, dummy, do_backward=.false.)
       call set_w(tid, i1, i2, orig)
+      if (nsp <= 0 .or. nsm <= 0) then
+        rel_err = 1.0_real64; return
+      end if
       num_g = (lp / real(nsp, real64) - lm / real(nsm, real64)) / (2.0_real64 * h)
       denom = max(1.0e-8_real64, abs(ana_g) + abs(num_g))
       rel_err = abs(ana_g - num_g) / denom
+      if (.not. ieee_is_finite(rel_err)) rel_err = 1.0_real64
     end subroutine check_coord
   end subroutine mf_gradient_check_f64
 

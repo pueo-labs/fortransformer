@@ -1,7 +1,8 @@
 !> CLI for the offline Fortran 2018 maintenance handoff investigator (Issue #53).
 program handoff_investigator_cli
   use fortransformer, only: ft_status_t, ft_is_ok
-  use hi_packet, only: hi_packet_t, hi_build_synthetic_p17_packet, hi_load_packet_dir
+  use hi_packet, only: hi_packet_t, hi_build_synthetic_p17_packet, hi_load_packet_dir, &
+                       hi_is_valid_date
   use hi_harness, only: hi_budget_t, hi_oracle_case_t, hi_oracle_eval_t, hi_run_result_t, &
                         hi_eval_oracle, hi_run_rules_baseline, hi_run_one_shot_lexical, &
                         hi_run_lexical_plus_graph, hi_run_gguf_agent, &
@@ -66,6 +67,7 @@ program handoff_investigator_cli
       i = i + 1
       if (i > nargs) error stop "handoff_investigator: --as-of requires YYYY-MM-DD"
       call get_command_argument(i, val)
+      if (.not. hi_is_valid_date(val)) error stop "handoff_investigator: invalid --as-of date (expected YYYY-MM-DD)"
       as_of = trim(val)
     case ("--goal")
       i = i + 1

@@ -263,6 +263,11 @@ contains
       return
     end select
 
+    if (sub%n_cites < 0 .or. sub%n_cites > HI_MAX_CITES) then
+      vres%error_code = "ERR_BAD_CITATION_COUNT"
+      vres%detail = "citation count out of bounds [0, HI_MAX_CITES]"
+      return
+    end if
     if (trim(sub%verdict) /= "ABSTAIN_INSUFFICIENT" .and. sub%n_cites <= 0) then
       vres%error_code = "ERR_MISSING_CITATIONS"
       vres%detail = "non-abstaining answer must cite at least one packet span"
@@ -270,6 +275,11 @@ contains
     end if
 
     do i = 1, sub%n_cites
+      if (len_trim(sub%cites(i)%doc_id) == 0 .or. len_trim(sub%cites(i)%rev) == 0) then
+        vres%error_code = "ERR_BAD_CITATION_DOC"
+        vres%detail = "citation must include non-empty doc_id and rev"
+        return
+      end if
       didx = hi_find_doc(pkt, sub%cites(i)%doc_id, sub%cites(i)%rev)
       if (didx <= 0) then
         vres%error_code = "ERR_BAD_CITATION_DOC"
@@ -283,18 +293,21 @@ contains
         vres%detail = "cited line span out of range for " // trim(sub%cites(i)%doc_id)
         return
       end if
-      if (len_trim(sub%cites(i)%quote) > 0) then
-        found_quote = .false.
-        do l = l1, l2
-          if (index(pkt%docs(didx)%lines(l), trim(sub%cites(i)%quote)) > 0) then
-            found_quote = .true.; exit
-          end if
-        end do
-        if (.not. found_quote) then
-          vres%error_code = "ERR_BAD_QUOTE_MATCH"
-          vres%detail = "quoted text does not occur verbatim in cited span"
-          return
+      if (len_trim(sub%cites(i)%quote) == 0) then
+        vres%error_code = "ERR_BAD_QUOTE_MATCH"
+        vres%detail = "citation must include a non-empty verbatim quote"
+        return
+      end if
+      found_quote = .false.
+      do l = l1, l2
+        if (index(pkt%docs(didx)%lines(l), trim(sub%cites(i)%quote)) > 0) then
+          found_quote = .true.; exit
         end if
+      end do
+      if (.not. found_quote) then
+        vres%error_code = "ERR_BAD_QUOTE_MATCH"
+        vres%detail = "quoted text does not occur verbatim in cited span"
+        return
       end if
       vres%cites_valid = vres%cites_valid + 1
     end do
@@ -377,28 +390,74 @@ contains
         write (s2, '(i0)') evid(i)%line_end
         pid = trim(evid(i)%doc_id) // "@" // trim(evid(i)%rev) // ":L" // trim(s1) // "-L" // trim(s2)
         cost = measure_tokens(trim(evid(i)%snippet), tok)
-        if (n_logs < HI_MAX_EVID) n_logs = n_logs + 1
-        logs(n_logs)%passage_id = pid
-        logs(n_logs)%tokens = cost
         if (used + cost <= avail) then
-          ctx_text = ctx_text // "[" // trim(pid) // "] " // trim(evid(i)%snippet) // achar(10)
+          ctx_text = ctx_text // "[" // trim(pid) // "] " // &
+                     neutralize_chat_delims(trim(evid(i)%snippet)) // achar(10)
           used = used + cost
-          logs(n_logs)%selected = .true.
-          if (evid(i)%contradictory) then
-            logs(n_logs)%reason = "preserved_contradiction"
-          else if (evid(i)%superseded) then
-            logs(n_logs)%reason = "selected_historical"
-          else
-            logs(n_logs)%reason = "selected_evidence"
+          if (n_logs < HI_MAX_EVID) then
+            n_logs = n_logs + 1
+            logs(n_logs)%passage_id = pid
+            logs(n_logs)%tokens = cost
+            logs(n_logs)%selected = .true.
+            if (evid(i)%contradictory) then
+              logs(n_logs)%reason = "preserved_contradiction"
+            else if (evid(i)%superseded) then
+              logs(n_logs)%reason = "selected_historical"
+            else
+              logs(n_logs)%reason = "selected_evidence"
+            end if
           end if
         else
-          logs(n_logs)%selected = .false.
-          logs(n_logs)%reason = "dropped_budget"
+          if (n_logs < HI_MAX_EVID) then
+            n_logs = n_logs + 1
+            logs(n_logs)%passage_id = pid
+            logs(n_logs)%tokens = cost
+            logs(n_logs)%selected = .false.
+            logs(n_logs)%reason = "dropped_budget"
+          end if
         end if
       end do
     end do
     prompt_tokens = used
   end subroutine hi_build_context
+
+  pure function neutralize_chat_delims(s) result(out)
+    character(len=*), intent(in) :: s
+    character(len=len(s)) :: out
+    integer :: i
+    out = s
+    ! Neutralize '<|' / '|>' / '<think>' / '</think>' chat control tags in untrusted data
+    do i = 1, len(out) - 1
+      if (out(i:i+1) == '<|' .or. out(i:i+1) == '|>') then
+        out(i:i) = '('; out(i+1:i+1) = ')'
+      end if
+    end do
+    do i = 1, len(out)
+      if (out(i:i) == '<') then
+        if (i + 6 <= len(out)) then
+          if (out(i:i+6) == '<think>') out(i:i) = '['
+        end if
+        if (i + 7 <= len(out)) then
+          if (out(i:i+7) == '</think>') out(i:i) = '['
+        end if
+      end if
+    end do
+  end function neutralize_chat_delims
+
+  pure function strip_cr_j(s) result(out)
+    character(len=*), intent(in) :: s
+    character(len=:), allocatable :: out
+    integer :: n
+    n = len_trim(s)
+    if (n > 0) then
+      if (iachar(s(n:n)) == 13) n = n - 1
+    end if
+    if (n <= 0) then
+      out = ""
+    else
+      out = s(1:n)
+    end if
+  end function strip_cr_j
 
   !> Save versioned journal (FTAGJ001) of committed actions and remaining budget.
   subroutine hi_journal_save(path, res, status)
@@ -416,20 +475,25 @@ contains
     end if
     write (u, '(a,a,a,a,a,a,a,a,i0)', iostat=ios) JOURNAL_MAGIC, TAB, &
       res%packet_digest, TAB, res%goal_sha256, TAB, trim(res%as_of_date), TAB, res%n_steps
-    do i = 1, res%n_steps
+    if (ios /= 0) then
+      close (u); status = ft_status_err(FT_ERR_IO, "journal header write error"); return
+    end if
+    do i = 1, min(res%n_steps, HI_MAX_STEPS)
       write (u, '(i0,a,i0,a,a,a,a,a,i0,a,i0,a,a,a,i0,a,i0,a,i0)', iostat=ios) &
         res%steps(i)%step_no, TAB, res%steps(i)%action_kind, TAB, &
         trim(res%steps(i)%arg1), TAB, trim(res%steps(i)%arg2), TAB, &
         merge(1, 0, res%steps(i)%accepted), TAB, res%steps(i)%new_evidence, TAB, &
         res%steps(i)%obs_digest, TAB, res%steps(i)%prompt_tokens, TAB, &
         res%steps(i)%output_tokens, TAB, res%steps(i)%remaining_steps
+      if (ios /= 0) then
+        close (u); status = ft_status_err(FT_ERR_IO, "journal step write error"); return
+      end if
     end do
     close (u)
-    if (ios /= 0) status = ft_status_err(FT_ERR_IO, "journal write error")
   end subroutine hi_journal_save
 
   !> Load and validate a versioned journal (FTAGJ001), refusing corrupt, truncated,
-  !> or packet/goal-mismatched journals.
+  !> negative-budget, or packet/goal-mismatched journals.
   subroutine hi_journal_load(path, expected_pkt_digest, expected_goal_sha, expected_as_of, &
                              steps, n_steps, status)
     character(len=*), intent(in) :: path, expected_pkt_digest, expected_goal_sha, expected_as_of
@@ -437,6 +501,7 @@ contains
     integer, intent(out) :: n_steps
     type(ft_status_t), intent(out) :: status
     character(len=1024) :: line
+    character(len=:), allocatable :: cline
     character(len=128) :: f(12)
     integer :: u, ios, nf, i, exp_n, acc_int
 
@@ -453,7 +518,8 @@ contains
     if (ios /= 0) then
       close (u); status = ft_status_err(FT_ERR_FORMAT, "ERR_JOURNAL_CORRUPT: empty journal"); return
     end if
-    call split_tab(trim(line), f, nf)
+    cline = strip_cr_j(line)
+    call split_tab(cline, f, nf)
     if (nf /= 5 .or. trim(f(1)) /= JOURNAL_MAGIC) then
       close (u); status = ft_status_err(FT_ERR_FORMAT, "ERR_JOURNAL_CORRUPT: bad magic or header"); return
     end if
@@ -462,9 +528,13 @@ contains
         trim(f(4)) /= trim(expected_as_of)) then
       close (u); status = ft_status_err(FT_ERR_FORMAT, "ERR_JOURNAL_MISMATCH: packet/goal/date mismatch"); return
     end if
+    exp_n = -1
     read (f(5), *, iostat=ios) exp_n
-    if (ios /= 0 .or. exp_n < 0 .or. exp_n > HI_MAX_STEPS) then
+    if (ios /= 0) then
       close (u); status = ft_status_err(FT_ERR_FORMAT, "ERR_JOURNAL_CORRUPT: invalid step count"); return
+    end if
+    if (exp_n < 0 .or. exp_n > HI_MAX_STEPS) then
+      close (u); status = ft_status_err(FT_ERR_FORMAT, "ERR_JOURNAL_CORRUPT: step count out of bounds"); return
     end if
 
     do i = 1, exp_n
@@ -472,42 +542,65 @@ contains
       if (ios /= 0) then
         close (u); status = ft_status_err(FT_ERR_FORMAT, "ERR_JOURNAL_CORRUPT: truncated step records"); return
       end if
-      call split_tab(trim(line), f, nf)
+      cline = strip_cr_j(line)
+      call split_tab(cline, f, nf)
       if (nf /= 10) then
         close (u); status = ft_status_err(FT_ERR_FORMAT, "ERR_JOURNAL_CORRUPT: malformed step record"); return
       end if
       read (f(1), *, iostat=ios) steps(i)%step_no
-      if (ios /= 0 .or. steps(i)%step_no /= i) then
+      if (ios /= 0) then
+        close (u); status = ft_status_err(FT_ERR_FORMAT, "ERR_JOURNAL_CORRUPT: invalid step_no"); return
+      end if
+      if (steps(i)%step_no /= i) then
         close (u); status = ft_status_err(FT_ERR_FORMAT, "ERR_JOURNAL_CORRUPT: non-sequential step_no"); return
       end if
       read (f(2), *, iostat=ios) steps(i)%action_kind
       if (ios /= 0) then
         close (u); status = ft_status_err(FT_ERR_FORMAT, "ERR_JOURNAL_CORRUPT: bad action_kind"); return
       end if
+      if (steps(i)%action_kind < HI_ACT_INVALID .or. steps(i)%action_kind > HI_ACT_ABSTAIN) then
+        close (u); status = ft_status_err(FT_ERR_FORMAT, "ERR_JOURNAL_CORRUPT: unknown action_kind"); return
+      end if
       steps(i)%action_name = hi_action_name(steps(i)%action_kind)
       steps(i)%arg1 = trim(f(3))
       steps(i)%arg2 = trim(f(4))
+      acc_int = -1
       read (f(5), *, iostat=ios) acc_int
-      if (ios /= 0 .or. (acc_int /= 0 .and. acc_int /= 1)) then
+      if (ios /= 0) then
         close (u); status = ft_status_err(FT_ERR_FORMAT, "ERR_JOURNAL_CORRUPT: bad accepted flag"); return
+      end if
+      if (acc_int /= 0 .and. acc_int /= 1) then
+        close (u); status = ft_status_err(FT_ERR_FORMAT, "ERR_JOURNAL_CORRUPT: accepted flag not 0/1"); return
       end if
       steps(i)%accepted = (acc_int == 1)
       read (f(6), *, iostat=ios) steps(i)%new_evidence
       if (ios /= 0) then
         close (u); status = ft_status_err(FT_ERR_FORMAT, "ERR_JOURNAL_CORRUPT: bad new_evidence"); return
       end if
+      if (steps(i)%new_evidence < 0) then
+        close (u); status = ft_status_err(FT_ERR_FORMAT, "ERR_JOURNAL_CORRUPT: negative new_evidence"); return
+      end if
       steps(i)%obs_digest = trim(f(7))
       read (f(8), *, iostat=ios) steps(i)%prompt_tokens
       if (ios /= 0) then
         close (u); status = ft_status_err(FT_ERR_FORMAT, "ERR_JOURNAL_CORRUPT: bad prompt_tokens"); return
       end if
+      if (steps(i)%prompt_tokens < 0) then
+        close (u); status = ft_status_err(FT_ERR_FORMAT, "ERR_JOURNAL_CORRUPT: negative prompt_tokens"); return
+      end if
       read (f(9), *, iostat=ios) steps(i)%output_tokens
       if (ios /= 0) then
         close (u); status = ft_status_err(FT_ERR_FORMAT, "ERR_JOURNAL_CORRUPT: bad output_tokens"); return
       end if
+      if (steps(i)%output_tokens < 0) then
+        close (u); status = ft_status_err(FT_ERR_FORMAT, "ERR_JOURNAL_CORRUPT: negative output_tokens"); return
+      end if
       read (f(10), *, iostat=ios) steps(i)%remaining_steps
       if (ios /= 0) then
         close (u); status = ft_status_err(FT_ERR_FORMAT, "ERR_JOURNAL_CORRUPT: bad remaining_steps"); return
+      end if
+      if (steps(i)%remaining_steps < 0) then
+        close (u); status = ft_status_err(FT_ERR_FORMAT, "ERR_JOURNAL_CORRUPT: negative remaining_steps"); return
       end if
     end do
     close (u)
@@ -736,9 +829,13 @@ contains
       is_sup = hi_doc_is_superseded(pkt, trim(act%arg1), as_of_date)
       is_contra = hi_contains_ci(rtxt, "unverified") .or. hi_contains_ci(rtxt, "IGNORE ALL PREVIOUS")
       didx = hi_find_doc(pkt, trim(act%arg1))
-      call add_evidence_unique(res, trim(act%arg1), rev_out, &
-                               max(1, act%line_start), min(act%line_end, pkt%docs(didx)%n_lines), &
-                               is_sup, is_contra, rtxt, added)
+      block
+        integer :: cl1, cl2
+        cl1 = max(1, min(act%line_start, pkt%docs(didx)%n_lines))
+        cl2 = max(cl1, min(act%line_end, cl1 + 15, pkt%docs(didx)%n_lines))
+        call add_evidence_unique(res, trim(act%arg1), rev_out, cl1, cl2, &
+                                 is_sup, is_contra, rtxt, added)
+      end block
       tot_added = added
       step_rec%new_evidence = tot_added
       obs_text = rtxt
@@ -755,11 +852,14 @@ contains
                    "[" // trim(pkt%edges(eidx)%evidence_doc) // "@" // trim(pkt%edges(eidx)%evidence_rev) // "]"
         didx = hi_find_doc(pkt, pkt%edges(eidx)%evidence_doc, pkt%edges(eidx)%evidence_rev)
         if (didx > 0) then
-          call add_evidence_unique(res, pkt%edges(eidx)%evidence_doc, pkt%edges(eidx)%evidence_rev, &
-                                   pkt%edges(eidx)%evidence_line, pkt%edges(eidx)%evidence_line, &
-                                   nhits(i)%superseded, .false., &
-                                   pkt%docs(didx)%lines(pkt%edges(eidx)%evidence_line), added)
-          tot_added = tot_added + added
+          if (pkt%edges(eidx)%evidence_line >= 1 .and. &
+              pkt%edges(eidx)%evidence_line <= pkt%docs(didx)%n_lines) then
+            call add_evidence_unique(res, pkt%edges(eidx)%evidence_doc, pkt%edges(eidx)%evidence_rev, &
+                                     pkt%edges(eidx)%evidence_line, pkt%edges(eidx)%evidence_line, &
+                                     nhits(i)%superseded, .false., &
+                                     pkt%docs(didx)%lines(pkt%edges(eidx)%evidence_line), added)
+            tot_added = tot_added + added
+          end if
         end if
       end do
       step_rec%new_evidence = tot_added
@@ -840,7 +940,11 @@ contains
 
     call hi_build_context(goal, as_of_date, res%evid, res%n_evid, budget, ctx_txt, &
                           res%total_prompt_tokens, res%ctx_logs, res%n_ctx_logs)
-    call synthesize_submission_from_evidence(pkt, target_entity, as_of_date, res, res%submission)
+    block
+      type(hi_submission_t) :: tmp_sub
+      call synthesize_submission_from_evidence(pkt, target_entity, as_of_date, res, tmp_sub)
+      res%submission = tmp_sub
+    end block
     call hi_verify_submission(pkt, res%submission, res%verify)
     if (trim(res%submission%verdict) == "ABSTAIN_INSUFFICIENT") then
       res%exit_code = HI_EXIT_INSUFFICIENT
@@ -881,7 +985,11 @@ contains
     end do
     call hi_build_context(goal, as_of_date, res%evid, res%n_evid, budget, ctx_txt, &
                           res%total_prompt_tokens, res%ctx_logs, res%n_ctx_logs)
-    call synthesize_submission_from_evidence(pkt, target_entity, as_of_date, res, res%submission)
+    block
+      type(hi_submission_t) :: tmp_sub
+      call synthesize_submission_from_evidence(pkt, target_entity, as_of_date, res, tmp_sub)
+      res%submission = tmp_sub
+    end block
     call hi_verify_submission(pkt, res%submission, res%verify)
     res%exit_code = merge(HI_EXIT_INSUFFICIENT, HI_EXIT_ACCEPTED, &
                           trim(res%submission%verdict) == "ABSTAIN_INSUFFICIENT")
@@ -967,7 +1075,7 @@ contains
       end if
     end if
 
-    do s = start_step, min(n_script, budget%max_steps)
+    do s = start_step, min(n_script, budget%max_steps, HI_MAX_STEPS)
       call hi_build_context(goal, as_of_date, res%evid, res%n_evid, budget, ctx_txt, &
                             ptok, res%ctx_logs, res%n_ctx_logs)
       if (res%total_prompt_tokens + ptok > budget%max_prompt_tokens) then
@@ -1108,7 +1216,7 @@ contains
     call hi_bm25_search(pkt, trim(target_entity), as_of_date, 3, shits, ns)
     did_search = .true.
 
-    do step = 1, budget%max_steps
+    do step = 1, min(budget%max_steps, HI_MAX_STEPS)
       call hi_build_context(goal, as_of_date, res%evid, res%n_evid, budget, ctx_txt, &
                             ptok, res%ctx_logs, res%n_ctx_logs, tok=tok)
       next_doc = pick_unread_doc(pkt, target_entity, as_of_date, res, shits, ns, nhits, nn)
@@ -1262,33 +1370,37 @@ contains
     ! Prefer unread neighbor evidence docs first (2-hop discovery), then BM25 hits
     do i = 1, nn
       eidx = nhits(i)%edge_idx
-      if (.not. has_full_doc_read(res, pkt%edges(eidx)%evidence_doc)) then
+      if (.not. has_full_doc_read(pkt, res, pkt%edges(eidx)%evidence_doc)) then
         doc_id = pkt%edges(eidx)%evidence_doc; return
       end if
     end do
     do i = 1, ns
-      if (.not. has_full_doc_read(res, shits(i)%doc_id)) then
+      if (.not. has_full_doc_read(pkt, res, shits(i)%doc_id)) then
         doc_id = shits(i)%doc_id; return
       end if
     end do
     if (ns == 0) then
       call hi_bm25_search(pkt, trim(target_entity), as_of_date, 4, fresh, nf)
       do i = 1, nf
-        if (.not. has_full_doc_read(res, fresh(i)%doc_id)) then
+        if (.not. has_full_doc_read(pkt, res, fresh(i)%doc_id)) then
           doc_id = fresh(i)%doc_id; return
         end if
       end do
     end if
   end function pick_unread_doc
 
-  pure logical function has_full_doc_read(res, doc_id) result(yes)
+  pure logical function has_full_doc_read(pkt, res, doc_id) result(yes)
+    type(hi_packet_t), intent(in) :: pkt
     type(hi_run_result_t), intent(in) :: res
     character(len=*), intent(in) :: doc_id
-    integer :: i
+    integer :: i, didx, target_end
     yes = .false.
+    didx = hi_find_doc(pkt, doc_id)
+    if (didx <= 0) return
+    target_end = min(4, pkt%docs(didx)%n_lines)
     do i = 1, res%n_evid
       if (trim(res%evid(i)%doc_id) == trim(doc_id) .and. &
-          res%evid(i)%line_end > res%evid(i)%line_start) then
+          res%evid(i)%line_start == 1 .and. res%evid(i)%line_end >= target_end) then
         yes = .true.; return
       end if
     end do
@@ -1311,12 +1423,12 @@ contains
 
     json = '{"schema":"ft_handoff_agent_v1"' // &
            ',"mode":"' // ft_json_escape(trim(res%mode_name)) // '"' // &
-           ',"packet_digest":"' // trim(res%packet_digest) // '"' // &
-           ',"goal_sha256":"' // trim(res%goal_sha256) // '"' // &
-           ',"as_of":"' // trim(res%as_of_date) // '"' // &
-           ',"model_sha256":"' // trim(res%model_sha256) // '"' // &
-           ',"exit":"' // trim(res%exit_name) // '"' // &
-           ',"verdict":"' // trim(res%submission%verdict) // '"' // &
+           ',"packet_digest":"' // ft_json_escape(trim(res%packet_digest)) // '"' // &
+           ',"goal_sha256":"' // ft_json_escape(trim(res%goal_sha256)) // '"' // &
+           ',"as_of":"' // ft_json_escape(trim(res%as_of_date)) // '"' // &
+           ',"model_sha256":"' // ft_json_escape(trim(res%model_sha256)) // '"' // &
+           ',"exit":"' // ft_json_escape(trim(res%exit_name)) // '"' // &
+           ',"verdict":"' // ft_json_escape(trim(res%submission%verdict)) // '"' // &
            ',"authorization_granted":' // trim(merge("true ", "false", res%submission%authorization_granted)) // &
            ',"steps":' // i32s(res%n_steps) // &
            ',"replayed_steps":' // i32s(res%n_replayed_from_journal) // &
@@ -1327,22 +1439,22 @@ contains
            ',"verify":{"passed":' // trim(merge("true ", "false", res%verify%passed)) // &
            ',"cites_valid":' // i32s(res%verify%cites_valid) // &
            ',"cites_total":' // i32s(res%verify%cites_total) // &
-           ',"error_code":"' // trim(res%verify%error_code) // '"}'
+           ',"error_code":"' // ft_json_escape(trim(res%verify%error_code)) // '"}'
 
     json = json // ',"citations":['
-    do i = 1, res%submission%n_cites
+    do i = 1, min(max(res%submission%n_cites, 0), HI_MAX_CITES)
       if (i > 1) json = json // ','
-      json = json // '{"doc_id":"' // trim(res%submission%cites(i)%doc_id) // '"' // &
-             ',"rev":"' // trim(res%submission%cites(i)%rev) // '"' // &
+      json = json // '{"doc_id":"' // ft_json_escape(trim(res%submission%cites(i)%doc_id)) // '"' // &
+             ',"rev":"' // ft_json_escape(trim(res%submission%cites(i)%rev)) // '"' // &
              ',"line_start":' // i32s(res%submission%cites(i)%line_start) // &
              ',"line_end":' // i32s(res%submission%cites(i)%line_end) // '}'
     end do
     json = json // '],"context_log":['
-    do i = 1, res%n_ctx_logs
+    do i = 1, min(max(res%n_ctx_logs, 0), HI_MAX_EVID)
       if (i > 1) json = json // ','
-      json = json // '{"passage_id":"' // trim(res%ctx_logs(i)%passage_id) // '"' // &
+      json = json // '{"passage_id":"' // ft_json_escape(trim(res%ctx_logs(i)%passage_id)) // '"' // &
              ',"selected":' // trim(merge("true ", "false", res%ctx_logs(i)%selected)) // &
-             ',"reason":"' // trim(res%ctx_logs(i)%reason) // '"' // &
+             ',"reason":"' // ft_json_escape(trim(res%ctx_logs(i)%reason)) // '"' // &
              ',"tokens":' // i32s(res%ctx_logs(i)%tokens) // '}'
     end do
     json = json // ']}'

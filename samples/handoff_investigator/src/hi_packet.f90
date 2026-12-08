@@ -74,7 +74,7 @@ module hi_packet
   public :: hi_build_synthetic_p17_packet, hi_load_packet_dir
   public :: hi_find_doc, hi_doc_is_superseded, hi_edge_valid_as_of
   public :: hi_bm25_search, hi_read_lines, hi_graph_neighbors
-  public :: hi_rel_parse, hi_rel_str, hi_lower_ascii, hi_contains_ci
+  public :: hi_rel_parse, hi_rel_str, hi_lower_ascii, hi_contains_ci, hi_is_valid_date
 
 contains
 
@@ -146,9 +146,9 @@ contains
     end do
   end function is_safe_id
 
-  pure logical function is_valid_date_str(d) result(ok)
+  pure logical function hi_is_valid_date(d) result(ok)
     character(len=*), intent(in) :: d
-    integer :: i, ic
+    integer :: i, ic, mm, dd, ios
     ok = (len_trim(d) == 10)
     if (.not. ok) return
     if (d(5:5) /= '-' .or. d(8:8) /= '-') then
@@ -161,7 +161,87 @@ contains
         ok = .false.; return
       end if
     end do
+    read (d(6:7), *, iostat=ios) mm
+    if (ios /= 0 .or. mm < 1 .or. mm > 12) then
+      ok = .false.; return
+    end if
+    read (d(9:10), *, iostat=ios) dd
+    if (ios /= 0 .or. dd < 1 .or. dd > 31) then
+      ok = .false.; return
+    end if
+  end function hi_is_valid_date
+
+  pure logical function is_valid_date_str(d) result(ok)
+    character(len=*), intent(in) :: d
+    ok = hi_is_valid_date(d)
   end function is_valid_date_str
+
+  pure logical function is_safe_pkt_relpath(rp) result(ok)
+    character(len=*), intent(in) :: rp
+    integer :: i, n, ic, seg_start, dot_pos, slen
+    character(len=128) :: seg
+    character(len=16) :: up
+    logical :: is_sep
+    n = len_trim(rp)
+    ok = (n > 0 .and. n <= 128)
+    if (.not. ok) return
+    if (rp(1:1) == '/' .or. rp(1:1) == '\') then
+      ok = .false.; return
+    end if
+    do i = 1, n
+      ic = iachar(rp(i:i))
+      if (ic < 32 .or. ic == 127 .or. rp(i:i) == '\' .or. rp(i:i) == ':') then
+        ok = .false.; return
+      end if
+    end do
+    seg_start = 1
+    do i = 1, n + 1
+      is_sep = (i > n)
+      if (.not. is_sep) is_sep = (rp(i:i) == '/')
+      if (is_sep) then
+        if (i == seg_start) then
+          ok = .false.; return
+        end if
+        seg = rp(seg_start:i-1)
+        slen = len_trim(seg)
+        if (trim(seg) == "." .or. trim(seg) == ".." .or. &
+            seg(slen:slen) == '.' .or. seg(slen:slen) == ' ') then
+          ok = .false.; return
+        end if
+        dot_pos = index(seg(1:slen), '.')
+        if (dot_pos == 1) then
+          ok = .false.; return
+        end if
+        if (dot_pos > 1) slen = dot_pos - 1
+        if (slen <= 8) then
+          up = ""
+          up(1:slen) = seg(1:slen)
+          select case (trim(hi_lower_ascii(up)))
+          case ("con", "prn", "aux", "nul", &
+                "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", &
+                "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9")
+            ok = .false.; return
+          end select
+        end if
+        seg_start = i + 1
+      end if
+    end do
+  end function is_safe_pkt_relpath
+
+  pure function strip_cr_line(s) result(out)
+    character(len=*), intent(in) :: s
+    character(len=:), allocatable :: out
+    integer :: n
+    n = len_trim(s)
+    if (n > 0) then
+      if (iachar(s(n:n)) == 13) n = n - 1
+    end if
+    if (n <= 0) then
+      out = ""
+    else
+      out = s(1:n)
+    end if
+  end function strip_cr_line
 
   subroutine finalize_packet_digests(pkt)
     type(hi_packet_t), intent(inout) :: pkt
@@ -288,17 +368,18 @@ contains
 
   pure logical function is_valid_utf8_str(s) result(ok)
     character(len=*), intent(in) :: s
-    integer :: n, p, cp, step
+    integer :: n, p
+    integer(int32) :: cp, step
     logical :: step_ok
     n = len(s)
     p = 1
     ok = .true.
     do while (p <= n)
       call ft_utf8_decode_strict(s, p, cp, step, step_ok)
-      if (.not. step_ok .or. step <= 0) then
+      if (.not. step_ok .or. step <= 0_int32) then
         ok = .false.; return
       end if
-      p = p + step
+      p = p + int(step)
     end do
   end function is_valid_utf8_str
 
@@ -309,13 +390,13 @@ contains
     type(hi_packet_t), intent(out) :: pkt
     type(ft_status_t), intent(out) :: status
     character(len=1024) :: line
-    character(len=32) :: f(8)
-    character(len=:), allocatable :: docs_tsv, edges_tsv, full_p, dtxt
-    integer :: u, du, ios, nf, t1, p0, n, lno, ev_line, idx
+    character(len=128) :: f(8)
+    character(len=:), allocatable :: docs_tsv, edges_tsv, full_p, dtxt, cline
+    integer :: u, du, ios, nf, t1, p0, n, lno, ev_line, idx, didx, astat, l_end
     integer(int64) :: fsz
     integer(int8), allocatable :: raw(:)
 
-    pkt = hi_packet_t()
+    pkt%loaded = .false.; pkt%packet_digest = ""; pkt%n_docs = 0; pkt%n_edges = 0
     status = ft_status_ok()
     docs_tsv = trim(dir_path) // "/packet_docs.tsv"
     edges_tsv = trim(dir_path) // "/packet_edges.tsv"
@@ -329,10 +410,14 @@ contains
     do
       read (u, '(a)', iostat=ios) line
       if (ios /= 0) exit
-      n = len_trim(line)
+      cline = strip_cr_line(line)
+      n = len_trim(cline)
       if (n == 0) cycle
-      if (line(1:1) == '#') cycle
-      call split_tsv(line(1:n), f, nf)
+      if (cline(1:1) == '#') cycle
+      if (.not. is_valid_utf8_str(cline)) then
+        close (u); status = ft_status_err(FT_ERR_FORMAT, "non-UTF-8 line in packet_docs.tsv"); return
+      end if
+      call split_tsv(cline(1:n), f, nf)
       if (nf == 5 .and. trim(f(1)) == "doc_id") cycle
       if (nf /= 5) then
         close (u); status = ft_status_err(FT_ERR_FORMAT, "malformed packet_docs.tsv row"); return
@@ -340,7 +425,7 @@ contains
       if (.not. is_safe_id(f(1)) .or. .not. is_safe_id(f(2)) .or. .not. is_valid_date_str(f(4))) then
         close (u); status = ft_status_err(FT_ERR_FORMAT, "invalid doc_id/rev/date in packet_docs.tsv"); return
       end if
-      if (index(trim(f(5)), "..") > 0 .or. f(5)(1:1) == '/' .or. f(5)(1:1) == '\') then
+      if (.not. is_safe_pkt_relpath(f(5))) then
         close (u); status = ft_status_err(FT_ERR_FORMAT, "unsafe relative path in packet_docs.tsv"); return
       end if
       if (pkt%n_docs >= HI_MAX_DOCS) then
@@ -353,19 +438,27 @@ contains
       if (ios /= 0) then
         close (u); status = ft_status_err(FT_ERR_IO, "missing packet document: " // trim(f(5))); return
       end if
-      inquire (unit=du, size=fsz)
-      if (fsz <= 0_int64 .or. fsz > 65536_int64) then
+      inquire (unit=du, size=fsz, iostat=ios)
+      if (ios /= 0 .or. fsz <= 0_int64 .or. fsz > 65536_int64) then
         close (du); close (u)
         status = ft_status_err(FT_ERR_LIMIT, "packet document empty or > 64 KiB"); return
       end if
-      allocate (raw(fsz))
+      allocate (raw(fsz), stat=astat)
+      if (astat /= 0) then
+        close (du); close (u)
+        status = ft_status_err(FT_ERR_LIMIT, "out of memory reading packet document"); return
+      end if
       read (du, iostat=ios) raw
       close (du)
       if (ios /= 0) then
         deallocate (raw); close (u)
         status = ft_status_err(FT_ERR_IO, "error reading packet document"); return
       end if
-      allocate (character(len=int(fsz)) :: dtxt)
+      allocate (character(len=int(fsz)) :: dtxt, stat=astat)
+      if (astat /= 0) then
+        deallocate (raw); close (u)
+        status = ft_status_err(FT_ERR_LIMIT, "out of memory decoding packet document"); return
+      end if
       do t1 = 1, int(fsz)
         dtxt(t1:t1) = char(iand(int(raw(t1)), 255))
       end do
@@ -389,11 +482,13 @@ contains
         t1 = index(dtxt(p0:), achar(10))
         lno = lno + 1
         if (t1 == 0) then
-          pkt%docs(idx)%lines(lno) = trim(dtxt(p0:min(len(dtxt), p0 + HI_LINE_LEN - 1)))
+          l_end = min(len(dtxt), p0 + HI_LINE_LEN - 1)
+          pkt%docs(idx)%lines(lno) = strip_cr_line(dtxt(p0:l_end))
           exit
         else
           if (t1 > 1) then
-            pkt%docs(idx)%lines(lno) = trim(dtxt(p0:min(p0 + t1 - 2, p0 + HI_LINE_LEN - 1)))
+            l_end = min(p0 + t1 - 2, p0 + HI_LINE_LEN - 1)
+            pkt%docs(idx)%lines(lno) = strip_cr_line(dtxt(p0:l_end))
           end if
           p0 = p0 + t1
         end if
@@ -414,17 +509,37 @@ contains
       do
         read (u, '(a)', iostat=ios) line
         if (ios /= 0) exit
-        n = len_trim(line)
+        cline = strip_cr_line(line)
+        n = len_trim(cline)
         if (n == 0) cycle
-        if (line(1:1) == '#') cycle
-        call split_tsv(line(1:n), f, nf)
+        if (cline(1:1) == '#') cycle
+        if (.not. is_valid_utf8_str(cline)) then
+          close (u); status = ft_status_err(FT_ERR_FORMAT, "non-UTF-8 line in packet_edges.tsv"); return
+        end if
+        call split_tsv(cline(1:n), f, nf)
         if (nf == 7 .and. trim(f(1)) == "src_entity") cycle
         if (nf /= 7) then
           close (u); status = ft_status_err(FT_ERR_FORMAT, "malformed packet_edges.tsv row"); return
         end if
-        read (f(6), *, iostat=ios) ev_line
-        if (ios /= 0 .or. ev_line < 1 .or. hi_rel_parse(f(2)) == 0 .or. .not. is_valid_date_str(f(7))) then
+        if (.not. is_safe_id(f(1)) .or. .not. is_safe_id(f(3)) .or. &
+            .not. is_safe_id(f(4)) .or. .not. is_safe_id(f(5)) .or. &
+            hi_rel_parse(f(2)) == 0 .or. .not. is_valid_date_str(f(7))) then
           close (u); status = ft_status_err(FT_ERR_FORMAT, "invalid edge field in packet_edges.tsv"); return
+        end if
+        ev_line = 0
+        read (f(6), *, iostat=ios) ev_line
+        if (ios /= 0) then
+          close (u); status = ft_status_err(FT_ERR_FORMAT, "invalid evidence_line integer in packet_edges.tsv"); return
+        end if
+        didx = hi_find_doc(pkt, f(4), f(5))
+        if (didx <= 0) then
+          close (u); status = ft_status_err(FT_ERR_FORMAT, "edge references unknown evidence doc@rev"); return
+        end if
+        if (ev_line < 1 .or. ev_line > pkt%docs(didx)%n_lines) then
+          close (u); status = ft_status_err(FT_ERR_FORMAT, "edge evidence_line out of document bounds"); return
+        end if
+        if (pkt%n_edges >= HI_MAX_EDGES) then
+          close (u); status = ft_status_err(FT_ERR_LIMIT, "packet exceeds HI_MAX_EDGES"); return
         end if
         call add_edge(pkt, f(1), f(2), f(3), f(4), f(5), ev_line, f(7))
       end do
@@ -540,13 +655,13 @@ contains
     type(hi_search_hit_t), intent(out) :: hits(HI_MAX_HITS)
     integer, intent(out) :: n_hits
 
-    character(len=32) :: qterms(32), dwords(256)
-    integer :: nq, nd, i, j, l, q, tf, df, k_lim, best_l, best_l_hits, l_hits
+    character(len=32) :: qterms(32), dwords(512)
+    integer :: nq, nd, i, j, l, q, tf, df, k_lim, best_l, best_l_hits, l_hits, n_valid_docs
     integer :: doc_len(HI_MAX_DOCS)
     real(real64) :: avgdl, idf, score, k1, b_param
     real(real64) :: scores(HI_MAX_DOCS)
     integer :: order(HI_MAX_DOCS), tmp_idx, best_lines(HI_MAX_DOCS)
-    character(len=HI_LINE_LEN * 4) :: full_doc
+    character(len=:), allocatable :: full_doc
     logical :: matched_doc
 
     k1 = 1.2_real64
@@ -557,16 +672,21 @@ contains
     if (nq == 0 .or. pkt%n_docs == 0) return
 
     avgdl = 0.0_real64
+    n_valid_docs = 0
+    doc_len = 1
     do i = 1, pkt%n_docs
+      if (trim(pkt%docs(i)%effective_date) > trim(as_of_date)) cycle
       full_doc = trim(pkt%docs(i)%doc_id)
       do l = 1, pkt%docs(i)%n_lines
-        full_doc = trim(full_doc) // " " // trim(pkt%docs(i)%lines(l))
+        full_doc = full_doc // " " // trim(pkt%docs(i)%lines(l))
       end do
       call tokenize_words(full_doc, dwords, nd)
       doc_len(i) = max(nd, 1)
       avgdl = avgdl + real(doc_len(i), real64)
+      n_valid_docs = n_valid_docs + 1
     end do
-    avgdl = avgdl / real(pkt%n_docs, real64)
+    if (n_valid_docs == 0) return
+    avgdl = avgdl / real(n_valid_docs, real64)
 
     scores = 0.0_real64
     best_lines = 1
@@ -574,7 +694,7 @@ contains
       if (trim(pkt%docs(i)%effective_date) > trim(as_of_date)) cycle
       full_doc = trim(pkt%docs(i)%doc_id)
       do l = 1, pkt%docs(i)%n_lines
-        full_doc = trim(full_doc) // " " // trim(pkt%docs(i)%lines(l))
+        full_doc = full_doc // " " // trim(pkt%docs(i)%lines(l))
       end do
       call tokenize_words(full_doc, dwords, nd)
 
@@ -599,7 +719,7 @@ contains
           end if
           if (matched_doc) df = df + 1
         end do
-        idf = log((real(pkt%n_docs - df, real64) + 0.5_real64) / (real(df, real64) + 0.5_real64) + 1.0_real64)
+        idf = log((real(n_valid_docs - df, real64) + 0.5_real64) / (real(df, real64) + 0.5_real64) + 1.0_real64)
         score = score + idf * (real(tf, real64) * (k1 + 1.0_real64)) / &
                 (real(tf, real64) + k1 * (1.0_real64 - b_param + b_param * real(doc_len(i), real64) / avgdl))
       end do

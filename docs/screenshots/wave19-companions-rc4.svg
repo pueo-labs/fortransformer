@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="600" viewBox="0 0 820 600">
+  <rect x="1" y="1" width="818" height="598" rx="10" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+  <path d="M11 1 H809 Q819 1 819 11 V38 H1 V11 Q1 1 11 1 Z" fill="#161b22"/>
+  <line x1="1" y1="38" x2="819" y2="38" stroke="#30363d" stroke-width="1"/>
+  <circle cx="22" cy="20" r="5.5" fill="#ff5f56"/>
+  <circle cx="40" cy="20" r="5.5" fill="#ffbd2e"/>
+  <circle cx="58" cy="20" r="5.5" fill="#27c93f"/>
+  <text x="410" y="24" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">fortransformer 1.0.0-rc4: Offline Companions (#52 Preflight, #53 Agent, #54 Foundry)</text>
+  <text x="20" y="66" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ (cd samples/corpus_preflight &amp;&amp; fpm run -- --fixture --model Qwen3-0.6B-Q4_K_M.gguf)</text>
+  <text x="20" y="86" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  corpus_digest  4f7dc97d4730c129...eaa4317  |  arch=qwen3  vocab=151936</text>
+  <text x="20" y="106" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  perplexity     weighted= 1154.5068  sum_nll=239.7486  (unweighted_doc_mean= 5608.2265)</text>
+  <text x="20" y="126" xml:space="preserve" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  preflight      UTF-8, size, empty-split, cross-split digest &amp; group leak checks PASS</text>
+  <text x="20" y="158" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ (cd samples/handoff_investigator &amp;&amp; fpm run -- --compare --model Qwen3-0.6B --par)</text>
+  <text x="20" y="178" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  p17_two_hop_hold    one_shot_lexical    ABSTAIN_INSUFFICIENT  FAIL  0/0   0.000s</text>
+  <text x="20" y="198" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  p17_two_hop_hold    rules_baseline      HOLD_NOT_READY        PASS  2/2   0.000s</text>
+  <text x="20" y="218" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  p17_two_hop_hold    bounded_agent_loop  HOLD_NOT_READY        PASS  2/2  70.878s (7 steps)</text>
+  <text x="20" y="238" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  v04_zero_gain / p99_missing_abstain     rules + Qwen3-0.6B    PASS  (auth_granted=F)</text>
+  <text x="20" y="258" xml:space="preserve" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  cites: WO-209@r2:L2 &quot;HOLD ACTIVE&quot;, SN-315@r1:L2 &quot;ETA remains UNKNOWN&quot; | FTAGJ001</text>
+  <text x="20" y="290" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ (cd samples/model_foundry &amp;&amp; fpm run --profile release -- --run --export-gguf m.gguf)</text>
+  <text x="20" y="310" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  run      seed=1957054  steps=80  tokens=27120  wall=0.456s  peak_rss=162 MiB</text>
+  <text x="20" y="330" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  checks   grad_rel_err=2.435E-07  ft_max_dlogit=1.179E-06  greedy_match=T  ties=0</text>
+  <text x="20" y="350" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  heldout  untrained=0/24 (ppl 872.8)  unigram=8/24  rules=24/24  trained=15/24 (ppl 3.81)</text>
+  <text x="20" y="370" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  reloaded_gguf_ft == fortran_trained_f64: 15/24 (62.5%)  |  FTFND001 resume diff &lt;1e-12</text>
+  <text x="20" y="402" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ llama-completion -m m.gguf --temp 0 -n 1   # Independent pinned llama.cpp oracle</text>
+  <text x="20" y="422" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  llama-tokenize: exact 1-to-1 SPM IDs [1, 284, 317, 273, 267, 313, 297, 262, 263]</text>
+  <text x="20" y="442" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  CROSS-RUNTIME GREEDY AGREEMENT (fortransformer == pinned llama.cpp): 24/24 EXACT</text>
+  <text x="20" y="462" xml:space="preserve" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  Core src/ &amp; app/ remain 100% inference-only (0 trainer code in core library or CLI)</text>
+  <text x="20" y="494" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ fpm test --profile strict   (core 31 suites + 4 standalone samples + ASan/UBSan + flang)</text>
+  <text x="20" y="514" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  ALL CORE + COMPANION SUITES PASS  |  Linux x86_64 &amp; macOS arm64 Release CI GREEN</text>
+  <text x="20" y="534" xml:space="preserve" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  0 C, 0 OpenMP pragmas, 0 external deps, 0 network calls, 0 committed weights</text>
+  <line x1="20" y1="566" x2="800" y2="566" stroke="#21262d" stroke-width="1"/>
+  <text x="20" y="586" fill="#6e7681" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11">100% Fortran 2018 | gfortran 16.2 + flang 23.1 | 31 core + 4 companion suites PASS</text>
+</svg>
