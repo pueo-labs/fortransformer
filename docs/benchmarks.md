@@ -1,6 +1,6 @@
 # Benchmarks, Spikes and Hardware Verification
 
-How `fortransformer` measures performance, verifies parity alongside every speed number, and evaluates 100% standard Fortran 2018 across compilers and thread counts against pinned `llama.cpp` `b13043` (`6606b17d`).
+How `fortransformer` measures performance, verifies parity alongside every speed number, and evaluates 100% standard Fortran 2018 across compilers and thread counts against current `llama.cpp` (latest verified pass: `b13043` / `6606b17d`).
 
 ## 0. Backend and compiler support matrix
 
@@ -27,7 +27,7 @@ How `fortransformer` measures performance, verifies parity alongside every speed
 - **Host-load caveat:** Interactive 16-thread throughput rows (`Qwen3-1.7B`, `OLMo-2-1B`, `SmolLM3-3B`, `OLMoE-1B-7B`) were measured on a shared development host running concurrent desktop/IDE workloads. Those timing rows should be re-run on an idle machine when comparing absolute memory-bandwidth saturation; all numerical parity, KL divergence, and SHA-256/SHA-512/SHA3-512 receipts are bit-exact and independent of host load.
 - **Compiler 1:** GNU Fortran (`gfortran`) `16.2.0` (`-std=f2018 -O3 -funroll-loops`, release profile)
 - **Compiler 2:** LLVM `flang` `23.1.7` (`-O3 -fopenmp -fdo-concurrent-to-openmp=host`, zero pragmas in source)
-- **Pinned oracle:** `llama.cpp` `b13043` (`6606b17dd38199a6320ea788536ab14007ebe60c`), R2 scalar build (`g++-12 -march=x86-64 -ffp-contract=off`, `-DGGML_NATIVE=OFF -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_BLAS=OFF -DGGML_OPENMP=OFF`), `-t 1 -fa 0`, `r = 5` reps.
+- **Reference oracle (latest verified):** `llama.cpp` `b13043` (`6606b17dd38199a6320ea788536ab14007ebe60c`), R2 scalar build (`g++-12 -march=x86-64 -ffp-contract=off`, `-DGGML_NATIVE=OFF -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_BLAS=OFF -DGGML_OPENMP=OFF`), `-t 1 -fa 0`, `r = 5` reps.
 - **STREAM probe baseline on this host:** copy `35.1 - 42.3 GB/s`, triad `28.1 - 71.6 GB/s` (L3/DRAM working-set bound at `262,144` `real64` elements, `1.0 ns` clock).
 
 ### 2.1 Single-thread vs pinned `llama.cpp` `b13043` R2 scalar (`-t 1 -fa 0`, `r = 5`)

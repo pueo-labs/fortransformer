@@ -4,10 +4,12 @@ This document defines how `fortransformer` proves numerical and behavioral corre
 
 `llama.cpp` is a **development-time reference oracle only**. It is never a dependency, never linked, never invoked by the shipped program, and never required to build or run `fpm test`.
 
-## 1. Pinned reference oracle
+## 1. Rolling reference oracle (recorded per verification pass)
+
+`fortransformer` tracks current upstream `llama.cpp` so numerical and feature parity stay up to date rather than freezing behind upstream. Every verification pass records the exact commit and tag it ran against for auditability, and bumps the recorded reference as `llama.cpp` advances:
 
 - **Repository:** <https://github.com/ggml-org/llama.cpp>
-- **Pinned commit:** `6606b17dd38199a6320ea788536ab14007ebe60c` (tag `b13043`, 7 December 2026)
+- **Latest verified commit:** `6606b17dd38199a6320ea788536ab14007ebe60c` (tag `b13043`, 7 December 2026)
 - **Tools used during development:**
   - `gguf-py/gguf/scripts/gguf_dump.py` (Wave 1 GGUF inspection)
   - `llama-tokenize` and `models/ggml-vocab-*.gguf` + `.inp`/`.out` conformance pairs (Waves 2 and 5)
@@ -123,7 +125,7 @@ FORTRANSFORMER PARITY REPORT
 - **Default `fpm test` (every commit in CI):** 100% offline, zero downloads, zero llama.cpp. Runs unit tests, Fortran synthetic fixture round-trips, analytical numerical checks, language-rule static checks, and small checked-in golden comparisons.
 - **Oracle parity workflow (developer / opt-in CI):** fetches fixtures by SHA-256 outside the repo, invokes the pinned llama.cpp build to produce or verify golden files, runs `fortransformer` against those goldens, and emits the parity report above.
 
-## 7. Verified local oracle receipts (pinned `llama.cpp` `b13043` R2)
+## 7. Verified local oracle receipts (`llama.cpp` `b13043` R2)
 
 Executed locally on AMD Ryzen 9 5950X (Linux x86-64 WSL2) against `llama.cpp` commit `6606b17dd38199a6320ea788536ab14007ebe60c` (`b13043`), built with `g++-12 12.5.0` and `-march=x86-64 -ffp-contract=off -DGGML_NATIVE=OFF -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF -DGGML_BMI2=OFF -DGGML_LLAMAFILE=OFF -DGGML_CPU_REPACK=OFF -DGGML_BLAS=OFF -DGGML_OPENMP=OFF`.
 
