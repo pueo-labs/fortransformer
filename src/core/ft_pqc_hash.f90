@@ -426,7 +426,7 @@ contains
     integer, intent(in) :: rate_bytes, domain_sep
 
     ctx%state = 0_int64
-    ctx%rate_bytes = rate_bytes
+    ctx%rate_bytes = max(1, min(200, rate_bytes))
     ctx%domain_sep = domain_sep
     ctx%pos = 0
     ctx%finalized = .false.
@@ -440,7 +440,7 @@ contains
     integer :: b
 
     if (ctx%finalized) return
-    do i = 1_int64, n_bytes
+    do i = 1_int64, min(n_bytes, size(bytes, kind=int64))
       b = iand(int(bytes(i), int32), 255_int32)
       call xor_state_byte(ctx%state, ctx%pos, b)
       ctx%pos = ctx%pos + 1
@@ -483,7 +483,7 @@ contains
       ctx%finalized = .true.
     end if
 
-    do i = 1, n_out
+    do i = 1, min(n_out, size(out_bytes))
       if (ctx%pos == ctx%rate_bytes) then
         call keccak_f1600(ctx%state)
         ctx%pos = 0

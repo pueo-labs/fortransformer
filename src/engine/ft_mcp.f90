@@ -4,7 +4,7 @@
 !> RFC 8259 JSON-RPC 2.0 messages (zero sockets, zero C, zero network calls, zero daemon).
 !> Compatible with MCP stdio hosts (VS Code/Cline, Goose, OpenHands, desktop clients).
 module ft_mcp
-  use, intrinsic :: iso_fortran_env, only: input_unit, output_unit, iostat_end
+  use, intrinsic :: iso_fortran_env, only: input_unit, output_unit, iostat_end, iostat_eor
   use ft_kinds, only: int32, int64, real32, real64
   use ft_status, only: ft_status_t, ft_status_ok, ft_is_ok
   use ft_gguf, only: ft_gguf_info_t, ft_gguf_inspect, ft_gguf_free, ft_gguf_get_string
@@ -72,6 +72,8 @@ contains
         select case (js(i:i))
         case ('n')
           val = val // new_line('a')
+        case ('r')
+          val = val // char(13)
         case ('t')
           val = val // char(9)
         case default
@@ -107,10 +109,12 @@ contains
     if (js(i:i) == '"') then
       j = i + 1
       do while (j <= n)
+        if (iachar(js(j:j)) < 32) return
         if (js(j:j) == '\') then
+          if (j + 1 > n) return
           j = j + 2
         else if (js(j:j) == '"') then
-          id_raw = js(i:j)
+          id_raw = '"' // ft_json_escape(js(i + 1:j - 1)) // '"'
           found = .true.
           return
         else
@@ -183,15 +187,34 @@ contains
 
   pure logical function safe_rel_path(p)
     character(len=*), intent(in) :: p
-    integer :: i, c
+    character(len=:), allocatable :: trimmed, base_l
+    integer :: i, c, n, slash_p, dot_p
     safe_rel_path = .false.
-    if (len_trim(p) == 0) return
-    if (index(p, "..") > 0 .or. index(p, "\") > 0 .or. index(p, ":") > 0) return
-    if (p(1:1) == "/" .or. p(1:1) == "~") return
-    do i = 1, len_trim(p)
-      c = iachar(p(i:i))
+    n = len_trim(p)
+    if (n == 0) return
+    if (p(1:1) == ' ' .or. p(1:1) == char(9)) return
+    trimmed = p(1:n)
+    if (index(trimmed, "..") > 0 .or. index(trimmed, "\") > 0 .or. index(trimmed, ":") > 0) return
+    if (trimmed(1:1) == "/" .or. trimmed(1:1) == "~") return
+    do i = 1, n
+      c = iachar(trimmed(i:i))
       if (c < 32 .or. c == 127) return
     end do
+    slash_p = index(trimmed, "/", back=.true.)
+    base_l = trimmed(slash_p + 1:n)
+    do i = 1, len(base_l)
+      c = iachar(base_l(i:i))
+      if (c >= 65 .and. c <= 90) base_l(i:i) = achar(c + 32)
+    end do
+    dot_p = index(base_l, ".")
+    if (dot_p > 1) base_l = base_l(1:dot_p - 1)
+    if (base_l == "con" .or. base_l == "prn" .or. base_l == "aux" .or. base_l == "nul" .or. &
+        base_l == "com1" .or. base_l == "com2" .or. base_l == "com3" .or. &
+        base_l == "com4" .or. base_l == "com5" .or. base_l == "com6" .or. &
+        base_l == "com7" .or. base_l == "com8" .or. base_l == "com9" .or. &
+        base_l == "lpt1" .or. base_l == "lpt2" .or. base_l == "lpt3" .or. &
+        base_l == "lpt4" .or. base_l == "lpt5" .or. base_l == "lpt6" .or. &
+        base_l == "lpt7" .or. base_l == "lpt8" .or. base_l == "lpt9") return
     safe_rel_path = .true.
   end function safe_rel_path
 
@@ -603,25 +626,60 @@ contains
     end select
   end subroutine ft_mcp_handle_line
 
+  !> Read one unbounded line from input_unit in 4 KiB chunks up to max_bytes.
+  subroutine read_stdio_line(line, max_bytes, eof, too_long)
+    character(len=:), allocatable, intent(out) :: line
+    integer, intent(in) :: max_bytes
+    logical, intent(out) :: eof, too_long
+    character(len=4096) :: chunk
+    integer :: ios, sz
+
+    line = ""
+    eof = .false.
+    too_long = .false.
+    do
+      read (input_unit, '(a)', advance='no', size=sz, iostat=ios) chunk
+      if (sz > 0) then
+        if (len(line) + sz <= max_bytes) then
+          line = line // chunk(1:sz)
+        else
+          too_long = .true.
+        end if
+      end if
+      if (ios == iostat_eor) then
+        return
+      else if (ios == iostat_end) then
+        if (len(line) == 0) eof = .true.
+        return
+      else if (ios /= 0) then
+        eof = .true.
+        return
+      end if
+    end do
+  end subroutine read_stdio_line
+
   !> Run the streaming stdio MCP JSON-RPC 2.0 loop until EOF on input_unit.
   subroutine ft_mcp_serve_stdio(srv, model, kv, ws)
     type(ft_mcp_server_t), intent(in) :: srv
     type(ft_model_t), intent(in), optional :: model
     type(ft_kv_cache_t), intent(inout), optional :: kv
     type(ft_workspace_t), intent(inout), optional :: ws
-    character(len=8192) :: buf
-    character(len=:), allocatable :: reply
-    integer :: ios
-    logical :: has_reply
+    integer, parameter :: MCP_MAX_LINE_BYTES = 1048576
+    character(len=:), allocatable :: line, reply
+    logical :: has_reply, eof, too_long
 
     do
-      read (input_unit, '(a)', iostat=ios) buf
-      if (ios == iostat_end) exit
-      if (ios /= 0) exit
+      call read_stdio_line(line, MCP_MAX_LINE_BYTES, eof, too_long)
+      if (eof) exit
+      if (too_long) then
+        write (output_unit, '(a)') mcp_err_envelope("null", -32600, "Request exceeds 1 MiB limit")
+        flush (output_unit)
+        cycle
+      end if
       if (present(model) .and. present(kv) .and. present(ws)) then
-        call ft_mcp_handle_line(srv, trim(buf), reply, has_reply, model, kv, ws)
+        call ft_mcp_handle_line(srv, line, reply, has_reply, model, kv, ws)
       else
-        call ft_mcp_handle_line(srv, trim(buf), reply, has_reply)
+        call ft_mcp_handle_line(srv, line, reply, has_reply)
       end if
       if (has_reply) then
         write (output_unit, '(a)') reply

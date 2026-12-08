@@ -254,21 +254,35 @@ contains
         pos = pos + 1
         call parse_power(s, pos, depth + 1, expo, st)
         if (.not. ft_is_ok(st)) return
-        if (val < 0.0_real64 .and. abs(expo - real(nint(expo), real64)) > 1.0e-12_real64) then
-          st = ft_status_err(FT_ERR_LIMIT, "negative base with fractional exponent")
+        if (val < 0.0_real64) then
+          if (abs(expo - anint(expo)) > 1.0e-12_real64 .or. abs(expo) > 1.0e9_real64) then
+            st = ft_status_err(FT_ERR_LIMIT, "negative base with fractional or huge exponent")
+            return
+          end if
+          val = val ** int(anint(expo), int64)
+        else if (abs(val) <= 0.0_real64 .and. expo < 0.0_real64) then
+          st = ft_status_err(FT_ERR_LIMIT, "zero raised to negative power")
           return
+        else
+          val = val ** expo
         end if
-        val = val ** expo
       else if (pos + 1 <= len(s)) then
         if (s(pos:pos + 1) == '**') then
           pos = pos + 2
           call parse_power(s, pos, depth + 1, expo, st)
           if (.not. ft_is_ok(st)) return
-          if (val < 0.0_real64 .and. abs(expo - real(nint(expo), real64)) > 1.0e-12_real64) then
-            st = ft_status_err(FT_ERR_LIMIT, "negative base with fractional exponent")
+          if (val < 0.0_real64) then
+            if (abs(expo - anint(expo)) > 1.0e-12_real64 .or. abs(expo) > 1.0e9_real64) then
+              st = ft_status_err(FT_ERR_LIMIT, "negative base with fractional or huge exponent")
+              return
+            end if
+            val = val ** int(anint(expo), int64)
+          else if (abs(val) <= 0.0_real64 .and. expo < 0.0_real64) then
+            st = ft_status_err(FT_ERR_LIMIT, "zero raised to negative power")
             return
+          else
+            val = val ** expo
           end if
-          val = val ** expo
         end if
       end if
     end if
@@ -433,9 +447,17 @@ contains
           end if
           val = log10(arg_v)
         case ("floor")
-          val = real(floor(arg_v), real64)
+          if (abs(arg_v) > 9.0e15_real64) then
+            val = arg_v
+          else
+            val = real(floor(arg_v, int64), real64)
+          end if
         case ("ceil")
-          val = real(ceiling(arg_v), real64)
+          if (abs(arg_v) > 9.0e15_real64) then
+            val = arg_v
+          else
+            val = real(ceiling(arg_v, int64), real64)
+          end if
         case default
           st = ft_status_err(FT_ERR_FORMAT, "unknown math function: " // ident)
         end select
@@ -493,12 +515,16 @@ contains
         "<tool_call>{""name"":""TOOL_NAME"",""arguments"":{...}}</tool_call>" // new_line('a') // &
         "Available tools:" // new_line('a') // &
         "1. calculator: {""expr"":""math expression using + - * / ^ () sqrt sin cos exp log pi e""}" // new_line('a') // &
-        "2. token_count: {""text"":""string to count tokens""}" // new_line('a') // &
-        "3. memory_store: {""key"":""name"",""value"":""note""}" // new_line('a') // &
-        "4. memory_recall: {""key"":""name""}" // new_line('a') // &
-        "5. read_file: {""path"":""relative/path.txt""}" // new_line('a') // &
-        "6. model_info: {""path"":""local.gguf""}" // new_line('a') // &
-        "Use calculator for any non-trivial arithmetic. After receiving <tool_response>, " // &
+        "2. integrate: {""expr"":""f(x) ; a ; b""} (adaptive Simpson real64 quadrature)" // new_line('a') // &
+        "3. solve: {""expr"":""a11,a12;a21,a22 | b1,b2""} (real64 linear solver Ax=b)" // new_line('a') // &
+        "4. fft: {""expr"":""x0,x1,x2,...""} (radix-2 Cooley-Tukey power spectrum)" // new_line('a') // &
+        "5. units: {""expr"":""value from_unit to_unit""} (SI/engineering converter)" // new_line('a') // &
+        "6. token_count: {""text"":""string to count tokens""}" // new_line('a') // &
+        "7. memory_store: {""key"":""name"",""value"":""note""}" // new_line('a') // &
+        "8. memory_recall: {""key"":""name""}" // new_line('a') // &
+        "9. read_file: {""path"":""relative/path.txt""}" // new_line('a') // &
+        "10. model_info: {""path"":""local.gguf""}" // new_line('a') // &
+        "Use calculator/integrate/solve/fft/units for exact math. After receiving <tool_response>, " // &
         "give a clear, concise final answer without further tool calls."
   end function ft_agent_default_system_prompt
 
@@ -579,7 +605,7 @@ contains
   !> Format a crisp ASCII context-window budget meter.
   pure function ft_context_meter(used, limit) result(bar)
     integer, intent(in) :: used, limit
-    character(len=56) :: bar
+    character(len=64) :: bar
     integer :: filled, lim_eff
     real(real64) :: pct
     character(len=20) :: cells
@@ -588,7 +614,7 @@ contains
     pct = min(100.0_real64, max(0.0_real64, 100.0_real64 * real(used, real64) / real(lim_eff, real64)))
     filled = min(20, max(0, nint(pct / 5.0_real64)))
     cells = repeat("#", filled) // repeat(".", 20 - filled)
-    write (bar, '(a,a,a,i5,a,i5,a,f5.1,a)') "[", cells, "] ", used, "/", lim_eff, " (", pct, "%)"
+    write (bar, '(a,a,a,i0,a,i0,a,f5.1,a)') "[", cells, "] ", used, "/", lim_eff, " (", pct, "%)"
   end function ft_context_meter
 
   !> Deterministically cap verbose tool outputs using head+tail budgeting so
@@ -821,17 +847,33 @@ contains
 
   pure logical function path_is_safe_relative(p)
     character(len=*), intent(in) :: p
-    integer :: i, c
+    character(len=:), allocatable :: trimmed, base_l
+    integer :: i, c, n, slash_p, dot_p
     path_is_safe_relative = .false.
-    if (len_trim(p) == 0) return
-    if (index(p, "..") > 0) return
-    if (index(p, "\") > 0) return
-    if (p(1:1) == "/" .or. p(1:1) == "~") return
-    if (index(p, ":") > 0) return
-    do i = 1, len_trim(p)
-      c = iachar(p(i:i))
+    n = len_trim(p)
+    if (n == 0) return
+    if (p(1:1) == ' ' .or. p(1:1) == char(9)) return
+    trimmed = p(1:n)
+    if (index(trimmed, "..") > 0) return
+    if (index(trimmed, "\") > 0) return
+    if (trimmed(1:1) == "/" .or. trimmed(1:1) == "~") return
+    if (index(trimmed, ":") > 0) return
+    do i = 1, n
+      c = iachar(trimmed(i:i))
       if (c < 32 .or. c == 127) return
     end do
+    ! Block Windows reserved device names (CON, PRN, AUX, NUL, COM1..9, LPT1..9)
+    slash_p = index(trimmed, "/", back=.true.)
+    base_l = to_lower_ascii(trimmed(slash_p + 1:n))
+    dot_p = index(base_l, ".")
+    if (dot_p > 1) base_l = base_l(1:dot_p - 1)
+    if (base_l == "con" .or. base_l == "prn" .or. base_l == "aux" .or. base_l == "nul" .or. &
+        base_l == "com1" .or. base_l == "com2" .or. base_l == "com3" .or. &
+        base_l == "com4" .or. base_l == "com5" .or. base_l == "com6" .or. &
+        base_l == "com7" .or. base_l == "com8" .or. base_l == "com9" .or. &
+        base_l == "lpt1" .or. base_l == "lpt2" .or. base_l == "lpt3" .or. &
+        base_l == "lpt4" .or. base_l == "lpt5" .or. base_l == "lpt6" .or. &
+        base_l == "lpt7" .or. base_l == "lpt8" .or. base_l == "lpt9") return
     path_is_safe_relative = .true.
   end function path_is_safe_relative
 
@@ -935,8 +977,8 @@ contains
         result_text = "error: read_file only permits safe relative paths without '..'"
         return
       end if
-      inquire (file=trim(call_in%arg_path), size=fsz, iostat=ios)
-      if (ios /= 0 .or. fsz < 0_int64) then
+      inquire (file=trim(call_in%arg_path), exist=fnd, size=fsz, iostat=ios)
+      if (.not. fnd .or. ios /= 0 .or. fsz < 0_int64) then
         result_text = "error: file not found: " // trim(call_in%arg_path)
         return
       end if
@@ -1084,7 +1126,9 @@ contains
 
       call ft_tokenizer_detokenize(model%tok, gen_ids, reply_text, status)
       if (.not. ft_is_ok(status)) reply_text = ""
-      if (gstats%stopped_by_seq) reply_text = reply_text // "</tool_call>"
+      if (gstats%stopped_by_seq .and. index(reply_text, "</tool_call>") == 0) then
+        reply_text = reply_text // "</tool_call>"
+      end if
 
       res%n_steps = step
       res%total_generated = res%total_generated + gstats%n_generated
@@ -1242,7 +1286,7 @@ contains
     write (u, '(a)') repeat("=", 78)
     write (u, '(a,a)') "  model          ", trim(model_name)
     write (u, '(a,a)') "  context        ", trim(ft_context_meter(res%final_ctx_tokens, res%ctx_limit))
-    write (u, '(a,i0,a,i0,a,i0,a,i0,a,f6.2,a)') "  summary        steps=", res%n_steps, &
+    write (u, '(a,i0,a,i0,a,i0,a,i0,a,f0.2,a)') "  summary        steps=", res%n_steps, &
       "  tools=", res%n_tool_ok, "/", res%n_tool_calls, "  gen_tok=", res%total_generated, &
       "  elapsed=", res%elapsed_secs, " s"
     write (u, '(a,i0,a,i0)') "  kv_reuse       cached_tokens=", res%total_cached, &
@@ -1296,7 +1340,7 @@ contains
       else
         mode_s = "chat "
       end if
-      write (u, '(2x,a18,1x,a5,2x,a4,2x,i5,2x,f6.2,2x,a)') &
+      write (u, '(2x,a18,1x,a5,2x,a4,2x,i5,2x,f8.2,2x,a)') &
         cases(i)%id, mode_s, ver_s, res%tool_calls(i), res%secs(i), trim(cases(i)%expected)
     end do
     write (u, '(a)') repeat("=", 78)

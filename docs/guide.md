@@ -7,7 +7,7 @@ A practical guide to using `fortransformer` from the CLI or as an `fpm` Fortran 
 `fortransformer` is a 100% standard Fortran 2018 transformer inference engine and math/AI evaluation workbench with zero external dependencies, zero C interop, zero OpenMP pragmas in source, and zero network calls.
 
 - **Supported architectures:** `llama` (Llama-2/3, TinyLlama, SmolLM2), `qwen2` (Qwen2/2.5 with QKV biases and NeoX RoPE), `qwen3` (per-head QK-Norm), `smollm3` (NoPE periodic non-RoPE layers), `olmo2` / OLMo-3 (full-dimension QK-Norm, post-norm blocks, sliding-window attention, NeoX RoPE), and Wave 14 Sparse Mixture-of-Experts `olmoe` (64-expert top-8 routing + full QK-Norm) and `qwen3moe` (top-k weight-normalized Sparse MoE + per-head QK-Norm).
-- **Supported quantization formats:** `F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q5_0`, `Q4_K`, `Q5_K`, and `Q6_K` weights, with `F32` or `F16` KV cache (`--kv-f16`).
+- **Supported quantization formats:** `F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q5_0`, `Q4_K`, `Q5_K`, and `Q6_K` weights, with `F32`, `F16` (`--kv-f16`, `2.0x`), or `Q8_0` (`--kv-q8`, `3.76x`) KV cache.
 - **Supported tokenizers and chat templates:** SentencePiece unigram/BPE with byte fallback, Byte-level BPE (`gpt2`/`qwen2`/`llama3`/`smollm` regex pre-tokenizers), auto-detected ChatML and Llama-3 templates (`--chat auto`), multi-EOG stopping, and `--no-think` support for reasoning models.
 - **Explicit limits:**
   - Models are loaded into host RAM via standard Fortran `access="stream"` I/O (no `mmap`). Ensure free RAM exceeds model file size plus active KV cache (`--ctx`).
@@ -34,9 +34,9 @@ fortransformer info --sha256 --sha512 --sha3-512 /path/to/model.gguf
 fortransformer info --split /path/to/model-00001-of-00004.gguf
 fortransformer models --sha3-512 /path/to/models/*.gguf
 
-# Post-quantum FIPS 205 SLH-DSA-SHAKE-128f detached signature for any file or GGUF model:
-fortransformer sign --passphrase "your-secret-seed" /path/to/model.gguf /path/to/model.gguf.slhdsa
-fortransformer verify /path/to/model.gguf /path/to/model.gguf.slhdsa
+# Post-quantum FIPS 205 SLH-DSA-SHAKE-128f detached signature (10,000-round SHAKE256 KDF):
+echo "your-secret-passphrase" | fortransformer sign --passphrase-stdin /path/to/model.gguf /path/to/model.gguf.ftsig
+fortransformer verify /path/to/model.gguf /path/to/model.gguf.ftsig <expected_pk_hex>
 ```
 
 ### Stream generation, save/resume KV snapshots, radix prefix cache, and chat interactively
@@ -78,8 +78,15 @@ fortransformer diff --par /path/to/model-Q8_0.gguf /path/to/model-Q4_K_M.gguf "T
 # Exact causal attention weight heatmap and attention-sink inspector:
 fortransformer attn --par --layer 23 /path/to/model.gguf "The capital of France is"
 
-# Exact speculative decoding (draft + target batch verification, identical greedy output):
+# Exact speculative decoding (draft model or draft-free --lookup n-gram self-speculation):
 fortransformer run --par --draft /path/to/draft.gguf --draft-k 4 --temp 0 --json /path/to/target.gguf "The capital of France is"
+fortransformer run --par --lookup --lookup-n 3 --lookup-k 4 --temp 0 /path/to/model.gguf "Repeated context..."
+
+# Per-layer activation energy & massive-activation outlier calibration (imatrix):
+fortransformer imatrix --par --ctx 512 /path/to/model.gguf "Calibration passage..."
+
+# Modern 2026 sampler chain (Top-N-Sigma, DRY, XTC, Typical-P, Mirostat v2, logit bias, YaRN, Q8_0 KV):
+fortransformer run --par --kv-q8 --temp 1.2 --top-n-sigma 1.5 --dry-multiplier 0.8 --xtc-prob 0.3 /path/to/model.gguf "Write a story:"
 
 # Roofline throughput benchmark + live KL divergence against reference path:
 fortransformer bench --compare --pp 32 --tg 32 --reps 5 /path/to/model.gguf
@@ -121,22 +128,15 @@ fortransformer a2a --serve [/path/to/model.gguf]
 ### Complete CLI Flag Reference
 
 - `info [--split] [--sha256] [--sha512] [--sha3-512] [--json] <model.gguf>`
-- `sign [--passphrase S] [--context S] <file> <sig.slhdsa>` / `verify [--context S] <file> <sig.slhdsa>`
+- `sign [--passphrase S|--passphrase-stdin] <file> <sig.ftsig>` / `verify [--trust-embedded-key] <file> <sig.ftsig> <expected_pk_hex>`
 - `models [--sha256|--sha512|--sha3-512] <model1.gguf> [model2.gguf ...]`
 - `tokenize [--bos|--no-bos] [--special] [--ids|--count] [--file] <model.gguf> <text|file>`
 - `tokenize --decode [--special] <model.gguf> <id1,id2,...>` / `tokenize --vocab <model.gguf> <id|substring>`
-- `run [--max-tokens N] [--ctx C] [--temp T] [--top-k K] [--top-p P] [--min-p M] [--repeat-penalty R] [--presence-penalty P] [--frequency-penalty F] [--seed S] [--gumbel] [--draft M] [--draft-k K] [--choices A,B,C] [--json-object] [--namelist] [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--stop S] [--save-kv F] [--load-kv F] [--kv-dir DIR] [--kv-f16] [--opt|--par] [--deterministic] [--plain|--json] <model.gguf> <prompt>`
-- `chat [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--ctx C] [--temp T] [--seed S] [--kv-f16] [--opt|--par] [--plain] <model.gguf>`
-- `bench [--pp N] [--tg M] [--reps R] [--kv-f16] [--opt|--par|--compare] <model.gguf>`
-- `ppl`, `probs [--top-k K] [--logit-lens]`, `embed [--pooling last|mean]`, `diff`, `attn [--layer L] [--head H]`, `eval [--suite FILE]`, `doctor`
-- `agent`, `team [--max-rounds R] [--trace-md FILE]`, `pi`, `graph [--tsv F] [--hops K] [--query Q] [--json]`, `mcp`, `a2a [--card|--serve]`
-
-# Machine-readable RFC 8259 JSON trace:
-fortransformer agent --par --no-think --json /path/to/model.gguf "Compute sqrt(2) with calculator."
-
-# Structured factual + agentic tool-use eval scorecard (built-in 4-case suite or TSV via --suite):
-fortransformer eval --par --no-think --ctx 2048 /path/to/model.gguf
-```
+- `run [--max-tokens N] [--ctx C] [--temp T] [--top-k K] [--top-p P] [--min-p M] [--repeat-penalty R] [--presence-penalty P] [--frequency-penalty F] [--dry-multiplier M] [--dry-base B] [--dry-allowed-length L] [--xtc-prob P] [--xtc-threshold T] [--top-n-sigma N] [--typical-p P] [--mirostat-tau T] [--mirostat-eta E] [--logit-bias ID:VAL,...] [--yarn-scale S] [--yarn-orig-ctx N] [--seed S] [--gumbel] [--draft M] [--draft-k K] [--lookup] [--lookup-n N] [--lookup-k K] [--choices A,B,C] [--json-object] [--namelist] [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--stop S] [--save-kv F] [--load-kv F] [--kv-dir DIR] [--kv-f16|--kv-q8] [--opt|--par] [--deterministic] [--stream] [--plain|--json] <model.gguf> <prompt>`
+- `chat [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--ctx C] [--temp T] [--dry-multiplier M] [--xtc-prob P] [--seed S] [--kv-f16|--kv-q8] [--opt|--par] [--deterministic] [--plain] <model.gguf>`
+- `bench [--pp N] [--tg M] [--reps R] [--kv-f16|--kv-q8] [--opt|--par|--compare] <model.gguf>`
+- `ppl [--file PATH] [--stride N] [--ctx C] [--kv-f16|--kv-q8]`, `probs [--top-k K] [--logit-lens]`, `embed [--pooling last|mean]`, `diff`, `attn [--layer L] [--head H]`, `imatrix [--file PATH] [--ctx C]`, `eval [--suite FILE]`, `doctor`
+- `agent [--json]`, `team [--max-rounds R] [--trace-md FILE] [--json]`, `pi`, `graph [--tsv F] [--hops K] [--query Q] [--json]`, `mcp`, `a2a [--card|--serve]`
 
 ## 3. Using `fortransformer` as an `fpm` Fortran library
 
@@ -177,6 +177,6 @@ Every numerical step in the forward pass has a readable reference implementation
 
 ## 5. How `fortransformer` is tested
 
-- **Offline CI suite (`fpm test --profile strict`):** 23 standalone test programs run 100% offline with zero weights committed and zero network calls, including a pure-Fortran static language-rule auditor (`test/test_language_rule.f90`) that scans every source, test, example, manifest, and workflow file.
+- **Offline CI suite (`fpm test --profile strict`):** 30 standalone test programs run 100% offline with zero weights committed and zero network calls, including a pure-Fortran static language-rule auditor (`test/test_language_rule.f90`, 73 files scanned) that audits every source, test, example, manifest, and workflow file.
 - **Cross-compiler verification:** Tested on both GNU Fortran (`gfortran 16.2.0`) and LLVM `flang 23.1.7` (1 to 16 threads with `-fdo-concurrent-to-openmp=host`).
 - **Oracle parity ladder (`docs/parity.md`):** Verified locally against pinned `llama.cpp` `b13043` Decision R2 across 11 real open-weight GGUFs from `260K` parameters up to `6.92B` total parameters (`OLMoE-1B-7B` 64-expert Sparse MoE).

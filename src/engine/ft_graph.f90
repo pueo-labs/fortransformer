@@ -353,6 +353,10 @@ contains
     edge_seen = 0
     qh = 1; qt = 0
     ql = to_lower(trim(query))
+    if (len(ql) == 0) then
+      deallocate (dist, q, edge_seen)
+      return
+    end if
 
     ! Seed BFS with every node whose ID matches or appears in the query
     do i = 1, kg%n_nodes

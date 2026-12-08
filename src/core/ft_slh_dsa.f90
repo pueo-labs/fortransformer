@@ -500,7 +500,14 @@ contains
       node = next_node
     end do
 
-    ok = all(node == pk_root)
+    block
+      integer :: bi, diff
+      diff = 0
+      do bi = 1, FT_SLH_N
+        diff = ior(diff, ieor(int(node(bi), int32), int(pk_root(bi), int32)))
+      end do
+      ok = (diff == 0)
+    end block
   end function ht_verify
 
   !> FIPS 205 Algorithm 14: FORS private value generation.
@@ -651,18 +658,19 @@ contains
     integer(int8) :: sk_seed(FT_SLH_N), sk_prf(FT_SLH_N), pk_seed(FT_SLH_N), pk_root(FT_SLH_N)
     integer(int8) :: r_val(FT_SLH_N), digest_m(FT_SLH_M), md(KA_BYTES)
     integer(int8) :: adrs(32), pk_fors(FT_SLH_N)
-    integer(int64) :: idx_tree
+    integer(int64) :: idx_tree, eff_len
     integer :: idx_leaf, ht_off
 
+    eff_len = max(0_int64, min(msg_len, size(msg, kind=int64)))
     sk_seed = sk(1:FT_SLH_N)
     sk_prf  = sk(FT_SLH_N + 1:2 * FT_SLH_N)
     pk_seed = sk(2 * FT_SLH_N + 1:3 * FT_SLH_N)
     pk_root = sk(3 * FT_SLH_N + 1:4 * FT_SLH_N)
 
-    call slh_prf_msg(sk_prf, addrnd, msg, msg_len, r_val)
+    call slh_prf_msg(sk_prf, addrnd, msg, eff_len, r_val)
     sig(1:FT_SLH_N) = r_val
 
-    call slh_h_msg(r_val, pk_seed, pk_root, msg, msg_len, digest_m)
+    call slh_h_msg(r_val, pk_seed, pk_root, msg, eff_len, digest_m)
     call split_digest(digest_m, md, idx_tree, idx_leaf)
 
     adrs = 0_int8
@@ -684,14 +692,19 @@ contains
     integer(int8), intent(in) :: sig(FT_SLH_SIG_BYTES), pk(FT_SLH_PK_BYTES)
     integer(int8) :: pk_seed(FT_SLH_N), pk_root(FT_SLH_N), r_val(FT_SLH_N)
     integer(int8) :: digest_m(FT_SLH_M), md(KA_BYTES), adrs(32), pk_fors(FT_SLH_N)
-    integer(int64) :: idx_tree
+    integer(int64) :: idx_tree, eff_len
     integer :: idx_leaf, ht_off
 
+    if (msg_len < 0_int64 .or. msg_len > size(msg, kind=int64)) then
+      valid = .false.
+      return
+    end if
+    eff_len = msg_len
     pk_seed = pk(1:FT_SLH_N)
     pk_root = pk(FT_SLH_N + 1:2 * FT_SLH_N)
     r_val   = sig(1:FT_SLH_N)
 
-    call slh_h_msg(r_val, pk_seed, pk_root, msg, msg_len, digest_m)
+    call slh_h_msg(r_val, pk_seed, pk_root, msg, eff_len, digest_m)
     call split_digest(digest_m, md, idx_tree, idx_leaf)
 
     adrs = 0_int8
@@ -771,17 +784,19 @@ contains
     status = ft_status_ok()
   end subroutine ft_slh_verify
 
-  !> Derive deterministic 48-byte SLH-DSA-SHAKE-128f seed via SHAKE256 from a passphrase.
+  !> Derive deterministic 48-byte SLH-DSA-SHAKE-128f seed via iterated SHAKE256
+  !> key stretching (10,000 rounds, domain-separated) from a passphrase.
   subroutine ft_slh_keygen_from_passphrase(passphrase, pk, sk)
     character(len=*), intent(in) :: passphrase
     integer(int8), intent(out) :: pk(FT_SLH_PK_BYTES), sk(FT_SLH_SK_BYTES)
     type(ft_keccak_ctx_t) :: ctx
-    integer(int8) :: seed48(48), domain_tag(24)
+    integer(int8) :: seed48(48), domain_tag(28), state(64), nxt(64)
     integer(int8), allocatable :: pbytes(:)
-    character(len=*), parameter :: TAG = "fortransformer-fips205v1"
-    integer :: i, n
+    character(len=*), parameter :: TAG = "fortransformer-fips205-kdfv2"
+    integer, parameter :: KDF_ROUNDS = 10000
+    integer :: i, n, r
 
-    do i = 1, 24
+    do i = 1, 28
       domain_tag(i) = u8_to_i8(int(iachar(TAG(i:i)), int32))
     end do
     n = len(passphrase)
@@ -791,9 +806,17 @@ contains
     end do
 
     call ft_keccak_init(ctx, 136, 31)
-    call ft_keccak_absorb(ctx, domain_tag, 24_int64)
+    call ft_keccak_absorb(ctx, domain_tag, 28_int64)
     if (n > 0) call ft_keccak_absorb(ctx, pbytes, int(n, int64))
-    call ft_keccak_squeeze(ctx, seed48, 48)
+    call ft_keccak_squeeze(ctx, state, 64)
+    do r = 1, KDF_ROUNDS
+      call ft_keccak_init(ctx, 136, 31)
+      call ft_keccak_absorb(ctx, domain_tag, 28_int64)
+      call ft_keccak_absorb(ctx, state, 64_int64)
+      call ft_keccak_squeeze(ctx, nxt, 64)
+      state = nxt
+    end do
+    seed48 = state(1:48)
     deallocate (pbytes)
 
     call ft_slh_keygen_internal(seed48(1:16), seed48(17:32), seed48(33:48), pk, sk)
@@ -842,10 +865,11 @@ contains
     integer, intent(in) :: n
     character(len=:), allocatable, intent(out) :: hex_str
     character(len=16), parameter :: HEX = "0123456789abcdef"
-    integer :: i, b, hi, lo
+    integer :: i, b, hi, lo, m
 
-    allocate (character(len=2 * n) :: hex_str)
-    do i = 1, n
+    m = max(0, min(n, size(bytes)))
+    allocate (character(len=2 * m) :: hex_str)
+    do i = 1, m
       b = int(i8_to_u8(bytes(i)))
       hi = b / 16 + 1
       lo = mod(b, 16) + 1

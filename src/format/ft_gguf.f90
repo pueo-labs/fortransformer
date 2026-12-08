@@ -1903,16 +1903,16 @@ contains
       write (unit, '(a)') ""
     end if
 
-    write (unit, '(a)') "--------------------------------------------------------------------------------------------"
-    write (unit, '(a)') "   #  name                       shape (ne[0]..)  type         bytes          rel          abs"
-    write (unit, '(a)') "--------------------------------------------------------------------------------------------"
+    write (unit, '(a)') "----------------------------------------------------------------------------------------------"
+    write (unit, '(a)') "     #  name                       shape (ne[0]..)  type         bytes          rel          abs"
+    write (unit, '(a)') "----------------------------------------------------------------------------------------------"
     do i = 1_int64, info%tensor_count
       tname = ft_ggml_type_name(info%tensors(i)%ggml_type)
       shape_str = format_shape(info%tensors(i)%n_dims, info%tensors(i)%dims)
       name_col = info%tensors(i)%name
       shape_col = shape_str
       type_col = tname
-      write (unit, '(1x,i4,2x,a26,1x,a16,1x,a6,1x,i12,1x,i12,1x,i12)') &
+      write (unit, '(1x,i6,2x,a26,1x,a16,1x,a6,1x,i12,1x,i12,1x,i12)') &
         i, name_col, shape_col, type_col, info%tensors(i)%n_bytes, &
         info%tensors(i)%rel_offset, info%tensors(i)%abs_offset
     end do

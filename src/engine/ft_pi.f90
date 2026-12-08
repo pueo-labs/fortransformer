@@ -50,7 +50,8 @@ contains
     s = "You are pi-fortran, a minimal scientific & Fortran coding harness. " // &
         "Be concise, exact, and grounded in tool and knowledge-graph evidence. " // &
         "To call a tool output ONLY: <tool_call>{""name"":""TOOL"",""arguments"":{...}}</tool_call> " // &
-        "Tools: calculator({expr}), read_file({path}), token_count({text}), memory_store({key,value}), memory_recall({key})."
+        "Tools: calculator({expr}), integrate({expr}), solve({expr}), fft({expr}), units({expr}), " // &
+        "read_file({path}), token_count({text}), memory_store({key,value}), memory_recall({key}), model_info({path})."
   end function pi_minimal_system_prompt
 
   subroutine ft_tree_init(tree)
@@ -201,7 +202,7 @@ contains
     write (output_unit, '(a)') repeat("=", 78)
     write (output_unit, '(a)') "FORTRANSFORMER PI-FORTRAN SESSION-TREE HARNESS (100% STANDARD FORTRAN 2018)"
     write (output_unit, '(a,a,a)') "  model: ", trim(model%hp%name), &
-      "   commands: /tree /fork <id> <name> /checkout <id> /index <f90> /kg <q> /save <jsonl> /quit"
+      "   commands: /help /tree /fork <id> [name] /checkout <id> /index <f90> /kg <q> /save <jsonl> /quit"
     write (output_unit, '(a)') repeat("=", 78)
 
     do
@@ -214,6 +215,14 @@ contains
 
       if (line == "/quit" .or. line == "/exit") then
         exit
+      else if (line == "/help") then
+        write (output_unit, '(a)') "  /tree                show session DAG tree"
+        write (output_unit, '(a)') "  /fork <id> [name]    fork new branch from node <id>"
+        write (output_unit, '(a)') "  /checkout <id>       switch active head to node <id>"
+        write (output_unit, '(a)') "  /index <file.f90>    index Fortran file into knowledge graph"
+        write (output_unit, '(a)') "  /kg <query>          query 2-hop knowledge graph context"
+        write (output_unit, '(a)') "  /save <file.jsonl>   save session DAG as JSONL"
+        write (output_unit, '(a)') "  /quit or /exit       leave pi-fortran REPL"
       else if (line == "/tree") then
         call ft_tree_print(tree, output_unit)
       else if (index(line, "/fork ") == 1) then
@@ -233,6 +242,8 @@ contains
           else
             write (output_unit, '(a)') "  error: invalid fork node or branch name"
           end if
+        else
+          write (output_unit, '(a)') "  usage: /fork <node_id> [branch_name]"
         end if
       else if (index(line, "/checkout ") == 1) then
         read (line(11:), *, iostat=ios) fid
@@ -243,6 +254,8 @@ contains
           else
             write (output_unit, '(a)') "  error: invalid node ID"
           end if
+        else
+          write (output_unit, '(a)') "  usage: /checkout <node_id>"
         end if
       else if (index(line, "/index ") == 1) then
         arg1 = trim(adjustl(line(8:)))

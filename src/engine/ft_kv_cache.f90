@@ -13,15 +13,17 @@ module ft_kv_cache
   implicit none
   private
 
-  public :: FT_KV_F32, FT_KV_F16
+  public :: FT_KV_F32, FT_KV_F16, FT_KV_Q8_0, FT_KV_Q8_BLK
   public :: ft_kv_cache_t
   public :: ft_kv_cache_init, ft_kv_cache_reset, ft_kv_cache_free, &
             ft_kv_cache_store, ft_kv_cache_bytes, &
             ft_kv_cache_save, ft_kv_cache_load, &
             ft_kv_radix_key, ft_kv_radix_save, ft_kv_radix_load_longest
 
-  integer(int32), parameter :: FT_KV_F32 = 0_int32
-  integer(int32), parameter :: FT_KV_F16 = 1_int32
+  integer(int32), parameter :: FT_KV_F32  = 0_int32
+  integer(int32), parameter :: FT_KV_F16  = 1_int32
+  integer(int32), parameter :: FT_KV_Q8_0 = 2_int32
+  integer,        parameter :: FT_KV_Q8_BLK = 32
 
   ! Safety cap: 8 GiB for a single KV cache allocation
   integer(int64), parameter :: FT_KV_MAX_BYTES = 8589934592_int64
@@ -31,12 +33,17 @@ module ft_kv_cache
     integer :: n_layers = 0
     integer :: n_kv_heads = 0
     integer :: d_h = 0
+    integer :: n_q8_blocks = 0
     integer :: n_ctx = 0
     integer :: n_used = 0
     real(real32), allocatable :: k(:, :, :, :)
     real(real32), allocatable :: v(:, :, :, :)
     integer(int16), allocatable :: k_f16(:, :, :, :)
     integer(int16), allocatable :: v_f16(:, :, :, :)
+    integer(int8), allocatable :: k_q8(:, :, :, :)
+    integer(int8), allocatable :: v_q8(:, :, :, :)
+    integer(int16), allocatable :: k_q8_sc(:, :, :, :)
+    integer(int16), allocatable :: v_q8_sc(:, :, :, :)
   end type ft_kv_cache_t
 
 contains
@@ -54,14 +61,20 @@ contains
   !> Return allocated KV cache payload size in bytes (both K and V).
   pure integer(int64) function ft_kv_cache_bytes(cache) result(nbytes)
     type(ft_kv_cache_t), intent(in) :: cache
-    integer(int64) :: bpe
+    integer(int64) :: bpe, head_tok_bytes, n_blk
 
     if (cache%n_layers <= 0 .or. cache%n_kv_heads <= 0 .or. &
         cache%d_h <= 0 .or. cache%n_ctx <= 0) then
       nbytes = 0_int64
       return
     end if
-    if (cache%kv_type == FT_KV_F16) then
+    if (cache%kv_type == FT_KV_Q8_0) then
+      n_blk = int((cache%d_h + FT_KV_Q8_BLK - 1) / FT_KV_Q8_BLK, int64)
+      head_tok_bytes = 2_int64 * (int(cache%d_h, int64) + 2_int64 * n_blk)
+      nbytes = head_tok_bytes * int(cache%n_kv_heads, int64) * &
+               int(cache%n_ctx, int64) * int(cache%n_layers, int64)
+      return
+    else if (cache%kv_type == FT_KV_F16) then
       bpe = 2_int64
     else
       bpe = 4_int64
@@ -76,13 +89,14 @@ contains
     type(ft_status_t), intent(out) :: status
     integer(int32), intent(in), optional :: kv_type
     integer(int32) :: ktype
-    integer(int64) :: elems, next_elems, total_bytes, pair_bytes
+    integer(int64) :: elems, next_elems, total_bytes, pair_bytes, head_tok_bytes
+    integer :: n_blk
     logical :: ok
 
     ktype = FT_KV_F32
     if (present(kv_type)) ktype = kv_type
-    if (ktype /= FT_KV_F32 .and. ktype /= FT_KV_F16) then
-      status = ft_status_err(FT_ERR_INVALID_ARG, "KV cache type must be FT_KV_F32 or FT_KV_F16")
+    if (ktype /= FT_KV_F32 .and. ktype /= FT_KV_F16 .and. ktype /= FT_KV_Q8_0) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "KV cache type must be FT_KV_F32, FT_KV_F16, or FT_KV_Q8_0")
       return
     end if
     if (n_layers <= 0 .or. n_kv_heads <= 0 .or. d_h <= 0 .or. n_ctx <= 0) then
@@ -90,35 +104,65 @@ contains
       return
     end if
 
-    call ft_safe_mul_i64(int(d_h, int64), int(n_kv_heads, int64), elems, ok)
-    if (.not. ok) then
-      status = ft_status_err(FT_ERR_LIMIT, "KV cache size overflow")
-      return
-    end if
-    call ft_safe_mul_i64(elems, int(n_ctx, int64), next_elems, ok)
-    if (.not. ok) then
-      status = ft_status_err(FT_ERR_LIMIT, "KV cache size overflow")
-      return
-    end if
-    elems = next_elems
-    call ft_safe_mul_i64(elems, int(n_layers, int64), next_elems, ok)
-    if (.not. ok) then
-      status = ft_status_err(FT_ERR_LIMIT, "KV cache size overflow")
-      return
-    end if
-
-    if (ktype == FT_KV_F16) then
-      pair_bytes = 4_int64 ! 2 bytes K + 2 bytes V
+    n_blk = (d_h + FT_KV_Q8_BLK - 1) / FT_KV_Q8_BLK
+    if (ktype == FT_KV_Q8_0) then
+      head_tok_bytes = 2_int64 * (int(d_h, int64) + 2_int64 * int(n_blk, int64))
+      call ft_safe_mul_i64(head_tok_bytes, int(n_kv_heads, int64), elems, ok)
+      if (.not. ok) then
+        status = ft_status_err(FT_ERR_LIMIT, "KV cache size overflow")
+        return
+      end if
+      call ft_safe_mul_i64(elems, int(n_ctx, int64), next_elems, ok)
+      if (.not. ok) then
+        status = ft_status_err(FT_ERR_LIMIT, "KV cache size overflow")
+        return
+      end if
+      call ft_safe_mul_i64(next_elems, int(n_layers, int64), total_bytes, ok)
+      if (.not. ok .or. total_bytes > FT_KV_MAX_BYTES) then
+        status = ft_status_err(FT_ERR_LIMIT, "KV cache exceeds safety byte limit")
+        return
+      end if
     else
-      pair_bytes = 8_int64 ! 4 bytes K + 4 bytes V
-    end if
-    call ft_safe_mul_i64(next_elems, pair_bytes, total_bytes, ok)
-    if (.not. ok .or. total_bytes > FT_KV_MAX_BYTES) then
-      status = ft_status_err(FT_ERR_LIMIT, "KV cache exceeds safety byte limit")
-      return
+      call ft_safe_mul_i64(int(d_h, int64), int(n_kv_heads, int64), elems, ok)
+      if (.not. ok) then
+        status = ft_status_err(FT_ERR_LIMIT, "KV cache size overflow")
+        return
+      end if
+      call ft_safe_mul_i64(elems, int(n_ctx, int64), next_elems, ok)
+      if (.not. ok) then
+        status = ft_status_err(FT_ERR_LIMIT, "KV cache size overflow")
+        return
+      end if
+      elems = next_elems
+      call ft_safe_mul_i64(elems, int(n_layers, int64), next_elems, ok)
+      if (.not. ok) then
+        status = ft_status_err(FT_ERR_LIMIT, "KV cache size overflow")
+        return
+      end if
+
+      if (ktype == FT_KV_F16) then
+        pair_bytes = 4_int64 ! 2 bytes K + 2 bytes V
+      else
+        pair_bytes = 8_int64 ! 4 bytes K + 4 bytes V
+      end if
+      call ft_safe_mul_i64(next_elems, pair_bytes, total_bytes, ok)
+      if (.not. ok .or. total_bytes > FT_KV_MAX_BYTES) then
+        status = ft_status_err(FT_ERR_LIMIT, "KV cache exceeds safety byte limit")
+        return
+      end if
     end if
 
-    if (ktype == FT_KV_F16) then
+    if (ktype == FT_KV_Q8_0) then
+      call ft_f16_init_lut()
+      allocate (cache%k_q8(d_h, n_kv_heads, n_ctx, n_layers))
+      allocate (cache%v_q8(d_h, n_kv_heads, n_ctx, n_layers))
+      allocate (cache%k_q8_sc(n_blk, n_kv_heads, n_ctx, n_layers))
+      allocate (cache%v_q8_sc(n_blk, n_kv_heads, n_ctx, n_layers))
+      cache%k_q8 = 0_int8
+      cache%v_q8 = 0_int8
+      cache%k_q8_sc = 0_int16
+      cache%v_q8_sc = 0_int16
+    else if (ktype == FT_KV_F16) then
       call ft_f16_init_lut()
       allocate (cache%k_f16(d_h, n_kv_heads, n_ctx, n_layers))
       allocate (cache%v_f16(d_h, n_kv_heads, n_ctx, n_layers))
@@ -135,6 +179,7 @@ contains
     cache%n_layers = n_layers
     cache%n_kv_heads = n_kv_heads
     cache%d_h = d_h
+    cache%n_q8_blocks = n_blk
     cache%n_ctx = n_ctx
     cache%n_used = 0
     status = ft_status_ok()
@@ -148,6 +193,10 @@ contains
     if (allocated(cache%v)) cache%v = 0.0_real32
     if (allocated(cache%k_f16)) cache%k_f16 = 0_int16
     if (allocated(cache%v_f16)) cache%v_f16 = 0_int16
+    if (allocated(cache%k_q8)) cache%k_q8 = 0_int8
+    if (allocated(cache%v_q8)) cache%v_q8 = 0_int8
+    if (allocated(cache%k_q8_sc)) cache%k_q8_sc = 0_int16
+    if (allocated(cache%v_q8_sc)) cache%v_q8_sc = 0_int16
   end subroutine ft_kv_cache_reset
 
   subroutine ft_kv_cache_free(cache)
@@ -157,10 +206,15 @@ contains
     if (allocated(cache%v)) deallocate (cache%v)
     if (allocated(cache%k_f16)) deallocate (cache%k_f16)
     if (allocated(cache%v_f16)) deallocate (cache%v_f16)
+    if (allocated(cache%k_q8)) deallocate (cache%k_q8)
+    if (allocated(cache%v_q8)) deallocate (cache%v_q8)
+    if (allocated(cache%k_q8_sc)) deallocate (cache%k_q8_sc)
+    if (allocated(cache%v_q8_sc)) deallocate (cache%v_q8_sc)
     cache%kv_type = FT_KV_F32
     cache%n_layers = 0
     cache%n_kv_heads = 0
     cache%d_h = 0
+    cache%n_q8_blocks = 0
     cache%n_ctx = 0
     cache%n_used = 0
   end subroutine ft_kv_cache_free
@@ -172,9 +226,16 @@ contains
     integer, intent(in) :: layer, pos0
     real(real32), contiguous, intent(in) :: k_vec(:), v_vec(:)
     type(ft_status_t), intent(out) :: status
-    integer :: kv_h, c, base, pos1, kv_dim
+    integer :: kv_h, c, base, pos1, kv_dim, b, c0, c1, qv
+    real(real32) :: amax_k, amax_v, dk, dv, idk, idv
 
-    if (cache%kv_type == FT_KV_F16) then
+    if (cache%kv_type == FT_KV_Q8_0) then
+      if (.not. allocated(cache%k_q8) .or. .not. allocated(cache%v_q8) .or. &
+          .not. allocated(cache%k_q8_sc) .or. .not. allocated(cache%v_q8_sc)) then
+        status = ft_status_err(FT_ERR_INVALID_ARG, "Q8_0 KV cache is not initialized")
+        return
+      end if
+    else if (cache%kv_type == FT_KV_F16) then
       if (.not. allocated(cache%k_f16) .or. .not. allocated(cache%v_f16)) then
         status = ft_status_err(FT_ERR_INVALID_ARG, "F16 KV cache is not initialized")
         return
@@ -202,7 +263,43 @@ contains
     end if
 
     pos1 = pos0 + 1
-    if (cache%kv_type == FT_KV_F16) then
+    if (cache%kv_type == FT_KV_Q8_0) then
+      do kv_h = 1, cache%n_kv_heads
+        base = (kv_h - 1) * cache%d_h
+        do b = 1, cache%n_q8_blocks
+          c0 = (b - 1) * FT_KV_Q8_BLK + 1
+          c1 = min(cache%d_h, b * FT_KV_Q8_BLK)
+          amax_k = 0.0_real32
+          amax_v = 0.0_real32
+          do c = c0, c1
+            if (abs(k_vec(base + c)) > amax_k) amax_k = abs(k_vec(base + c))
+            if (abs(v_vec(base + c)) > amax_v) amax_v = abs(v_vec(base + c))
+          end do
+          dk = amax_k / 127.0_real32
+          dv = amax_v / 127.0_real32
+          cache%k_q8_sc(b, kv_h, pos1, layer) = u16_to_i16(ft_f32_to_f16_bits(dk))
+          cache%v_q8_sc(b, kv_h, pos1, layer) = u16_to_i16(ft_f32_to_f16_bits(dv))
+          if (dk > 0.0_real32) then
+            idk = 1.0_real32 / dk
+            do c = c0, c1
+              qv = max(-127, min(127, nint(k_vec(base + c) * idk)))
+              cache%k_q8(c, kv_h, pos1, layer) = int(qv, int8)
+            end do
+          else
+            cache%k_q8(c0:c1, kv_h, pos1, layer) = 0_int8
+          end if
+          if (dv > 0.0_real32) then
+            idv = 1.0_real32 / dv
+            do c = c0, c1
+              qv = max(-127, min(127, nint(v_vec(base + c) * idv)))
+              cache%v_q8(c, kv_h, pos1, layer) = int(qv, int8)
+            end do
+          else
+            cache%v_q8(c0:c1, kv_h, pos1, layer) = 0_int8
+          end if
+        end do
+      end do
+    else if (cache%kv_type == FT_KV_F16) then
       do kv_h = 1, cache%n_kv_heads
         base = (kv_h - 1) * cache%d_h
         do c = 1, cache%d_h
@@ -226,22 +323,31 @@ contains
 
   !> Save the used portion of a KV cache and its cached prompt prefix to a
   !> compact pure-Fortran stream file ("FTKV0001") verified by model SHA-256.
-  subroutine ft_kv_cache_save(path, cache, model_sha256, prompt_ids, status)
+  subroutine ft_kv_cache_save(path, cache, model_sha256, prompt_ids, status, n_used_override)
     character(len=*), intent(in) :: path
     type(ft_kv_cache_t), intent(in) :: cache
     character(len=64), intent(in) :: model_sha256
     integer(int32), contiguous, intent(in) :: prompt_ids(:)
     type(ft_status_t), intent(out) :: status
-    integer :: u, ios
+    integer, intent(in), optional :: n_used_override
+    integer :: u, ios, n_save
     integer(int32) :: endian_tag, n_prompt, n_used32, n_lay32, n_kvh32, d_h32
 
     if (cache%n_layers <= 0 .or. cache%n_used < 0 .or. cache%n_used > cache%n_ctx) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "KV cache is not initialized for save")
       return
     end if
+    n_save = cache%n_used
+    if (present(n_used_override)) then
+      if (n_used_override < 0 .or. n_used_override > cache%n_used) then
+        status = ft_status_err(FT_ERR_INVALID_ARG, "KV save n_used_override out of range")
+        return
+      end if
+      n_save = n_used_override
+    end if
     n_prompt = size(prompt_ids, kind=int32)
     endian_tag = 1_int32
-    n_used32 = int(cache%n_used, int32)
+    n_used32 = int(n_save, int32)
     n_lay32  = int(cache%n_layers, int32)
     n_kvh32  = int(cache%n_kv_heads, int32)
     d_h32    = int(cache%d_h, int32)
@@ -256,13 +362,18 @@ contains
     write (u, iostat=ios) "FTKV0001", endian_tag, cache%kv_type, n_lay32, n_kvh32, &
                           d_h32, n_used32, model_sha256, n_prompt
     if (ios == 0 .and. n_prompt > 0_int32) write (u, iostat=ios) prompt_ids(1:n_prompt)
-    if (ios == 0 .and. cache%n_used > 0) then
-      if (cache%kv_type == FT_KV_F16) then
-        write (u, iostat=ios) cache%k_f16(:, :, 1:cache%n_used, :)
-        if (ios == 0) write (u, iostat=ios) cache%v_f16(:, :, 1:cache%n_used, :)
+    if (ios == 0 .and. n_save > 0) then
+      if (cache%kv_type == FT_KV_Q8_0) then
+        write (u, iostat=ios) cache%k_q8(:, :, 1:n_save, :)
+        if (ios == 0) write (u, iostat=ios) cache%v_q8(:, :, 1:n_save, :)
+        if (ios == 0) write (u, iostat=ios) cache%k_q8_sc(:, :, 1:n_save, :)
+        if (ios == 0) write (u, iostat=ios) cache%v_q8_sc(:, :, 1:n_save, :)
+      else if (cache%kv_type == FT_KV_F16) then
+        write (u, iostat=ios) cache%k_f16(:, :, 1:n_save, :)
+        if (ios == 0) write (u, iostat=ios) cache%v_f16(:, :, 1:n_save, :)
       else
-        write (u, iostat=ios) cache%k(:, :, 1:cache%n_used, :)
-        if (ios == 0) write (u, iostat=ios) cache%v(:, :, 1:cache%n_used, :)
+        write (u, iostat=ios) cache%k(:, :, 1:n_save, :)
+        if (ios == 0) write (u, iostat=ios) cache%v(:, :, 1:n_save, :)
       end if
     end if
     close (u)
@@ -284,7 +395,7 @@ contains
     character(len=8) :: magic
     character(len=64) :: file_sha
     integer(int32) :: endian_tag, kv_t, n_lay32, n_kvh32, d_h32, n_used32, n_prompt
-    integer(int64) :: fsize, min_bytes, kv_elem_bytes
+    integer(int64) :: fsize, min_bytes, kv_elem_bytes, head_tok_bytes
     integer :: u, ios
     logical :: ex
 
@@ -331,14 +442,21 @@ contains
       status = ft_status_err(FT_ERR_LIMIT, "KV snapshot exceeds active context length")
       return
     end if
-    if (cache%kv_type == FT_KV_F16) then
-      kv_elem_bytes = 4_int64 ! 2B K + 2B V
+    if (cache%kv_type == FT_KV_Q8_0) then
+      head_tok_bytes = 2_int64 * (int(cache%d_h, int64) + 2_int64 * int(cache%n_q8_blocks, int64))
+      min_bytes = 96_int64 + 4_int64 * int(n_prompt, int64) + &
+                  head_tok_bytes * int(cache%n_kv_heads, int64) * &
+                  int(n_used32, int64) * int(cache%n_layers, int64)
     else
-      kv_elem_bytes = 8_int64 ! 4B K + 4B V
+      if (cache%kv_type == FT_KV_F16) then
+        kv_elem_bytes = 4_int64 ! 2B K + 2B V
+      else
+        kv_elem_bytes = 8_int64 ! 4B K + 4B V
+      end if
+      min_bytes = 96_int64 + 4_int64 * int(n_prompt, int64) + &
+                  kv_elem_bytes * int(cache%d_h, int64) * int(cache%n_kv_heads, int64) * &
+                  int(n_used32, int64) * int(cache%n_layers, int64)
     end if
-    min_bytes = 96_int64 + 4_int64 * int(n_prompt, int64) + &
-                kv_elem_bytes * int(cache%d_h, int64) * int(cache%n_kv_heads, int64) * &
-                int(n_used32, int64) * int(cache%n_layers, int64)
     if (fsize < min_bytes) then
       close (u)
       status = ft_status_err(FT_ERR_IO, "KV snapshot truncated relative to header counts")
@@ -357,10 +475,31 @@ contains
 
     call ft_kv_cache_reset(cache)
     if (n_used32 > 0_int32) then
-      if (cache%kv_type == FT_KV_F16) then
+      if (cache%kv_type == FT_KV_Q8_0) then
+        if (.not. allocated(cache%k_q8) .or. .not. allocated(cache%v_q8) .or. &
+            .not. allocated(cache%k_q8_sc) .or. .not. allocated(cache%v_q8_sc)) then
+          close (u)
+          status = ft_status_err(FT_ERR_INVALID_ARG, "Q8_0 KV cache buffers not allocated")
+          return
+        end if
+        read (u, iostat=ios) cache%k_q8(:, :, 1:n_used32, :)
+        if (ios == 0) read (u, iostat=ios) cache%v_q8(:, :, 1:n_used32, :)
+        if (ios == 0) read (u, iostat=ios) cache%k_q8_sc(:, :, 1:n_used32, :)
+        if (ios == 0) read (u, iostat=ios) cache%v_q8_sc(:, :, 1:n_used32, :)
+      else if (cache%kv_type == FT_KV_F16) then
+        if (.not. allocated(cache%k_f16) .or. .not. allocated(cache%v_f16)) then
+          close (u)
+          status = ft_status_err(FT_ERR_INVALID_ARG, "F16 KV cache buffers not allocated")
+          return
+        end if
         read (u, iostat=ios) cache%k_f16(:, :, 1:n_used32, :)
         if (ios == 0) read (u, iostat=ios) cache%v_f16(:, :, 1:n_used32, :)
       else
+        if (.not. allocated(cache%k) .or. .not. allocated(cache%v)) then
+          close (u)
+          status = ft_status_err(FT_ERR_INVALID_ARG, "F32 KV cache buffers not allocated")
+          return
+        end if
         read (u, iostat=ios) cache%k(:, :, 1:n_used32, :)
         if (ios == 0) read (u, iostat=ios) cache%v(:, :, 1:n_used32, :)
       end if
@@ -435,7 +574,6 @@ contains
     type(ft_status_t), intent(out) :: status
     character(len=64) :: key_hex
     character(len=:), allocatable :: fpath
-    type(ft_kv_cache_t) :: view_meta
     integer :: n_p
 
     n_p = min(n_prefix, min(size(prompt_ids), cache%n_used))
@@ -446,14 +584,9 @@ contains
     call ft_kv_radix_key(model_sha256, cache%kv_type, prompt_ids, n_p, key_hex)
     fpath = trim(cache_dir) // "/" // key_hex(1:32) // ".ftkv"
 
-    ! Save exact prefix slice 1:n_p without mutating caller's cache%n_used
-    if (n_p == cache%n_used) then
-      call ft_kv_cache_save(fpath, cache, model_sha256, prompt_ids(1:n_p), status)
-    else
-      view_meta = cache
-      view_meta%n_used = n_p
-      call ft_kv_cache_save(fpath, view_meta, model_sha256, prompt_ids(1:n_p), status)
-    end if
+    ! Zero-copy prefix save via n_used_override
+    call ft_kv_cache_save(fpath, cache, model_sha256, prompt_ids(1:n_p), status, &
+                          n_used_override=n_p)
   end subroutine ft_kv_radix_save
 
   !> Probe cache_dir for the longest content-addressed SHA3-256 prefix matching

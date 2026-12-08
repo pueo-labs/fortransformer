@@ -127,6 +127,7 @@ contains
     real(real32) :: inv_sqrt_d, vmax, inv_sum, v, prod
     real(real64) :: acc, sum_d
 
+    if (n_pos <= 0 .or. n_heads <= 0 .or. n_kv_heads <= 0 .or. d_h <= 0) return
     t0 = 1
     if (present(win_start)) t0 = max(1, min(n_pos, win_start))
     n_win = n_pos - t0 + 1

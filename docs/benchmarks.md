@@ -199,6 +199,9 @@ nsys profile --trace=cuda --stats=true -o /tmp/spike_cpu_nsys /tmp/spike_cpu
 | Wave 8 end-to-end T3 `ref` vs `opt` max logit diff | `1.460E-06` (Llama), `1.788E-06` (Qwen2), `1.431E-06` (Q4_K_M) | `< 1.0E-03` (T3) |
 | Wave 9 & 15 `do concurrent` vs `opt` (all 9 formats + GQA + batched prefill) | `0` bit differences (T0 bit-identical across 1T, 4T, and 16T) | T0 exact |
 | Wave 15 fused `RMSNorm+quant` & `RoPE+KV-store` vs ref (`test_wave15_perf`) | `0` bit differences (T0); F2018 `asynchronous="yes"` stream I/O PASS | T0 exact |
+| Wave 17 `Q8_0` KV cache (`FT_KV_Q8_0`) offline & live `Qwen3-0.6B-Q8_0` | `3.76x` KV byte reduction (`d_h=128`); `Qwen3-0.6B` PPL `17.9386 -> 18.0895` (`+0.8%`), exact `43.48%` top-1 / `73.91%` top-5 | T0 snapshot / exact top-1 |
+| Wave 17 `imatrix` activation outlier calibration (`Qwen3-0.6B-Q8_0`) | Detected `31.76x` massive activation outlier on channel `#36` (`rms=1387.3`, layers 3-27) | finite `real64` |
+| Wave 17 draft-free `--lookup` self-speculative decode (`stories15M-q8_0`) | Byte-for-byte identical to greedy baseline (`diff -u` empty) | exact greedy match |
 | Wave 9 `coarray_tp_spike` (`-fcoarray=single`) | `0.1829 ms` dc vs `0.1832 ms` coarray, `max\|diff\| = 0.000E+00` | `< 1.0E-05` |
 | Wave 11 `xoshiro128**` 10^6 checksums | `XOR=6769285`, `SUM=2148380728420541` | exact C reference |
 | Wave 12 `ft_exp_portable` max error (100k points) | `1 ulp` across `[-87.5, +88.5]` | `<= 1 ulp` |
