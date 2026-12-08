@@ -88,9 +88,52 @@ jobs:
           name: fortransformer-macos-arm64
           path: dist/
 
+  build-windows:
+    name: Build Windows x86_64 release binary
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc-fortran
+            mingw-w64-ucrt-x86_64-binutils
+
+      - uses: fortran-lang/setup-fpm@5659ecca26f004e0f3cb178692869f61afdbb2d9 # v12
+        with:
+          fpm-version: latest
+          github-token: ${{ github.token }}
+
+      - name: Build and verify release binary
+        shell: bash
+        run: |
+          gfortran --version | head -n 1
+          fpm --version | head -n 2
+          fpm test
+          rm -rf build
+          fpm build --profile release --link-flag "-static -static-libgfortran -static-libgcc"
+          mkdir -p dist
+          bin=$(find build -type f -name fortransformer.exe | head -n 1)
+          test -n "$bin"
+          cp "$bin" dist/fortransformer-windows-x86_64.exe
+          ./dist/fortransformer-windows-x86_64.exe --version
+          ./dist/fortransformer-windows-x86_64.exe doctor
+          (cd dist && sha256sum fortransformer-windows-x86_64.exe > fortransformer-windows-x86_64.exe.sha256)
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fortransformer-windows-x86_64
+          path: dist/
+
   publish:
     name: Publish release checksums and binaries
-    needs: [build-linux, build-macos]
+    needs: [build-linux, build-macos, build-windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -108,12 +151,17 @@ jobs:
         shell: bash
         run: |
           cd artifacts
-          cat fortransformer-linux-x86_64.sha256 fortransformer-macos-arm64.sha256 > SHA256SUMS.txt
+          cat \
+            fortransformer-linux-x86_64.sha256 \
+            fortransformer-macos-arm64.sha256 \
+            fortransformer-windows-x86_64.exe.sha256 \
+            > SHA256SUMS.txt
           cat SHA256SUMS.txt
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" --clobber \
               fortransformer-linux-x86_64 \
               fortransformer-macos-arm64 \
+              fortransformer-windows-x86_64.exe \
               SHA256SUMS.txt
           else
             prerelease_flag=""
@@ -126,5 +174,6 @@ jobs:
               $prerelease_flag \
               fortransformer-linux-x86_64 \
               fortransformer-macos-arm64 \
+              fortransformer-windows-x86_64.exe \
               SHA256SUMS.txt
           fi

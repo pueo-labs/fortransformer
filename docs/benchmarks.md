@@ -182,10 +182,15 @@ nsys profile --trace=cuda --stats=true -o /tmp/spike_cpu_nsys /tmp/spike_cpu
 **Unchanged full-engine `src/` compilation findings under `nvfortran 26.3-0 -stdpar=gpu -gpu=cc89,mem:managed`:**
 - **24 of 25 core engine modules in the dependency order ahead of `ft_kernels_par.f90` compiled cleanly with zero errors** (out of 38 total `src/` modules).
 - In `src/kernels/ft_kernels_par.f90`, all four F32 `do concurrent` routines (`ft_matvec_f32_dc`, `ft_matvec_qkv_f32_dc`, `ft_matvec_gate_up_f32_dc`, `ft_repack_w_gpu_f32`) plus the same-module pure helper `reduce8_tree` automatically lowered to NVIDIA RTX 4090 CUDA kernels (`blockidx%x`, CUDA shared memory) with zero directives.
-- Three compiler limitations prevented automatic GPU offload of the quantized and cross-module attention `do concurrent` loops in unchanged `ft_kernels_par.f90` (recorded verbatim per Issue #13 without bending the source):
-  1. `NVFORTRAN-S-1074-Procedure call in Do Concurrent is not supported yet` on cross-module `pure` function calls (`ft_f16_decode_bytes`, `ft_bf16_decode_bytes`, `ft_v_expf_sse2_ref`, `ft_f16_bits_to_f32_fast`); `nvfortran 26.3` generates `implicit acc routine seq` only for same-module pure routines.
+- Three compiler limitations prevented automatic GPU offload of the quantized and cross-module attention `do concurrent` loops in the original Wave 16 `ft_kernels_par.f90` (recorded verbatim per Issue #13):
+  1. `NVFORTRAN-S-1074-Procedure call in Do Concurrent is not supported yet` on cross-module `pure` function calls (`ft_f16_decode_bytes`, `ft_bf16_decode_bytes`, `ft_v_expf_sse2_ref`, `ft_f16_bits_to_f32_fast`, `ft_decode_u32`); `nvfortran 26.3` generates `implicit acc routine seq` only for same-module pure routines.
   2. `NVFORTRAN-S-1058-Call to Compiler runtime function not supported - pgf90_int1` on `int(..., int8)` conversions inside `Q4_K`/`Q5_K`/`Q6_K` `do concurrent` loops.
   3. `NVFORTRAN-F-0000-Internal compiler error. gen_llvm_expr(): unknown opcode (ft_kernels_par.f90: 796)` in `ft_matvec_f32_gpu_dc`.
+- **Wave 20 pure-Fortran 2018 GPU-offload purity refactoring (Issues #13, #14, #15):** All three compiler blockers above have now been eliminated in unchanged standard Fortran 2018 (zero directives, zero C, zero vendor extensions) and locked in by an offline static purity gate in `test/test_par_dc.f90`:
+  1. Added self-contained same-module pure arithmetic helpers in `ft_kernels_par.f90` (`ft_f16_bits_to_f32_dc` using pure bit shifts with zero static LUT and zero `scale()`/`ldexpf` calls, verified bit-exact over all 65,536 binary16 patterns; `f16_decode_bytes_dc`, `bf16_decode_bytes_dc`, `decode_u32_dc`, and `v_expf_sse2_dc`), plus removed `ieee_is_finite` from `ft_deltanet_step_dc`. Zero cross-module procedure calls remain inside any `do concurrent` loop.
+  2. Replaced `integer(int8)` scratch tiles and `int(..., int8)` narrowing inside all `Q4_K`/`Q5_K`/`Q6_K` `do concurrent` loops and `row_dot_quant_any` with fused zero-tile nibble unpacking (controlled `flang 23` 16T A/B: `65.56 ms` fused zero-tile vs `65.63 ms` `int8` tile vs `85.89 ms` `int32` tile), eliminating `pgf90_int1` and per-thread GPU local-memory scratch arrays while preserving peak AVX2 throughput and T0 bit-identity.
+  3. Refactored `ft_matvec_f32_gpu_dc` from a dynamically indexed local array `a(0:7)` to 8 explicit scalar accumulators `a0..a7` with a `select case (r)` remainder (eliminating GPU local-memory array spill and dynamic GEP lowering while staying T0 bit-identical across all remainders `0..7`).
+  - *Re-verification status:* Full-engine compilation on `nvfortran`, `amdflang`, and `ifx` GPU targets awaits live vendor compiler hardware runs; no GPU execution beyond the Wave 16 RTX 4090 F32 spike is claimed until measured.
 
 ## 3. Live CI offline baseline (GCC 16.2.0 & LLVM flang 23.1.7)
 
@@ -230,14 +235,14 @@ Note on GCC 16 coarrays (Issue #9): tested live with `gfortran 16.2.0` (`conda-f
 ### GPU offload spikes from unchanged Fortran 2018 (Issues #13, #14, #15)
 
 ```sh
-# NVIDIA GPU (nvfortran, Issue #13):
-nvfortran -stdpar=gpu -gpu=mem:managed -O3 docs/spikes/gpu_offload_spike.f90 -o gpu_offload_spike
+# NVIDIA GPU (nvfortran 26.3+, Issue #13):
+nvfortran -O3 -Mnofma -stdpar=gpu -gpu=cc89,mem:managed docs/spikes/gpu_offload_spike.f90 -o gpu_offload_spike
 
-# AMD GPU (amdflang, Issue #14):
-amdflang -fopenmp -fdo-concurrent-to-openmp=device --offload-arch=<gfx> -O3 docs/spikes/gpu_offload_spike.f90 -o gpu_offload_spike
+# AMD GPU (amdflang AFAR 24.4.0+, Issue #14; add -fopenmp-force-usm & HSA_XNACK=1 on MI250X/MI300A):
+amdflang -O3 -fopenmp -fdo-concurrent-to-openmp=device --offload-arch=<gfx> docs/spikes/gpu_offload_spike.f90 -o gpu_offload_spike
 
-# Intel GPU (ifx, Issue #15):
-ifx -fiopenmp -fopenmp-targets=spir64 -fopenmp-target-do-concurrent -O3 docs/spikes/gpu_offload_spike.f90 -o gpu_offload_spike
+# Intel GPU (ifx 2026.2+, Issue #15):
+ifx -O3 -fiopenmp -fopenmp-targets=spir64 -fopenmp-target-do-concurrent docs/spikes/gpu_offload_spike.f90 -o gpu_offload_spike
 ```
 
 ### Pinned Linux `llama.cpp` R2 parity verification
