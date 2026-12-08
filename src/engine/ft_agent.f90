@@ -10,6 +10,7 @@ module ft_agent
                        FT_ERR_INVALID_ARG, FT_ERR_FORMAT, FT_ERR_LIMIT, FT_ERR_IO
   use ft_gguf, only: ft_gguf_info_t, ft_gguf_inspect, ft_gguf_free, ft_gguf_get_string
   use ft_sha256, only: ft_sha256_file
+  use ft_sci_tools, only: ft_sci_integrate_str, ft_sci_solve_str, ft_sci_fft_str, ft_sci_units_str
   use ft_tokenizer, only: ft_tokenizer_t, ft_tokenizer_encode, ft_tokenizer_detokenize
   use ft_chat, only: FT_CHAT_AUTO, ft_chat_msg_t, ft_chat_detect_template, &
                      ft_chat_format_tokens
@@ -339,6 +340,7 @@ contains
     integer :: start_p, ios
     real(real64) :: arg_v
     character(len=:), allocatable :: ident
+    logical :: has_lparen
 
     val = 0.0_real64
     if (depth > CALC_MAX_DEPTH) then
@@ -356,7 +358,11 @@ contains
       call parse_expr(s, pos, depth + 1, val, st)
       if (.not. ft_is_ok(st)) return
       call skip_ws(s, pos)
-      if (pos > len(s) .or. s(pos:pos) /= ')') then
+      if (pos > len(s)) then
+        st = ft_status_err(FT_ERR_FORMAT, "missing closing parenthesis")
+        return
+      end if
+      if (s(pos:pos) /= ')') then
         st = ft_status_err(FT_ERR_FORMAT, "missing closing parenthesis")
         return
       end if
@@ -372,12 +378,18 @@ contains
       end do
       ident = to_lower_ascii(s(start_p:pos - 1))
       call skip_ws(s, pos)
-      if (pos <= len(s) .and. s(pos:pos) == '(') then
+      has_lparen = .false.
+      if (pos <= len(s)) has_lparen = (s(pos:pos) == '(')
+      if (has_lparen) then
         pos = pos + 1
         call parse_expr(s, pos, depth + 1, arg_v, st)
         if (.not. ft_is_ok(st)) return
         call skip_ws(s, pos)
-        if (pos > len(s) .or. s(pos:pos) /= ')') then
+        if (pos > len(s)) then
+          st = ft_status_err(FT_ERR_FORMAT, "missing ')' after function argument")
+          return
+        end if
+        if (s(pos:pos) /= ')') then
           st = ft_status_err(FT_ERR_FORMAT, "missing ')' after function argument")
           return
         end if
@@ -856,6 +868,38 @@ contains
       end if
       write (num_buf, '(g0.15)') val
       result_text = trim(adjustl(num_buf))
+      ok = .true.
+
+    case ("integrate")
+      call ft_sci_integrate_str(call_in%arg_expr, result_text, st)
+      if (.not. ft_is_ok(st)) then
+        result_text = "error: " // st%message
+        return
+      end if
+      ok = .true.
+
+    case ("solve", "solve_linear")
+      call ft_sci_solve_str(call_in%arg_expr, result_text, st)
+      if (.not. ft_is_ok(st)) then
+        result_text = "error: " // st%message
+        return
+      end if
+      ok = .true.
+
+    case ("fft")
+      call ft_sci_fft_str(call_in%arg_expr, result_text, st)
+      if (.not. ft_is_ok(st)) then
+        result_text = "error: " // st%message
+        return
+      end if
+      ok = .true.
+
+    case ("units", "convert_units")
+      call ft_sci_units_str(call_in%arg_expr, result_text, st)
+      if (.not. ft_is_ok(st)) then
+        result_text = "error: " // st%message
+        return
+      end if
       ok = .true.
 
     case ("token_count")

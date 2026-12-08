@@ -190,6 +190,18 @@ Pushed 100% standard Fortran 2018 to its practical CPU ceiling while keeping T0/
 
 **Done:** All 28 offline test suites pass (`gfortran 16` default/strict/reference/ASan+UBSan and `flang 23` 4T, zero array temporaries); live `flang 23` 16T benchmarks lifted `Q4_K_M` `pp32` by `2.35x - 3.00x` (`Qwen3-0.6B` `48.6 tok/s`, `Qwen3-1.7B` `23.0 tok/s`, `OLMo-2-1B` `24.5 tok/s`, `SmolLM3-3B` `11.1 tok/s`, `OLMoE-1B-7B` `21.5 tok/s`) and `tg32` by `1.24x - 2.01x` (`Qwen3-0.6B` `28.7 tok/s`, `OLMoE-1B-7B` `17.9 tok/s`), with 32/32 exact greedy parity on `Qwen3-0.6B-Q4_K_M` (full tables and receipts in [docs/benchmarks.md](docs/benchmarks.md)).
 
+## Wave 16: Post-Quantum FIPS 205 Signatures, Scientific Tool Pack, Radix KV Cache, Namelist Decoding, and RTX 4090 Spike (done)
+
+Extended the 100% standard Fortran 2018 ecosystem with post-quantum cryptographic provenance, scientific numerical tools, persistent prefix caching, Fortran-native constrained output, and live NVIDIA GPU offload measurements:
+
+- **NIST FIPS 205 `SLH-DSA-SHAKE-128f` signatures (`src/core/ft_slh_dsa.f90`):** Pure-Fortran stateless hash-based post-quantum digital signatures (`PK=32 B`, `SK=64 B`, `SIG=17,088 B`, FIPS 205 Algorithms 1-24 over `SHAKE256`) with CLI `sign` and `verify` subcommands for GGUF weights and receipts. Verified byte-for-byte against an independent Python FIPS 205 reference (`PK = 23af6491dffad4b2fdf35249a5694e2ac4997d78465287e48e9989b7c259ab26`) with tamper detection across message, context, FORS/HT signature bytes, and public key.
+- **Native Scientific Numerical Tool Pack (`src/core/ft_sci_tools.f90`):** Pure-Fortran `real64` `integrate` (adaptive Simpson quadrature), `solve` (Gaussian elimination with partial pivoting and backward residual), `fft` (radix-2 Cooley-Tukey FFT with Parseval check), and `units` (SI/engineering dimensional converter), wired into both the `agent` ReAct loop and the `mcp` JSON-RPC 2.0 tool server.
+- **Content-addressed `SHA3-256` Radix KV-Prefix Cache (`src/engine/ft_kv_cache.f90`, `--kv-dir`):** Automatic longest-prefix lookup and persistent disk caching keyed by `SHA3-256(model_id || token_prefix)` with T0 bit-identical logits on warm prefix reuse.
+- **Fortran `&namelist ... /` Constrained Decoding (`src/engine/ft_constrained.f90`, `--namelist`):** Logit-level finite-state machine restricting generated output directly to valid Fortran namelist input blocks for scientific simulation drivers.
+- **Wave 10 NVIDIA RTX 4090 GPU Offload Spike (`docs/spikes/gpu_offload_spike.f90`, Issue #13):** Measured live with `nvfortran 26.3-0 -stdpar=gpu -gpu=cc89,mem:managed` and Nsight Systems (`nsys`) on RTX 4090: all 4 F32 `do concurrent` spike kernels + 4 F32 engine kernels in `ft_kernels_par.f90` offloaded cleanly (`2.10x` kernel speedup from coalesced `W_gpu(n_out,n_in)` layout, T0 `0` bit diffs under `-Mnofma`, `cos=2/sin=2/exp=1` max ULP), and the 3 exact `nvfortran 26.3` compiler blockers on quantized/cross-module `do concurrent` loops are documented in [docs/benchmarks.md](docs/benchmarks.md) and #13.
+
+**Done:** All 29 offline test suites pass across `gfortran 16` (`default`, `strict`, `reference`, `release -Werror=array-temporaries`, ASan/UBSan + `-fcheck=all`) and `samples/maintenance_extract`.
+
 ## Open items
 
 - **Compiler floor for parallel work.** The scaffold builds with gfortran 14, but `do concurrent` locality specifiers need gfortran 15 or newer. Decide the minimum version when Wave 9 starts.

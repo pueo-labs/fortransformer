@@ -27,15 +27,19 @@ fpm build --profile release
 fpm build --compiler flang --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host"
 ```
 
-### Inspect a GGUF file and verify SHA-256, CNSA 2.0 SHA-512, and FIPS 202 SHA3-512 digests
+### Inspect a GGUF file, verify hashes, and sign/verify with NIST FIPS 205 SLH-DSA
 
 ```sh
 fortransformer info --sha256 --sha512 --sha3-512 /path/to/model.gguf
 fortransformer info --split /path/to/model-00001-of-00004.gguf
 fortransformer models --sha3-512 /path/to/models/*.gguf
+
+# Post-quantum FIPS 205 SLH-DSA-SHAKE-128f detached signature for any file or GGUF model:
+fortransformer sign --passphrase "your-secret-seed" /path/to/model.gguf /path/to/model.gguf.slhdsa
+fortransformer verify /path/to/model.gguf /path/to/model.gguf.slhdsa
 ```
 
-### Stream generation, save/resume KV snapshots, and chat interactively
+### Stream generation, save/resume KV snapshots, radix prefix cache, and chat interactively
 
 ```sh
 # Live token streaming with auto-detected chat template and TTFT/pp/tg telemetry:
@@ -44,6 +48,9 @@ fortransformer run --par --chat auto --no-think --temp 0 /path/to/model.gguf "Ex
 # Save a SHA-256-verified binary KV prefix snapshot (FTKV0001), then resume with instant TTFT:
 fortransformer run --par --save-kv prefix.ftkv --max-tokens 16 /path/to/model.gguf "Long system prompt..."
 fortransformer run --par --load-kv prefix.ftkv --max-tokens 32 /path/to/model.gguf "Long system prompt... Follow-up question:"
+
+# Content-addressed SHA3-256 on-disk radix KV-prefix cache (auto-reuses longest cached prompt prefix):
+fortransformer run --par --kv-dir ./kv_cache --max-tokens 32 /path/to/model.gguf "Shared system prompt... Question:"
 
 # Multi-turn interactive chat with live KV prefix reuse and slash commands
 # (/help, /reset, /stats, /kv, /temp, /system, /save, /quit):
@@ -84,15 +91,16 @@ fortransformer doctor
 ### Pure-Fortran Agentic, Context-Engineering, Ontology, and Protocol Ecosystem
 
 ```sh
-# Multi-step ReAct agent loop with sandboxed local tools (calculator, token_count,
-# memory_store, memory_recall, read_file, model_info), discrete epoch compaction,
-# head+tail tool output capping, and KV prefix reuse across tool turns:
+# Multi-step ReAct agent loop with sandboxed local tools (calculator, integrate,
+# solve, fft, units, token_count, memory_store, memory_recall, read_file, model_info),
+# discrete epoch compaction, head+tail tool output capping, and KV prefix reuse:
 fortransformer agent --par --no-think --ctx 2048 /path/to/model.gguf \
-  "Use the calculator tool to compute sqrt(1957^2 + 2026^2) and explain the years."
+  "Use the integrate tool to compute sin(x) from 0 to 3.141592653589793."
 
-# Logit-level constrained decoding (exact closed-set enum scoring & JSON-object FSM):
+# Logit-level constrained decoding (closed-set enum, JSON-object FSM, Fortran &namelist FSM):
 fortransformer run --par --choices "Paris,London,Berlin,Tokyo" --json /path/to/model.gguf "The capital of France is "
 fortransformer run --par --json-object --max-tokens 64 /path/to/model.gguf "Return JSON: "
+fortransformer run --par --namelist --max-tokens 64 /path/to/model.gguf "Return Fortran namelist: "
 
 # Isolated-context Planner -> Executor -> Verifier blackboard bot team (+ Markdown trace):
 fortransformer team --par --no-think --max-rounds 2 --trace-md trace.md /path/to/model.gguf \
@@ -113,10 +121,11 @@ fortransformer a2a --serve [/path/to/model.gguf]
 ### Complete CLI Flag Reference
 
 - `info [--split] [--sha256] [--sha512] [--sha3-512] [--json] <model.gguf>`
+- `sign [--passphrase S] [--context S] <file> <sig.slhdsa>` / `verify [--context S] <file> <sig.slhdsa>`
 - `models [--sha256|--sha512|--sha3-512] <model1.gguf> [model2.gguf ...]`
 - `tokenize [--bos|--no-bos] [--special] [--ids|--count] [--file] <model.gguf> <text|file>`
 - `tokenize --decode [--special] <model.gguf> <id1,id2,...>` / `tokenize --vocab <model.gguf> <id|substring>`
-- `run [--max-tokens N] [--ctx C] [--temp T] [--top-k K] [--top-p P] [--min-p M] [--repeat-penalty R] [--presence-penalty P] [--frequency-penalty F] [--seed S] [--gumbel] [--draft M] [--draft-k K] [--choices A,B,C] [--json-object] [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--stop S] [--save-kv F] [--load-kv F] [--kv-f16] [--opt|--par] [--deterministic] [--plain|--json] <model.gguf> <prompt>`
+- `run [--max-tokens N] [--ctx C] [--temp T] [--top-k K] [--top-p P] [--min-p M] [--repeat-penalty R] [--presence-penalty P] [--frequency-penalty F] [--seed S] [--gumbel] [--draft M] [--draft-k K] [--choices A,B,C] [--json-object] [--namelist] [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--stop S] [--save-kv F] [--load-kv F] [--kv-dir DIR] [--kv-f16] [--opt|--par] [--deterministic] [--plain|--json] <model.gguf> <prompt>`
 - `chat [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--ctx C] [--temp T] [--seed S] [--kv-f16] [--opt|--par] [--plain] <model.gguf>`
 - `bench [--pp N] [--tg M] [--reps R] [--kv-f16] [--opt|--par|--compare] <model.gguf>`
 - `ppl`, `probs [--top-k K] [--logit-lens]`, `embed [--pooling last|mean]`, `diff`, `attn [--layer L] [--head H]`, `eval [--suite FILE]`, `doctor`

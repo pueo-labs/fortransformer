@@ -9,6 +9,7 @@ module ft_mcp
   use ft_status, only: ft_status_t, ft_status_ok, ft_is_ok
   use ft_gguf, only: ft_gguf_info_t, ft_gguf_inspect, ft_gguf_free, ft_gguf_get_string
   use ft_sha256, only: ft_compiler_version_str, ft_sha256_file
+  use ft_sci_tools, only: ft_sci_integrate_str, ft_sci_solve_str, ft_sci_fft_str, ft_sci_units_str
   use ft_f16, only: ft_f16_lut_ready
   use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_reset
   use ft_model, only: ft_model_t, ft_workspace_t
@@ -199,6 +200,14 @@ contains
     out = '{"tools":[' // &
       '{"name":"calculator","description":"Exact IEEE 754 real64 Fortran scientific calculator",' // &
       '"inputSchema":{"type":"object","properties":{"expr":{"type":"string"}},"required":["expr"]}},' // &
+      '{"name":"integrate","description":"Adaptive Simpson real64 quadrature: expr ; a ; b",' // &
+      '"inputSchema":{"type":"object","properties":{"expr":{"type":"string"}},"required":["expr"]}},' // &
+      '{"name":"solve","description":"Dense real64 linear system solver Ax=b with residual: a11,a12;a21,a22 | b1,b2",' // &
+      '"inputSchema":{"type":"object","properties":{"expr":{"type":"string"}},"required":["expr"]}},' // &
+      '{"name":"fft","description":"Radix-2 Cooley-Tukey real64 FFT power spectrum & Parseval energy",' // &
+      '"inputSchema":{"type":"object","properties":{"expr":{"type":"string"}},"required":["expr"]}},' // &
+      '{"name":"units","description":"SI and engineering dimensional unit converter: value from_unit to_unit",' // &
+      '"inputSchema":{"type":"object","properties":{"expr":{"type":"string"}},"required":["expr"]}},' // &
       '{"name":"gguf_info","description":"Inspect a local GGUF v3 file header and SHA-256 digest",' // &
       '"inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}},' // &
       '{"name":"tokenize","description":"Tokenize text using the active loaded GGUF model",' // &
@@ -388,6 +397,58 @@ contains
           reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
         else
           reply = mcp_ok_envelope(id_raw, mcp_tool_result(ft_json_real64(cval), .false.))
+        end if
+
+      case ("integrate")
+        call extract_json_str(s, "expr", arg_expr, fnd)
+        if (.not. fnd) then
+          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: missing expr", .true.))
+          return
+        end if
+        call ft_sci_integrate_str(arg_expr, out_txt, st)
+        if (.not. ft_is_ok(st)) then
+          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
+        else
+          reply = mcp_ok_envelope(id_raw, mcp_tool_result(out_txt, .false.))
+        end if
+
+      case ("solve")
+        call extract_json_str(s, "expr", arg_expr, fnd)
+        if (.not. fnd) then
+          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: missing expr", .true.))
+          return
+        end if
+        call ft_sci_solve_str(arg_expr, out_txt, st)
+        if (.not. ft_is_ok(st)) then
+          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
+        else
+          reply = mcp_ok_envelope(id_raw, mcp_tool_result(out_txt, .false.))
+        end if
+
+      case ("fft")
+        call extract_json_str(s, "expr", arg_expr, fnd)
+        if (.not. fnd) then
+          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: missing expr", .true.))
+          return
+        end if
+        call ft_sci_fft_str(arg_expr, out_txt, st)
+        if (.not. ft_is_ok(st)) then
+          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
+        else
+          reply = mcp_ok_envelope(id_raw, mcp_tool_result(out_txt, .false.))
+        end if
+
+      case ("units")
+        call extract_json_str(s, "expr", arg_expr, fnd)
+        if (.not. fnd) then
+          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: missing expr", .true.))
+          return
+        end if
+        call ft_sci_units_str(arg_expr, out_txt, st)
+        if (.not. ft_is_ok(st)) then
+          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
+        else
+          reply = mcp_ok_envelope(id_raw, mcp_tool_result(out_txt, .false.))
         end if
 
       case ("gguf_info")

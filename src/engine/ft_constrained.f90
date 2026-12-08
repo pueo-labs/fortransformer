@@ -18,9 +18,11 @@ module ft_constrained
   implicit none
   private
 
-  public :: ft_choice_result_t, ft_json_fsm_t
+  public :: ft_choice_result_t, ft_json_fsm_t, ft_nml_fsm_t
   public :: ft_json_fsm_init, ft_json_fsm_can_accept, ft_json_fsm_step, ft_json_fsm_is_done
-  public :: ft_generate_choices_constrained, ft_generate_json_constrained
+  public :: ft_nml_fsm_init, ft_nml_fsm_can_accept, ft_nml_fsm_step, ft_nml_fsm_is_done
+  public :: ft_generate_choices_constrained, ft_generate_json_constrained, &
+            ft_generate_namelist_constrained
 
   ! JSON-object structural FSM states
   integer, parameter :: JS_EXPECT_LBRACE = 0
@@ -29,6 +31,14 @@ module ft_constrained
   integer, parameter :: JS_IN_ESCAPE     = 3
   integer, parameter :: JS_DONE          = 4
 
+  ! Fortran &namelist ... / structural FSM states
+  integer, parameter :: NM_EXPECT_AMP    = 0
+  integer, parameter :: NM_GROUP_NAME    = 1
+  integer, parameter :: NM_BODY          = 2
+  integer, parameter :: NM_IN_SQUOTE     = 3
+  integer, parameter :: NM_IN_DQUOTE     = 4
+  integer, parameter :: NM_DONE          = 5
+
   type :: ft_json_fsm_t
     integer :: state = JS_EXPECT_LBRACE
     integer :: brace_depth = 0
@@ -36,6 +46,13 @@ module ft_constrained
     integer :: chars_seen = 0
     integer :: max_chars = 4096
   end type ft_json_fsm_t
+
+  type :: ft_nml_fsm_t
+    integer :: state = NM_EXPECT_AMP
+    integer :: group_len = 0
+    integer :: chars_seen = 0
+    integer :: max_chars = 4096
+  end type ft_nml_fsm_t
 
   type :: ft_choice_result_t
     integer :: chosen_idx = 0
@@ -431,5 +448,253 @@ contains
     deallocate (buf, masked)
     status = ft_status_ok()
   end subroutine ft_generate_json_constrained
+
+  ! ============================================================================
+  ! Wave 16: Fortran &namelist ... / Logit-Level Constrained Decoding FSM
+  ! ============================================================================
+
+  pure subroutine ft_nml_fsm_init(fsm, max_chars)
+    type(ft_nml_fsm_t), intent(out) :: fsm
+    integer, intent(in), optional :: max_chars
+
+    fsm%state = NM_EXPECT_AMP
+    fsm%group_len = 0
+    fsm%chars_seen = 0
+    fsm%max_chars = 4096
+    if (present(max_chars)) fsm%max_chars = max(32, max_chars)
+  end subroutine ft_nml_fsm_init
+
+  pure logical function ft_nml_fsm_is_done(fsm) result(done)
+    type(ft_nml_fsm_t), intent(in) :: fsm
+    done = (fsm%state == NM_DONE)
+  end function ft_nml_fsm_is_done
+
+  pure logical function is_nml_alpha(ch) result(ok)
+    character(len=1), intent(in) :: ch
+    ok = ((ch >= 'a' .and. ch <= 'z') .or. (ch >= 'A' .and. ch <= 'Z'))
+  end function is_nml_alpha
+
+  pure logical function is_nml_ident(ch) result(ok)
+    character(len=1), intent(in) :: ch
+    ok = (is_nml_alpha(ch) .or. (ch >= '0' .and. ch <= '9') .or. ch == '_')
+  end function is_nml_ident
+
+  pure subroutine ft_nml_fsm_can_accept(fsm, piece, ok, next_fsm)
+    type(ft_nml_fsm_t), intent(in) :: fsm
+    character(len=*), intent(in) :: piece
+    logical, intent(out) :: ok
+    type(ft_nml_fsm_t), intent(out) :: next_fsm
+    integer :: i, n, ic
+    character(len=1) :: ch
+
+    next_fsm = fsm
+    ok = .false.
+    n = len(piece)
+    if (n == 0) return
+    if (fsm%chars_seen + n > fsm%max_chars) return
+
+    do i = 1, n
+      ch = piece(i:i)
+      ic = iachar(ch)
+      next_fsm%chars_seen = next_fsm%chars_seen + 1
+
+      select case (next_fsm%state)
+      case (NM_EXPECT_AMP)
+        if (is_ws(ch)) then
+          cycle
+        else if (ch == '&') then
+          next_fsm%state = NM_GROUP_NAME
+          next_fsm%group_len = 0
+        else
+          return
+        end if
+
+      case (NM_GROUP_NAME)
+        if (next_fsm%group_len == 0) then
+          if (is_nml_alpha(ch)) then
+            next_fsm%group_len = 1
+          else
+            return
+          end if
+        else if (is_nml_ident(ch)) then
+          next_fsm%group_len = next_fsm%group_len + 1
+          if (next_fsm%group_len > 63) return
+        else if (is_ws(ch)) then
+          next_fsm%state = NM_BODY
+        else if (ch == '/') then
+          next_fsm%state = NM_DONE
+        else
+          return
+        end if
+
+      case (NM_BODY)
+        if (ch == '/') then
+          next_fsm%state = NM_DONE
+        else if (ch == "'") then
+          next_fsm%state = NM_IN_SQUOTE
+        else if (ch == '"') then
+          next_fsm%state = NM_IN_DQUOTE
+        else if (is_ws(ch) .or. is_nml_ident(ch) .or. ch == '=' .or. ch == ',' .or. &
+                 ch == '.' .or. ch == '+' .or. ch == '-' .or. ch == '(' .or. ch == ')' .or. &
+                 ch == ':') then
+          cycle
+        else
+          return
+        end if
+
+      case (NM_IN_SQUOTE)
+        if (ic < 32) return
+        if (ch == "'") next_fsm%state = NM_BODY
+
+      case (NM_IN_DQUOTE)
+        if (ic < 32) return
+        if (ch == '"') next_fsm%state = NM_BODY
+
+      case (NM_DONE)
+        if (.not. is_ws(ch)) return
+      end select
+    end do
+    ok = .true.
+  end subroutine ft_nml_fsm_can_accept
+
+  pure subroutine ft_nml_fsm_step(fsm, piece, ok)
+    type(ft_nml_fsm_t), intent(inout) :: fsm
+    character(len=*), intent(in) :: piece
+    logical, intent(out) :: ok
+    type(ft_nml_fsm_t) :: nxt
+
+    call ft_nml_fsm_can_accept(fsm, piece, ok, nxt)
+    if (ok) fsm = nxt
+  end subroutine ft_nml_fsm_step
+
+  !> Logit-level Fortran &namelist ... / constrained generation.
+  !> Guarantees syntactically valid Fortran namelist output readable by Fortran read(u, nml=...).
+  subroutine ft_generate_namelist_constrained(model, kv, ws, prompt_ids, max_new_tokens, &
+                                              sampler, rng, gen_ids, out_nml, status, &
+                                              use_opt, use_par, deterministic, gen_stats)
+    type(ft_model_t), intent(in) :: model
+    type(ft_kv_cache_t), intent(inout) :: kv
+    type(ft_workspace_t), intent(inout) :: ws
+    integer(int32), contiguous, intent(in) :: prompt_ids(:)
+    integer, intent(in) :: max_new_tokens
+    type(ft_sampler_params_t), intent(in) :: sampler
+    type(ft_rng_t), intent(inout) :: rng
+    integer(int32), allocatable, intent(out) :: gen_ids(:)
+    character(len=:), allocatable, intent(out) :: out_nml
+    type(ft_status_t), intent(out) :: status
+    logical, intent(in), optional :: use_opt, use_par, deterministic
+    type(ft_gen_stats_t), intent(out), optional :: gen_stats
+
+    integer :: n_p, v_sz, step, produced, tid, n_allowed
+    integer(int32) :: next_id, one_tok(1)
+    integer(int32), allocatable :: buf(:)
+    real(real32), allocatable :: masked(:)
+    character(len=:), allocatable :: ptxt, raw_p
+    type(ft_nml_fsm_t) :: fsm, nxt
+    type(ft_status_t) :: pst
+    type(ft_gen_stats_t) :: gst
+    logical :: ok
+    integer(int64) :: t0, t1, t2, crate
+
+    out_nml = ""
+    n_p = size(prompt_ids)
+    v_sz = model%hp%n_vocab
+    if (n_p <= 0 .or. max_new_tokens <= 0) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "prompt_ids and max_new_tokens must be positive")
+      return
+    end if
+    if (n_p + max_new_tokens > kv%n_ctx) then
+      status = ft_status_err(FT_ERR_LIMIT, "prompt_len + max_new_tokens exceeds active context")
+      return
+    end if
+
+    call system_clock(t0, crate)
+    call ft_prefill_ref(model, kv, ws, prompt_ids, status, &
+                        use_opt=use_opt, use_par=use_par, deterministic=deterministic)
+    call system_clock(t1)
+    if (.not. ft_is_ok(status)) return
+
+    call ft_nml_fsm_init(fsm, max_chars=max(256, max_new_tokens * 16))
+    allocate (buf(max_new_tokens), masked(v_sz))
+    produced = 0
+
+    do step = 1, max_new_tokens
+      n_allowed = 0
+      do tid = 0, v_sz - 1
+        if (ft_tokenizer_is_eog(model%tok, int(tid, int32))) then
+          if (ft_nml_fsm_is_done(fsm)) then
+            masked(tid + 1) = ws%logits(tid + 1)
+            n_allowed = n_allowed + 1
+          else
+            masked(tid + 1) = -huge(1.0_real32)
+          end if
+        else
+          one_tok(1) = int(tid, int32)
+          call ft_tokenizer_detokenize(model%tok, one_tok, ptxt, pst)
+          if (.not. ft_is_ok(pst) .or. len(ptxt) == 0) then
+            call ft_tokenizer_token_text(model%tok, int(tid, int32), raw_p, pst)
+            ptxt = raw_p
+          end if
+          call ft_nml_fsm_can_accept(fsm, ptxt, ok, nxt)
+          if (ok) then
+            masked(tid + 1) = ws%logits(tid + 1)
+            n_allowed = n_allowed + 1
+          else
+            masked(tid + 1) = -huge(1.0_real32)
+          end if
+        end if
+      end do
+
+      if (n_allowed == 0) then
+        deallocate (buf, masked)
+        status = ft_status_err(FT_ERR_FORMAT, "Fortran namelist grammar mask has zero valid tokens")
+        return
+      end if
+
+      call ft_sample_next_token(masked, v_sz, sampler, rng, next_id, status)
+      if (.not. ft_is_ok(status)) then
+        deallocate (buf, masked)
+        return
+      end if
+
+      produced = produced + 1
+      buf(produced) = next_id
+      if (ft_tokenizer_is_eog(model%tok, next_id)) exit
+
+      one_tok(1) = next_id
+      call ft_tokenizer_detokenize(model%tok, one_tok, ptxt, pst)
+      if (.not. ft_is_ok(pst)) ptxt = ""
+      call ft_nml_fsm_step(fsm, ptxt, ok)
+      out_nml = out_nml // ptxt
+
+      if (ft_nml_fsm_is_done(fsm)) exit
+
+      if (step < max_new_tokens) then
+        call ft_forward_token_ref(model, kv, ws, next_id, n_p + step - 1, status, &
+                                  use_opt=use_opt, use_par=use_par, deterministic=deterministic)
+        if (.not. ft_is_ok(status)) then
+          deallocate (buf, masked)
+          return
+        end if
+      end if
+    end do
+
+    call system_clock(t2)
+    gst%n_prompt = n_p
+    gst%n_generated = produced
+    if (crate > 0_int64) then
+      gst%prefill_secs = real(max(0_int64, t1 - t0), real64) / real(crate, real64)
+      gst%ttft_secs = gst%prefill_secs
+      gst%decode_secs = real(max(0_int64, t2 - t1), real64) / real(crate, real64)
+      if (gst%prefill_secs > 0.0_real64) gst%prefill_tok_s = real(n_p, real64) / gst%prefill_secs
+      if (gst%decode_secs > 0.0_real64) gst%decode_tok_s = real(produced, real64) / gst%decode_secs
+    end if
+    if (present(gen_stats)) gen_stats = gst
+
+    allocate (gen_ids(produced))
+    if (produced > 0) gen_ids = buf(1:produced)
+    deallocate (buf, masked)
+    status = ft_status_ok()
+  end subroutine ft_generate_namelist_constrained
 
 end module ft_constrained

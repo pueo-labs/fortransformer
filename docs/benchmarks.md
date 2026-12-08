@@ -153,6 +153,40 @@ Wave 15 tested four pure-Fortran 2018 performance hypotheses empirically on `fla
   - `OLMoE-1B-7B` cold-start slowed `9.25s -> 12.79s` (`+3.5s` of extra heap page-faulting across 4.0 GiB).
   - **Root cause:** Across 16 threads, 5 independent arrays per matrix create 80 concurrent DRAM streams that defeat the x86-64 hardware L1/L2 stream prefetcher and add TLB pressure, whereas keeping GGUF's single contiguous AoS stream and unpacking into tiny 32-byte L1-resident `int8` tiles (Variant B) gives both single-stream prefetching and full AVX2 vectorization. The 5-array CPU SoA path was therefore removed cleanly.
 
+### 2.7 Wave 10 NVIDIA RTX 4090 GPU Offload Spike (Issue #13)
+
+Measured live on an **NVIDIA GeForce RTX 4090** (`cc89`, 128 SMs, 24 GiB GDDR6X, CUDA Driver 13.5, WSL2 Linux x86-64) using **NVIDIA HPC SDK `nvfortran 26.3-0`** and **Nsight Systems (`nsys`)** from unchanged standard Fortran 2018 source (zero CUDA Fortran, zero OpenACC/OpenMP directives, zero C, zero cuBLAS):
+
+```sh
+# GPU offload build (unchanged Fortran 2018 source):
+nvfortran -O3 -Mnofma -stdpar=gpu -gpu=cc89,mem:managed -Minfo=stdpar,accel \
+  docs/spikes/gpu_offload_spike.f90 -o /tmp/spike_gpu
+nsys profile --trace=cuda --stats=true -o /tmp/spike_gpu_nsys /tmp/spike_gpu
+
+# CPU control build (same source, -stdpar=multicore):
+nvfortran -O3 -Mnofma -stdpar=multicore -Minfo=stdpar \
+  docs/spikes/gpu_offload_spike.f90 -o /tmp/spike_cpu
+nsys profile --trace=cuda --stats=true -o /tmp/spike_cpu_nsys /tmp/spike_cpu
+```
+
+| Check (`docs/spikes/gpu_offload_spike.f90`, RTX 4090, `nvfortran 26.3-0 -Mnofma`) | Result | Evidence |
+|---|---|---|
+| Asymmetric `3x5` matrix-vector test (Issue #13 exact spec) | `y1=[76,-3,8]`, `y2=[71,31,-23]` | exact match |
+| `4096x4096` F32 matvec: CPU-layout `W(n_in,n_out)` vs coalesced `W_gpu(n_out,n_in)` | `bit_diffs = 0`, `max_abs = 0.000E+00` | **T0 bit-identical** under `-Mnofma` |
+| `nsys` RTX 4090 GPU kernel time: `spike_matvec_cpu_layout_61_gpu` (23 launches) | `avg 10.15 ms`, `med 11.10 ms` | confirmed on RTX 4090 via `nsys` |
+| `nsys` RTX 4090 GPU kernel time: `spike_matvec_gpu_layout_89_gpu` (21 launches) | `avg 5.34 ms`, `med 5.27 ms` | **`2.10x` pure GPU kernel speedup** from coalesced layout |
+| `nsys` RTX 4090 GPU kernel time: `spike_repack_w_gpu_48_gpu` / `spike_eval_trig_exp_115_gpu` | `100.22 ms` (1 launch) / `3.14 us` (1 launch) | 46 `cuLaunchKernel` calls total |
+| `nsys` CPU-only control (`-stdpar=multicore`) | 0 CUDA kernels (`SKIPPED: no CUDA trace data`) | clean GPU vs CPU separation |
+| Device vs host `cos` / `sin` / `exp` max ULP (`1000` points) | `cos = 2 ulp`, `sin = 2 ulp`, `exp = 1 ulp` | confirms T2/T3 GPU tolerance policy |
+
+**Unchanged full-engine `src/` compilation findings under `nvfortran 26.3-0 -stdpar=gpu -gpu=cc89,mem:managed`:**
+- **24 of 25 engine modules compiled cleanly with zero errors.**
+- In `src/kernels/ft_kernels_par.f90`, all four F32 `do concurrent` routines (`ft_matvec_f32_dc`, `ft_matvec_qkv_f32_dc`, `ft_matvec_gate_up_f32_dc`, `ft_repack_w_gpu_f32`) plus the same-module pure helper `reduce8_tree` automatically lowered to NVIDIA RTX 4090 CUDA kernels (`blockidx%x`, CUDA shared memory) with zero directives.
+- Three compiler limitations prevented automatic GPU offload of the quantized and cross-module attention `do concurrent` loops in unchanged `ft_kernels_par.f90` (recorded verbatim per Issue #13 without bending the source):
+  1. `NVFORTRAN-S-1074-Procedure call in Do Concurrent is not supported yet` on cross-module `pure` function calls (`ft_f16_decode_bytes`, `ft_bf16_decode_bytes`, `ft_v_expf_sse2_ref`, `ft_f16_bits_to_f32_fast`); `nvfortran 26.3` generates `implicit acc routine seq` only for same-module pure routines.
+  2. `NVFORTRAN-S-1058-Call to Compiler runtime function not supported - pgf90_int1` on `int(..., int8)` conversions inside `Q4_K`/`Q5_K`/`Q6_K` `do concurrent` loops.
+  3. `NVFORTRAN-F-0000-Internal compiler error. gen_llvm_expr(): unknown opcode (ft_kernels_par.f90: 796)` in `ft_matvec_f32_gpu_dc`.
+
 ## 3. Live CI offline baseline (GCC 16.2.0 & LLVM flang 23.1.7)
 
 | Check | Measured value (`gfortran 16.2.0` & `flang 23.1.7`) | Gate |
