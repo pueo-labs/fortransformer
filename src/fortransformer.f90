@@ -58,10 +58,29 @@ module fortransformer
                       ft_eval_case_t, ft_eval_suite_result_t, &
                       ft_calc_eval, ft_context_init, ft_context_add_msg, &
                       ft_context_set_memory, ft_context_get_memory, &
-                      ft_context_render_tokens, ft_context_meter, &
+                      ft_context_render_tokens, ft_context_meter, ft_cap_tool_output, &
                       ft_agent_default_system_prompt, ft_parse_tool_call, &
                       ft_agent_exec_tool, ft_agent_run, ft_eval_run_suite, &
                       ft_print_agent_report, ft_print_eval_suite_report
+  use ft_constrained, only: ft_choice_result_t, ft_json_fsm_t, &
+                            ft_json_fsm_init, ft_json_fsm_can_accept, &
+                            ft_json_fsm_step, ft_json_fsm_is_done, &
+                            ft_generate_choices_constrained, ft_generate_json_constrained
+  use ft_team, only: FT_TEAM_MAX_POSTS, FT_TEAM_MAX_ROUNDS, &
+                     ft_bb_entry_t, ft_blackboard_t, ft_team_result_t, &
+                     ft_bb_init, ft_bb_post, ft_bb_get, ft_bb_snapshot, &
+                     ft_team_run, ft_print_team_report, ft_team_format_json, &
+                     ft_team_save_trace_md
+  use ft_mcp, only: ft_mcp_server_t, ft_mcp_handle_line, ft_mcp_serve_stdio
+  use ft_graph, only: FT_KG_MAX_NODES, FT_KG_MAX_EDGES, ft_kg_node_t, ft_kg_edge_t, ft_kg_t, &
+                      ft_kg_init, ft_kg_free, ft_kg_add_node, ft_kg_add_triple, &
+                      ft_kg_build_csr, ft_kg_index_fortran_file, ft_kg_load_tsv, &
+                      ft_kg_query_context, ft_kg_print_summary, ft_kg_format_json
+  use ft_a2a, only: ft_a2a_task_t, ft_a2a_agent_card_json, ft_a2a_task_json, &
+                    ft_a2a_handle_line, ft_a2a_serve_stdio
+  use ft_pi, only: FT_PI_MAX_NODES, ft_session_node_t, ft_session_tree_t, &
+                   ft_tree_init, ft_tree_append, ft_tree_fork, ft_tree_checkout, &
+                   ft_tree_lineage, ft_tree_print, ft_tree_save_jsonl, ft_pi_repl
   use ft_rng, only: FT_RNG_MASK32, ft_rng_t, ft_rng_seed, ft_rng_set_state, &
                     ft_rng_next_u32, ft_rng_uniform_from_u32, ft_rng_uniform_f32, &
                     ft_rng_gumbel_u_from_u32, ft_rng_gumbel_u_f32, ft_rng_gumbel_f32
@@ -142,10 +161,29 @@ module fortransformer
             ft_eval_case_t, ft_eval_suite_result_t, &
             ft_calc_eval, ft_context_init, ft_context_add_msg, &
             ft_context_set_memory, ft_context_get_memory, &
-            ft_context_render_tokens, ft_context_meter, &
+            ft_context_render_tokens, ft_context_meter, ft_cap_tool_output, &
             ft_agent_default_system_prompt, ft_parse_tool_call, &
             ft_agent_exec_tool, ft_agent_run, ft_eval_run_suite, &
             ft_print_agent_report, ft_print_eval_suite_report
+  public :: ft_choice_result_t, ft_json_fsm_t, &
+            ft_json_fsm_init, ft_json_fsm_can_accept, &
+            ft_json_fsm_step, ft_json_fsm_is_done, &
+            ft_generate_choices_constrained, ft_generate_json_constrained
+  public :: FT_TEAM_MAX_POSTS, FT_TEAM_MAX_ROUNDS, &
+            ft_bb_entry_t, ft_blackboard_t, ft_team_result_t, &
+            ft_bb_init, ft_bb_post, ft_bb_get, ft_bb_snapshot, &
+            ft_team_run, ft_print_team_report, ft_team_format_json, &
+            ft_team_save_trace_md
+  public :: ft_mcp_server_t, ft_mcp_handle_line, ft_mcp_serve_stdio
+  public :: FT_KG_MAX_NODES, FT_KG_MAX_EDGES, ft_kg_node_t, ft_kg_edge_t, ft_kg_t, &
+            ft_kg_init, ft_kg_free, ft_kg_add_node, ft_kg_add_triple, &
+            ft_kg_build_csr, ft_kg_index_fortran_file, ft_kg_load_tsv, &
+            ft_kg_query_context, ft_kg_print_summary, ft_kg_format_json
+  public :: ft_a2a_task_t, ft_a2a_agent_card_json, ft_a2a_task_json, &
+            ft_a2a_handle_line, ft_a2a_serve_stdio
+  public :: FT_PI_MAX_NODES, ft_session_node_t, ft_session_tree_t, &
+            ft_tree_init, ft_tree_append, ft_tree_fork, ft_tree_checkout, &
+            ft_tree_lineage, ft_tree_print, ft_tree_save_jsonl, ft_pi_repl
   public :: FT_RNG_MASK32, ft_rng_t, ft_rng_seed, ft_rng_set_state, &
             ft_rng_next_u32, ft_rng_uniform_from_u32, ft_rng_uniform_f32, &
             ft_rng_gumbel_u_from_u32, ft_rng_gumbel_u_f32, ft_rng_gumbel_f32
