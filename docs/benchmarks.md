@@ -47,6 +47,7 @@ Compiled from **100% unchanged standard Fortran 2018 source** using compile-only
 | `Qwen3-0.6B-Q4_K_M.gguf` | 393.7 | 2.99 | **20.7 +- 0.7** | **19.8 +- 0.3** | 8.32 / **7.98** | **+69.2%** (`11.7 -> 19.8`, `4.0` at 1T) | PASS (T0) |
 | `Qwen3-0.6B-Q8_0.gguf` | 637.5 | 1.87 | **127.2 +- 4.6** | **29.7 +- 1.1** | 82.00 / **19.17** | **+6.8%** (`27.8 -> 29.7`, `4.6x pp`) | PASS (T0) |
 | `Qwen3-1.7B-Q4_K_M.gguf` (Dec 3, 2026, 2.03B) | 1101.5 | 3.10 | **8.1 +- 0.2** | **9.8 +- 0.1** | 8.97 / **10.91** | `flang 23` 16T (`Q4_K`/`Q6_K`) | PASS (T3; `pos=0` & `l0..5` exact) |
+| `OLMo-2-0425-1B-Instruct-Q4_K_M.gguf` (AllenAI, 1.48B `olmo2`) | 816.4 | 3.09 | **9.2 +- 1.1** | **10.9 +- 0.8** | 7.65 / **9.07** | `flang 23` 16T (post-norm + full QK-Norm) | PASS (T3; 10/10 exact to `0.289` tie) |
 | `SwitchXL-Think-SmolLM3-3B.Q4_K_M.gguf` (Dec 5, 2026, 3.08B NoPE) | 1907.5 | 3.22 | **3.7 +- 0.5** | **5.0 +- 1.2** | 7.12 / **9.52** | `flang 23` 16T (`smollm3` NoPE) | PASS (16/16 exact vs R2) |
 
 **Scaling progression on `Qwen3-0.6B-Q4_K_M` (`flang 23.1.7`, `pp32` / `tg32`):** `1T = 3.8 / 4.0`, `4T = 10.4 / 11.7`, `8T = 16.6 / 17.0`, `16T = 20.7 / 19.8 tok/s` (`5.0x` multi-core scaling on top of the `2.1x` single-core SIMD lift).
@@ -104,6 +105,11 @@ All metrics below were measured natively using `fortransformer`'s 100% standard 
 **Hidden-state embeddings (`fortransformer embed --par --pooling mean` on `Qwen3-0.6B-Q8_0`, `dim=1024`):**
 - Cosine similarity(`"Fortran numerical linear algebra"`, `"Matrix multiplication in scientific computing"`) = **`0.8160`**.
 - Cosine similarity(`"Fortran numerical linear algebra"`, `"Chocolate cake baking recipe"`) = **`0.5946`**.
+
+**Exact speculative decoding (`fortransformer run --par --draft <draft> --draft-k 4 --temp 0 --json`, 32 tokens):**
+- `Qwen3-0.6B-Q4_K_M` drafting for `Qwen3-1.7B-Q4_K_M`: **32/32 exact token-for-token match** vs target-only greedy, **`85.7%` acceptance rate** (`24/28`).
+- `Qwen3-0.6B-Q4_K_M` drafting for `Qwen3-0.6B-Q8_0`: **32/32 exact token-for-token match** vs target-only greedy, **`89.3%` acceptance rate** (`25/28`).
+- Causal attention heatmap (`fortransformer attn --par --layer 23 Qwen3-0.6B-Q8_0 "The capital of France is"`): captures exact causal weights and attention sinks (`78.6% - 89.6%` mass on position 1 `'The'`).
 
 ## 3. Live CI offline baseline (GCC 16.2.0 & LLVM flang 23.1.7)
 
