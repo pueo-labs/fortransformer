@@ -148,3 +148,8 @@ jobs:
         shell: bash
         run: |
           (cd samples/maintenance_extract && fpm test --profile strict && fpm run -- --benchmark)
+
+      - name: Offline corpus preflight companion (Issue #52)
+        shell: bash
+        run: |
+          (cd samples/corpus_preflight && fpm test --profile strict && fpm run -- --fixture)
