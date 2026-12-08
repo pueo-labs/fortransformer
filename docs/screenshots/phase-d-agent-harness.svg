@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="800" viewBox="0 0 820 800">
+  <rect x="1" y="1" width="818" height="798" rx="10" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+  <path d="M11 1 H809 Q819 1 819 11 V38 H1 V11 Q1 1 11 1 Z" fill="#161b22"/>
+  <line x1="1" y1="38" x2="819" y2="38" stroke="#30363d" stroke-width="1"/>
+  <circle cx="22" cy="20" r="5.5" fill="#ff5f56"/>
+  <circle cx="40" cy="20" r="5.5" fill="#ffbd2e"/>
+  <circle cx="58" cy="20" r="5.5" fill="#27c93f"/>
+  <text x="410" y="24" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">fortransformer -- Pure-Fortran Agentic ReAct Harness &amp; 4/4 Eval Suite</text>
+  <text x="20" y="66" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ fortransformer agent --par --no-think --ctx 2048 Qwen3-1.7B-Q4_K_M.gguf \\</text>
+  <text x="20" y="86" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">    &quot;Use the calculator tool to compute sqrt(1957^2 + 2026^2) ...&quot;</text>
+  <text x="20" y="106" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">==============================================================================</text>
+  <text x="20" y="126" xml:space="preserve" fill="#d2a8ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">FORTRANSFORMER AGENTIC HARNESS TRACE (100% STANDARD FORTRAN 2018)</text>
+  <text x="20" y="146" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">==============================================================================</text>
+  <text x="20" y="166" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  model          Qwen3-1.7B   (flang 23.1.7, 16T do concurrent, zero C)</text>
+  <text x="20" y="186" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  context        [###.................]   303/ 2048 ( 14.8%)</text>
+  <text x="20" y="206" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  summary        steps=2  tools=1/1  gen_tok=185  elapsed= 66.01 s</text>
+  <text x="20" y="226" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  kv_reuse       cached_tokens=220   compactions=0</text>
+  <text x="20" y="246" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">------------------------------------------------------------------------------</text>
+  <text x="20" y="266" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  [step 1] prompt=224 (cached=0) gen=34</text>
+  <text x="20" y="286" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">    tool_call  calculator  ok=T  -&gt; 2816.82889079191</text>
+  <text x="20" y="306" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  [step 2] prompt=303 (cached=220) gen=151</text>
+  <text x="20" y="326" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">    final      The value of sqrt(1957^2 + 2026^2) is approximately 2816.83.</text>
+  <text x="20" y="346" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">               1957: IBM Fortran created; 2026: modern Fortran inference.</text>
+  <text x="20" y="366" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">==============================================================================</text>
+  <text x="20" y="386" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13"></text>
+  <text x="20" y="406" xml:space="preserve" fill="#79c0ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">$ fortransformer eval --par --no-think --ctx 2048 Qwen3-1.7B-Q4_K_M.gguf</text>
+  <text x="20" y="426" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">==============================================================================</text>
+  <text x="20" y="446" xml:space="preserve" fill="#d2a8ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">FORTRANSFORMER AGENTIC EVAL SUITE SCORECARD (PURE FORTRAN 2018)</text>
+  <text x="20" y="466" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">==============================================================================</text>
+  <text x="20" y="486" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  model          Qwen3-1.7B</text>
+  <text x="20" y="506" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  score          4/4 (100.0%)   tools=2   time=152.50 s</text>
+  <text x="20" y="526" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">------------------------------------------------------------------------------</text>
+  <text x="20" y="546" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">  id                 mode   status  tools   secs    expected</text>
+  <text x="20" y="566" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">------------------------------------------------------------------------------</text>
+  <text x="20" y="586" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">        fact_capital chat   PASS      0   13.04  paris</text>
+  <text x="20" y="606" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">        fact_fortran chat   PASS      0   19.10  ibm</text>
+  <text x="20" y="626" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">        agent_pythag agent  PASS      1   62.06  2816.8</text>
+  <text x="20" y="646" xml:space="preserve" fill="#3fb950" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">        agent_tokcnt agent  PASS      1   58.30  token</text>
+  <text x="20" y="666" xml:space="preserve" fill="#484f58" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">==============================================================================</text>
+  <text x="20" y="686" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13"></text>
+  <text x="20" y="706" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">Exact Speculative Decoding: Qwen3-0.6B -&gt; 1.7B 32/32 match (85.7% accept)</text>
+  <text x="20" y="726" xml:space="preserve" fill="#c9d1d9" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">AllenAI OLMo-2-1B-Instruct: arch=olmo2 post-norm 10.9 tg32 (SHA-256 64/64)</text>
+  <line x1="20" y1="766" x2="800" y2="766" stroke="#21262d" stroke-width="1"/>
+  <text x="20" y="786" fill="#6e7681" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11">100% Standard Fortran 2018 | Zero External Dependencies | flang 23.1.7 16T</text>
+</svg>

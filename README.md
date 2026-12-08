@@ -153,6 +153,8 @@ fortransformer probs [--top-k K] [--logit-lens] [--chat auto|chatml|llama3] [--n
 fortransformer embed [--pooling last|mean] [--ctx C] [--opt|--par] <model.gguf> <text1> [text2 ...]
 fortransformer diff [--ctx C] [--kv-f16] [--opt|--par] <modelA.gguf> <modelB.gguf> <prompt>
 fortransformer attn [--layer L] [--head H] [--ctx C] [--kv-f16] [--opt|--par] <model.gguf> <prompt>
+fortransformer agent [--max-steps N] [--max-tokens M] [--ctx C] [--no-think] [--temp T] [--seed S] [--kv-f16] [--opt|--par] [--json] <model.gguf> <goal>
+fortransformer eval [--suite FILE] [--ctx C] [--max-tokens M] [--no-think] [--kv-f16] [--opt|--par] <model.gguf>
 fortransformer doctor
 ```
 

@@ -51,6 +51,16 @@ module fortransformer
                         ft_prefill_ref, ft_generate_greedy_ref, &
                         ft_generate_sampled_ref, ft_print_token_trace
   use ft_speculative, only: ft_spec_stats_t, ft_generate_speculative
+  use ft_agent, only: FT_AGENT_MAX_MEM, FT_AGENT_MAX_STEPS, &
+                      ft_mem_entry_t, ft_context_t, ft_tool_call_t, &
+                      ft_agent_step_t, ft_agent_result_t, &
+                      ft_eval_case_t, ft_eval_suite_result_t, &
+                      ft_calc_eval, ft_context_init, ft_context_add_msg, &
+                      ft_context_set_memory, ft_context_get_memory, &
+                      ft_context_render_tokens, ft_context_meter, &
+                      ft_agent_default_system_prompt, ft_parse_tool_call, &
+                      ft_agent_exec_tool, ft_agent_run, ft_eval_run_suite, &
+                      ft_print_agent_report, ft_print_eval_suite_report
   use ft_rng, only: FT_RNG_MASK32, ft_rng_t, ft_rng_seed, ft_rng_set_state, &
                     ft_rng_next_u32, ft_rng_uniform_from_u32, ft_rng_uniform_f32, &
                     ft_rng_gumbel_u_from_u32, ft_rng_gumbel_u_f32, ft_rng_gumbel_f32
@@ -123,6 +133,16 @@ module fortransformer
             ft_project_hidden_to_logits, ft_prefill_ref, &
             ft_generate_greedy_ref, ft_generate_sampled_ref, ft_print_token_trace
   public :: ft_spec_stats_t, ft_generate_speculative
+  public :: FT_AGENT_MAX_MEM, FT_AGENT_MAX_STEPS, &
+            ft_mem_entry_t, ft_context_t, ft_tool_call_t, &
+            ft_agent_step_t, ft_agent_result_t, &
+            ft_eval_case_t, ft_eval_suite_result_t, &
+            ft_calc_eval, ft_context_init, ft_context_add_msg, &
+            ft_context_set_memory, ft_context_get_memory, &
+            ft_context_render_tokens, ft_context_meter, &
+            ft_agent_default_system_prompt, ft_parse_tool_call, &
+            ft_agent_exec_tool, ft_agent_run, ft_eval_run_suite, &
+            ft_print_agent_report, ft_print_eval_suite_report
   public :: FT_RNG_MASK32, ft_rng_t, ft_rng_seed, ft_rng_set_state, &
             ft_rng_next_u32, ft_rng_uniform_from_u32, ft_rng_uniform_f32, &
             ft_rng_gumbel_u_from_u32, ft_rng_gumbel_u_f32, ft_rng_gumbel_f32

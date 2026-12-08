@@ -45,3 +45,7 @@ Verified terminal output cards captured directly from CI runs on GCC 16.2.0 and 
 ## Pure-Fortran Math/AI Workbench & Dec 2026 3.08B Model Validation
 
 ![fortransformer Math/AI workbench logit lens, diff, ppl, embed and Dec 2026 SmolLM3-3B parity](screenshots/phase-c-workbench.svg)
+
+## Pure-Fortran Agentic ReAct Harness, Speculative Decoding & OLMo-2 Validation
+
+![fortransformer pure-Fortran ReAct agent harness, 4/4 eval scorecard, speculative decoding and OLMo-2 validation](screenshots/phase-d-agent-harness.svg)
