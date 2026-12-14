@@ -377,6 +377,21 @@ FPM_BUILD_DIR=build-native fpm build --compiler amdflang \
   --flag "$flags -march=native" --link-flag "-fopenmp"
 ```
 
+## 1.3.0 release check
+
+On 14 December 2026 the [1.3.0](https://github.com/pueo-labs/fortransformer/releases/tag/v1.3.0)
+Windows and Linux downloads and the mandatory Radeon build returned
+the same eight-token continuation for `hello world` on the synthetic
+`release_fixture` model. The device build passed 13 test programs,
+including `test_decision`, `test_checkpoint` and `test_qwen4`.
+The manifest, engine, examples, app and test sources matched the
+release archive byte for byte. This checks a mixed CPU and GPU build.
+It does not establish GPU execution of every operation.
+
+The [decision measurements](decisions.md#feature-only-prefill) used
+the 16-thread CPU build. For the Linux conda installation and
+external Fortran caller see the [package checks](../packaging/README.md#upstream-package-manager-recipes).
+
 ## Model identities
 
 Only metadata and measurements are stored here. Verify local GGUF bytes

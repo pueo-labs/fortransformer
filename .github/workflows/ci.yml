@@ -323,6 +323,9 @@ jobs:
           "$prefix/bin/fortransformer" --version
           (cd /tmp/ft_consumer && gfortran -std=f2018 -Wall -Wextra -Werror -I"$prefix/include" \
             app/*.f90 -L"$prefix/lib" -lfortransformer -o installed && ./installed)
+          gfortran -std=f2018 -Wall -Wextra -Werror -fcheck=all -I"$prefix/include" \
+            packaging/conda-forge/consumer.f90 -L"$prefix/lib" -lfortransformer -o /tmp/ft_consumer/decision
+          /tmp/ft_consumer/decision
           rm -rf /tmp/ft_consumer
 
       - name: External fpm sample consumer (Issue #42)
