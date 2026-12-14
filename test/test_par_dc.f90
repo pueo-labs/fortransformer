@@ -54,6 +54,7 @@ program test_par_dc
   call test_dc_f16_bits_exhaustive()
   call test_dc_matvecs_bit_identical_to_opt()
   call test_dc_fused_quant_and_batched_matmul()
+  call test_projection_tiles()
   call test_dc_widened_qkv_gate_up_and_gpu_layout()
   call test_dc_head_parallel_gqa_bit_identical()
   call test_dc_end_to_end_models()
@@ -165,6 +166,56 @@ contains
     call ft_matvec_q6_k_dc(y_dc, w_q6k, N_IN, N_OUT, .true., ak_sc, ak_q)
     call assert_bits_eq(y_opt, y_dc, "FAIL: Q6_K dc != opt")
   end subroutine test_dc_matvecs_bit_identical_to_opt
+
+  subroutine test_projection_tiles()
+    integer, parameter :: n = 2 * FT_QK_K, rows = 3, count = 64
+    integer, parameter :: widths(*) = [1, 2, 3, 4, 5, 7, 8, 15, 16, 31, 32, 63, 64]
+    integer(int8) :: q4(2*rows*FT_Q4_K_BYTES), q6(2*rows*FT_Q6_K_BYTES), a(n, count)
+    integer(int32) :: sums(32, count)
+    real(real32) :: scale(2, count), y(rows, count), ref(rows), values(n)
+    integer :: b, i, t, nb, idx, order
+    integer(int64) :: off4, off6
+    logical :: le
+
+    do t = 1, count
+      do i = 1, n
+        values(i) = real(mod(37*i+19*t, 255)-127, real32)
+      end do
+      if (t == 1) values = 0.0_real32
+      if (t == 2) values = 1.0_real32
+      call ft_quantize_q8_k_ref(values, n, scale(:,t), a(:,t), sums(:,t))
+    end do
+    do order = 1, 2
+      le = order == 1
+      do b = 0, 2*rows-1
+        off4 = 1_int64 + int(b,int64)*FT_Q4_K_BYTES
+        off6 = 1_int64 + int(b,int64)*FT_Q6_K_BYTES
+        do i = 1, FT_QK_K
+          values(i) = sin(real(31*i+17*b, real32)) * real(b+1, real32)
+        end do
+        call ft_pack_q4_k_block_ref(values(1:FT_QK_K), q4, off4, le)
+        call ft_pack_q6_k_block_ref(values(1:FT_QK_K), q6, off6, le)
+      end do
+      ! All bits set for the largest Q4 subscales and quants. The Q6
+      ! block pairs -32 codes with -128 scales. Preserve the F16 factors.
+      q4(5:FT_Q4_K_BYTES) = -1_int8
+      q6(1:192) = 0_int8
+      q6(193:208) = int(-128,int8)
+      do idx = 1, size(widths)
+        nb = widths(idx)
+        call ft_matmul_q4_k_dc(y, q4, n, rows, le, scale, a, sums, nb)
+        do t = 1, nb
+          call ft_matvec_q4_k_opt(ref, q4, n, rows, le, scale(:,t), a(:,t), sums(:,t))
+          call assert_bits_eq(ref, y(:,t), "Q4_K batched tile mismatch")
+        end do
+        call ft_matmul_q6_k_dc(y, q6, n, rows, le, scale, a, nb)
+        do t = 1, nb
+          call ft_matvec_q6_k_opt(ref, q6, n, rows, le, scale(:,t), a(:,t))
+          call assert_bits_eq(ref, y(:,t), "Q6_K batched tile mismatch")
+        end do
+      end do
+    end do
+  end subroutine test_projection_tiles
 
   subroutine test_dc_fused_quant_and_batched_matmul()
     integer, parameter :: N_IN = 256, N_OUT = 9, NB = 5

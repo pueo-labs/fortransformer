@@ -103,6 +103,14 @@ jobs:
           cd "$(mktemp -d)"
           "$fixture"
           model=release-smoke.gguf
+          "$bin" lava --svg > demo.svg
+          grep -q 'animateTransform' demo.svg
+          "$bin" probs --lava --still --top-k 2 "$model" hello > lamp.svg
+          grep -q 'MODEL  /  TOP 2 MASS' lamp.svg
+          if grep -Eq 'animateTransform|hello|release-smoke' lamp.svg; then exit 1; fi
+          "$bin" probs --lava --plain --top-k 2 "$model" hello > lamp.txt
+          grep -q 'Combined probability' lamp.txt
+          if "$bin" probs --lava --logit-lens "$model" hello; then exit 1; fi
           # This deliberately incorrect oracle must fail the exact gate.
           printf '2 287\n1 2\n287*0\n' > zeros.txt
           if "$measure" "$model" 0 < zeros.txt > rejected.log 2>&1; then exit 1; fi

@@ -164,6 +164,31 @@ same model, KV format and position settings. A metadata check cannot detect
 every change to the payload. After an interrupted write, discard the
 partial output. An existing radix cache key is reused without replacing it.
 
+### Lava
+
+Use the executable built from main. The terminal lamp is a single
+frame. For motion, redirect the SVG and open the file in a browser.
+
+```sh
+fortransformer lava --no-color
+fortransformer lava --svg > demo.svg
+fortransformer probs --par --lava model.gguf "Once upon a time" > model.svg
+fortransformer probs --lava --still model.gguf "Once upon a time" > still.svg
+fortransformer probs --lava --plain model.gguf "Once upon a time"
+```
+
+[Open the animated demo](screenshots/lava.svg). The demo uses fixed
+values. Model mode visualizes one prompt's next-token distribution.
+The lamp shows up to five ranks, limited by `--top-k`. Drop radii
+increase with the square root of probability. Motion is decorative.
+The bars show probability on a fixed 0 to 100% scale. Combined mass
+is computed before display rounding. Renderers have no access to
+token text, model names or paths. Treat even aggregate results as
+potentially sensitive. There are no external scripts or resources.
+
+Use `--plain` for screen readers or `--still` for a stationary graphic.
+These output modes are mutually exclusive. Run `--logit-lens` separately.
+
 ## 3. Using `fortransformer` as an `fpm` Fortran library
 
 Add `fortransformer` to your project's `fpm.toml`:
@@ -175,6 +200,7 @@ fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v
 
 Two complete runnable examples ship in `example/`:
 - [example/minimal_generate.f90](../example/minimal_generate.f90): load a GGUF, tokenize, run greedy decode, and detokenize.
+- [example/route_numerics.f90](../example/route_numerics.f90) checks prefix reuse, optional proposal review and scale-safe signal statistics. See [measured tradeoffs](inference-comparison.md#reviewing-numerical-requests).
 - [example/stream_and_probs.f90](../example/stream_and_probs.f90): inspect next-token probabilities (`ft_eval_probs`) and stream generated tokens via the `on_token` callback (`ft_generate_sampled_ref`).
 
 Run either example directly with:
@@ -203,7 +229,7 @@ Every numerical step in the forward pass has a readable reference implementation
 
 ## 5. How `fortransformer` is tested
 
-- **Offline CI suite**. The 33 test programs run locally with `fpm test --profile strict`. CI also audits Fortran in examples, samples and packaging, checks the manifest and workflows, exercises IEEE traps, and requires at least 80% executable line coverage under `src/`.
+- **Offline CI suite**. The 34 test programs run locally with `fpm test --profile strict`. CI also audits Fortran in examples, samples and packaging, checks the manifest and workflows, exercises IEEE traps, and requires at least 80% executable line coverage under `src/`.
 - **Cross-compiler verification:** Tested on both GNU Fortran (`gfortran 16.2.0`) and LLVM `flang 23.1.7` (1 to 16 threads with `-fdo-concurrent-to-openmp=host`).
 - **Oracle parity ladder (`docs/parity.md`):** Measured against the pinned `llama.cpp` build (`b13043`, Decision R2) across 11 real open-weight GGUFs from `260K` parameters up to `6.92B` total parameters (`OLMoE-1B-7B` 64-expert Sparse MoE).
 

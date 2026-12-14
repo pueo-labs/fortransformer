@@ -75,6 +75,15 @@ The history, with sources and its limits, lives in [docs/heritage.md](docs/herit
 - **Zero external dependencies and hand-written kernels.** Zero `[dependencies]` in `fpm.toml`, no BLAS/MKL/cuBLAS, and no `matmul`, `dot_product`, or `sum` in reference-path kernels. Enforced automatically on every commit by [test/test_language_rule.f90](test/test_language_rule.f90).
 - **Private and offline by construction.** Zero sockets, zero network calls, zero telemetry, zero committed model weights.
 
+## Lava
+
+[![Animated lava lamp with five example next-token probabilities](docs/screenshots/lava.svg)](docs/guide.md#lava)
+
+On main, try `fortransformer lava --svg > lamp.svg` without weights or
+`fortransformer probs --lava model.gguf "Once upon a time" > lamp.svg`
+for a model snapshot. [Plain text and still options](docs/guide.md#lava)
+are available.
+
 ## Highlights and measurements
 
 - **Real models, 260K to 6.92B Sparse MoE:** Runs `llama`, `qwen2`, `qwen3`, `smollm3`, `olmo2`, `olmoe`, and `qwen3moe` across 9 quantization formats (`F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q5_0`, `Q4_K`, `Q5_K`, `Q6_K`), plus `F32`/`F16`/`Q8_0` (`3.76x`) KV caches, YaRN RoPE, draft and `--lookup` speculative decoding, modern sampling (DRY, XTC, Top-N-Sigma, Typical-P, Mirostat v2), Gated DeltaNet recurrent kernels, and Safetensors v1 inspection.

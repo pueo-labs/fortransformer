@@ -30,7 +30,7 @@ module fortransformer
                         ft_slh_sign, ft_slh_verify, ft_slh_keygen_from_passphrase, &
                         ft_slh_sign_file, ft_slh_verify_file, &
                         ft_slh_bytes_to_hex, ft_slh_hex_to_bytes
-  use ft_sci_tools, only: ft_sci_eval_expr_x, ft_sci_integrate, ft_sci_integrate_str, &
+  use ft_sci_tools, only: ft_sci_signal_stats, ft_sci_eval_expr_x, ft_sci_integrate, ft_sci_integrate_str, &
                           ft_sci_solve_linear, ft_sci_solve_str, &
                           ft_sci_fft_power, ft_sci_fft_str, &
                           ft_sci_convert_units, ft_sci_units_str
@@ -183,7 +183,7 @@ module fortransformer
             ft_slh_sign, ft_slh_verify, ft_slh_keygen_from_passphrase, &
             ft_slh_sign_file, ft_slh_verify_file, &
             ft_slh_bytes_to_hex, ft_slh_hex_to_bytes
-  public :: ft_sci_eval_expr_x, ft_sci_integrate, ft_sci_integrate_str, &
+  public :: ft_sci_signal_stats, ft_sci_eval_expr_x, ft_sci_integrate, ft_sci_integrate_str, &
             ft_sci_solve_linear, ft_sci_solve_str, &
             ft_sci_fft_power, ft_sci_fft_str, &
             ft_sci_convert_units, ft_sci_units_str

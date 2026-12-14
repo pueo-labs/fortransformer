@@ -1,12 +1,13 @@
 !> Wave 16: Native Pure-Fortran Scientific Numerical Tool Pack.
 !>
-!> Four verifiable real64 numerical computing tools in 100% standard Fortran 2018
+!> Verifiable real64 numerical computing tools in 100% standard Fortran 2018
 !> (zero C, zero LAPACK/FFTW dependencies) designed for neuro-symbolic Fortran
 !> agent, team, pi, and MCP workflows:
 !>   1. integrate: adaptive Simpson quadrature over real64 math expressions in x
 !>   2. solve:     Ax = b Gaussian elimination with partial pivoting + residual
 !>   3. fft:       radix-2 Cooley-Tukey FFT power spectrum & Parseval energy
 !>   4. units:     SI / engineering dimensional unit converter
+!>   5. signal:    scale-safe mean, RMS and absolute peak of a resident array
 module ft_sci_tools
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use ft_kinds, only: int32, int64, real64
@@ -26,8 +27,72 @@ module ft_sci_tools
   public :: ft_sci_solve_linear, ft_sci_solve_str
   public :: ft_sci_fft_power, ft_sci_fft_str
   public :: ft_sci_convert_units, ft_sci_units_str
+  public :: ft_sci_signal_stats
 
 contains
+
+  !> Summarize a finite, nonempty signal in its original units. A common
+  !> power-of-two scale keeps both the totals and the squares representable.
+  !> The peak bounds both outputs even if the final division rounds upward.
+  pure subroutine ft_sci_signal_stats(x, average, rms, peak, status)
+    real(real64), intent(in) :: x(:)
+    real(real64), intent(out) :: average, rms, peak
+    type(ft_status_t), intent(out) :: status
+    real(real64) :: total, squares, bound, count
+    integer(int64) :: n, i
+    integer :: e
+
+    average = 0.0_real64
+    rms = 0.0_real64
+    peak = 0.0_real64
+    n = size(x, kind=int64)
+    if (n == 0) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "empty signal")
+      return
+    end if
+    do i = 1, n
+      if (.not. ieee_is_finite(x(i))) then
+        peak = 0.0_real64
+        status = ft_status_err(FT_ERR_INVALID_ARG, "nonfinite signal")
+        return
+      end if
+      peak = max(peak,abs(x(i)))
+    end do
+    status = ft_status_ok()
+    if (peak <= 0.0_real64) return
+    e = exponent(peak)
+    bound = scale(peak,-e)
+    count = real(n,real64)
+    call signal_moments(x, e, total, squares)
+    average = scale(max(-bound,min(bound,total/count)), e)
+    rms = scale(min(bound,sqrt(squares/count)), e)
+  end subroutine ft_sci_signal_stats
+
+  !> A fixed split tree limits rounding depth without scratch arrays.
+  pure recursive subroutine signal_moments(x, e, total, squares)
+    real(real64), intent(in) :: x(:)
+    integer, intent(in) :: e
+    real(real64), intent(out) :: total, squares
+    integer(int64) :: n, i, mid
+    real(real64) :: left, right, left_sq, right_sq, v
+
+    n = size(x, kind=int64)
+    if (n > 64) then
+      mid = n/2
+      call signal_moments(x(:mid), e, left, left_sq)
+      call signal_moments(x(mid+1:), e, right, right_sq)
+      total = left + right
+      squares = left_sq + right_sq
+    else
+      total = 0.0_real64
+      squares = 0.0_real64
+      do i = 1, n
+        v = scale(x(i),-e)
+        total = total + v
+        squares = squares + v*v
+      end do
+    end if
+  end subroutine signal_moments
 
   pure character(len=1) function to_lower_ch(ch) result(r)
     character(len=1), intent(in) :: ch

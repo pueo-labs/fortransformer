@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Reuse Q6_K coefficients across prompt columns. See [measurements and limits](docs/inference-comparison.md#q6_k-prompt-projections).
+- Add the [Lava probability viewer](docs/guide.md#lava), plain text and a stationary SVG mode.
+- Add scale-safe signal statistics and optional review in the numerical routing example.
+
 - Accelerate Q8_K activation conversion and prevent reciprocal overflow
   for tiny blocks. Fused normalization and reference conversion now
   share the same cutoff. Extremely small inputs may change results.

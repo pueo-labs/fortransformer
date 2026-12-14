@@ -28,7 +28,7 @@ fortransformer/
       ft_sha256.f90            # FIPS 180-4 SHA-256 and compiler provenance helpers
       ft_pqc_hash.f90          # CNSA 2.0 SHA-512 and NIST FIPS 202 SHA-3 / SHAKE256
       ft_slh_dsa.f90           # NIST FIPS 205 SLH-DSA-SHAKE-128f post-quantum signatures
-      ft_sci_tools.f90         # Real64 scientific tool pack (integrate, solve, fft, units)
+      ft_sci_tools.f90         # Real64 tools (integrate, solve, fft, units, signal statistics)
       ft_math_portable.f90     # <= 1 ulp portable exp / SiLU / SwiGLU / softmax
       ft_ui.f90                # NO_COLOR ANSI SGR styling, ASCII meter, typo suggestions, env lookup
     format/
@@ -65,6 +65,7 @@ fortransformer/
       ft_eval.f90              # ppl, probs --logit-lens, embed, diff, attn, imatrix, doctor, RFC 8259 JSON
       ft_fixture_gen.f90       # 100% Fortran synthetic dense & MoE GGUF fixture builder
       ft_terminal_svg.f90      # Pure-Fortran vector SVG renderer for validation screenshots
+      ft_lava.f90              # CLI views of a read-only probability summary
   app/
     main.f90                   # CLI commands and direct shorthand
   example/
@@ -131,7 +132,7 @@ To satisfy Issue [#12](https://github.com/pueo-labs/fortransformer/issues/12) (a
 - **Format, cryptography, scientific tools, and terminal UI:**
   - `ft_gguf_inspect`, `ft_gguf_inspect_split`, `ft_gguf_free`, `ft_gguf_print_info`, `ft_safetensors_inspect`, `ft_safetensors_read_tensor_*`, and typed KV/tensor readers.
   - `ft_sha256_*`, `ft_sha512_*`, `ft_sha3_256_*`, `ft_sha3_512_*`, `ft_shake256_*`, and NIST FIPS 205 `ft_slh_keygen_*` / `ft_slh_sign*` / `ft_slh_verify*`.
-  - `ft_sci_integrate*`, `ft_sci_solve*`, `ft_sci_fft*`, `ft_sci_convert_units` / `ft_sci_units_str`, `ft_deltanet_*` / `ft_conv1d_causal_step`, and `ft_ui_*` (`NO_COLOR` styling, ASCII meter, Levenshtein command suggestions, env model resolution).
+  - `ft_sci_signal_stats`, `ft_sci_integrate*`, `ft_sci_solve*`, `ft_sci_fft*`, `ft_sci_convert_units` / `ft_sci_units_str`, `ft_deltanet_*` / `ft_conv1d_causal_step`, and `ft_ui_*` (`NO_COLOR` styling, ASCII meter, Levenshtein command suggestions, env model resolution).
 - **Tokenization and chat formatting:**
   - `ft_tokenizer_load_gguf`, `ft_tokenizer_free`, `ft_tokenizer_encode`, `ft_tokenizer_detokenize`, `ft_tokenizer_is_eog`, `ft_detok_stream_init`/`push`/`flush`.
   - `ft_chat_detect_template`, `ft_chat_format_tokens` (`FT_CHAT_AUTO`, `FT_CHAT_CHATML`, `FT_CHAT_LLAMA3`).

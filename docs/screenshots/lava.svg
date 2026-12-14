@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="600" viewBox="0 0 960 600" role="img">
+<title>Lava | Next-token probabilities</title>
+<desc>DEMO distribution. Larger drops represent more likely tokens. Top mass 87.00%</desc>
+<defs>
+<radialGradient id="night" cx=".71" cy=".5" r=".68"><stop stop-color="#782644"/>
+<stop offset=".44" stop-color="#291633"/><stop offset="1" stop-color="#0c0d1c"/></radialGradient>
+<linearGradient id="liquid" x2="0" y2="1"><stop stop-color="#611439"/>
+<stop offset=".65" stop-color="#c62649"/><stop offset="1" stop-color="#ff942b"/></linearGradient>
+<linearGradient id="steel"><stop stop-color="#302638"/><stop offset=".09" stop-color="#a16769"/>
+<stop offset=".23" stop-color="#ffe6b5"/><stop offset=".31" stop-color="#bf836c"/>
+<stop offset=".61" stop-color="#482330"/><stop offset=".85" stop-color="#26192e"/>
+<stop offset="1" stop-color="#de8a68"/></linearGradient>
+<radialGradient id="wax" cx=".38" cy=".73" r=".78"><stop stop-color="#fff3a7"/>
+<stop offset=".55" stop-color="#ffb03b"/><stop offset="1" stop-color="#ff5228"/></radialGradient>
+<clipPath id="vessel"><path d="M632 108 Q631 122 627 139 L555 413 Q550 431 575 444 Q680 468 785 444 Q810 431 805 413 L733 139 Q729 122 728 108Z"/></clipPath>
+<filter id="merge" x="-20%" y="-30%" width="140%" height="160%"><feGaussianBlur stdDeviation="6"/>
+<feColorMatrix values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 16 -6"/></filter>
+<filter id="glow" x="-60%" y="-400%" width="220%" height="900%"><feGaussianBlur stdDeviation="17"/></filter>
+</defs><rect width="960" height="600" rx="24" fill="url(#night)"/>
+<g fill="none" stroke="#f6ad91" stroke-opacity=".14">
+<circle cx="680" cy="300" r="196"/>
+<circle cx="680" cy="300" r="228"/>
+<circle cx="680" cy="300" r="260"/>
+</g><g fill="#ffbc8b">
+<circle opacity=".45" cx="550" cy="148" r="2"/>
+<circle opacity=".45" cx="663" cy="457" r="1"/>
+<circle opacity=".45" cx="776" cy="472" r="2"/>
+<circle opacity=".45" cx="889" cy="193" r="1"/>
+<circle opacity=".45" cx="515" cy="120" r="2"/>
+<circle opacity=".45" cx="628" cy="253" r="1"/>
+<circle opacity=".45" cx="741" cy="92" r="2"/>
+<circle opacity=".45" cx="854" cy="137" r="1"/>
+<circle opacity=".45" cx="480" cy="388" r="2"/>
+<circle opacity=".45" cx="593" cy="345" r="1"/>
+<circle opacity=".45" cx="706" cy="508" r="2"/>
+<circle opacity=".45" cx="819" cy="377" r="1"/>
+<circle opacity=".45" cx="445" cy="452" r="2"/>
+<circle opacity=".45" cx="558" cy="233" r="1"/>
+<circle opacity=".45" cx="671" cy="220" r="2"/>
+<circle opacity=".45" cx="784" cy="413" r="1"/>
+<circle opacity=".45" cx="897" cy="312" r="2"/>
+<circle opacity=".45" cx="523" cy="417" r="1"/>
+<circle opacity=".45" cx="636" cy="228" r="2"/>
+<circle opacity=".45" cx="749" cy="245" r="1"/>
+<circle opacity=".45" cx="862" cy="468" r="2"/>
+<circle opacity=".45" cx="488" cy="397" r="1"/>
+<circle opacity=".45" cx="601" cy="532" r="2"/>
+<circle opacity=".45" cx="714" cy="373" r="1"/>
+<circle opacity=".45" cx="827" cy="420" r="2"/>
+<circle opacity=".45" cx="453" cy="173" r="1"/>
+<circle opacity=".45" cx="566" cy="132" r="2"/>
+<circle opacity=".45" cx="679" cy="297" r="1"/>
+<circle opacity=".45" cx="792" cy="168" r="2"/>
+<circle opacity=".45" cx="905" cy="245" r="1"/>
+<circle opacity=".45" cx="531" cy="528" r="2"/>
+<circle opacity=".45" cx="644" cy="517" r="1"/>
+<circle opacity=".45" cx="757" cy="212" r="2"/>
+<circle opacity=".45" cx="870" cy="113" r="1"/>
+<circle opacity=".45" cx="496" cy="220" r="2"/>
+<circle opacity=".45" cx="609" cy="533" r="1"/>
+<circle opacity=".45" cx="722" cy="52" r="2"/>
+<circle opacity=".45" cx="835" cy="277" r="1"/>
+<circle opacity=".45" cx="461" cy="208" r="2"/>
+<circle opacity=".45" cx="574" cy="345" r="1"/>
+<circle opacity=".45" cx="687" cy="188" r="2"/>
+<circle opacity=".45" cx="800" cy="237" r="1"/>
+<circle opacity=".45" cx="913" cy="492" r="2"/>
+<ellipse cx="680" cy="540" rx="135" ry="10" fill="#ec404a" opacity=".55" filter="url(#glow)"/></g>
+<path d="M632 108 Q631 122 627 139 L555 413 Q550 431 575 444 Q680 468 785 444 Q810 431 805 413 L733 139 Q729 122 728 108Z" fill="url(#liquid)"/>
+<g clip-path="url(#vessel)"><g filter="url(#merge)">
+<ellipse cx="680" cy="459" rx="145" ry="53" fill="url(#wax)"/>
+<ellipse cx="700" cy="337" rx="48" ry="57" fill="url(#wax)">
+<animateTransform attributeName="transform" type="translate" dur="23s" values="0 0; -10 -168; 0 0" repeatCount="indefinite" calcMode="spline" keyTimes="0;0.5;1" keySplines=".38 0 .55 1;.38 0 .55 1"/>
+</ellipse>
+<ellipse cx="646" cy="235" rx="40" ry="48" fill="url(#wax)">
+<animateTransform attributeName="transform" type="translate" dur="17s" values="0 0; 17 160; 0 0" repeatCount="indefinite" calcMode="spline" keyTimes="0;0.5;1" keySplines=".38 0 .55 1;.38 0 .55 1"/>
+</ellipse>
+<ellipse cx="681" cy="144" rx="32" ry="38" fill="url(#wax)">
+<animateTransform attributeName="transform" type="translate" dur="27s" values="0 0; 0 152; 0 0" repeatCount="indefinite" calcMode="spline" keyTimes="0;0.5;1" keySplines=".38 0 .55 1;.38 0 .55 1"/>
+</ellipse>
+<ellipse cx="718" cy="211" rx="27" ry="32" fill="url(#wax)">
+<animateTransform attributeName="transform" type="translate" dur="15s" values="0 0; -19 156; 0 0" repeatCount="indefinite" calcMode="spline" keyTimes="0;0.5;1" keySplines=".38 0 .55 1;.38 0 .55 1"/>
+</ellipse>
+<ellipse cx="629" cy="376" rx="23" ry="27" fill="url(#wax)">
+<animateTransform attributeName="transform" type="translate" dur="19s" values="0 0; 25 -134; 0 0" repeatCount="indefinite" calcMode="spline" keyTimes="0;0.5;1" keySplines=".38 0 .55 1;.38 0 .55 1"/>
+</ellipse>
+</g></g><path d="M632 108 Q631 122 627 139 L555 413 Q550 431 575 444 Q680 468 785 444 Q810 431 805 413 L733 139 Q729 122 728 108Z" fill="none" stroke="#ffb994" stroke-width="2"/>
+<path d="M637 132L569 408 M648 144L618 281" stroke="#ffe8c4" stroke-width="5" opacity=".43"/>
+<path d="M622 116L632 70Q680 57 728 70L738 116Q680 126 622 116Z" fill="url(#steel)"/>
+<ellipse cx="680" cy="70" rx="48" ry="5" fill="#623648" stroke="#f5b393"/>
+<path d="M553 430Q680 464 807 430L757 500L785 539Q680 559 575 539L603 500Z" fill="url(#steel)"/>
+<path d="M553 430Q680 464 807 430 M604 500Q680 512 756 500 M575 539Q680 559 785 539" fill="none" stroke="#ffca91" stroke-width="2"/>
+<g font-family="monospace" fill="#fff1db" font-size="15">
+<text x="64" y="84" letter-spacing="3" fill="#ffad74">FORTRANSFORMER</text>
+<text x="58" y="196" font-family="Georgia,serif" font-size="112" font-style="italic">Lava</text>
+<text x="65" y="238" font-size="17" fill="#f5c1b8">Next-token probabilities</text>
+<text x="65" y="297" fill="#dbabb6">01</text>
+<rect x="106" y="286" width="202" height="9" rx="4" fill="#462a40"/>
+<rect x="106" y="286" width="77" height="9" rx="4" fill="#ffda88"/>
+<text x="392" y="297" text-anchor="end">38.00%</text>
+<text x="65" y="336" fill="#dbabb6">02</text>
+<rect x="106" y="325" width="202" height="9" rx="4" fill="#462a40"/>
+<rect x="106" y="325" width="46" height="9" rx="4" fill="#ff9463"/>
+<text x="392" y="336" text-anchor="end">23.00%</text>
+<text x="65" y="375" fill="#dbabb6">03</text>
+<rect x="106" y="364" width="202" height="9" rx="4" fill="#462a40"/>
+<rect x="106" y="364" width="26" height="9" rx="4" fill="#ff9463"/>
+<text x="392" y="375" text-anchor="end">13.00%</text>
+<text x="65" y="414" fill="#dbabb6">04</text>
+<rect x="106" y="403" width="202" height="9" rx="4" fill="#462a40"/>
+<rect x="106" y="403" width="16" height="9" rx="4" fill="#ff9463"/>
+<text x="392" y="414" text-anchor="end">8.00%</text>
+<text x="65" y="453" fill="#dbabb6">05</text>
+<rect x="106" y="442" width="202" height="9" rx="4" fill="#462a40"/>
+<rect x="106" y="442" width="10" height="9" rx="4" fill="#ff9463"/>
+<text x="392" y="453" text-anchor="end">5.00%</text>
+<path d="M65 485H392" stroke="#654052"/>
+<text x="65" y="523" fill="#ffb495">DEMO  /  TOP 5 MASS</text>
+<text x="392" y="523" text-anchor="end">87.00%</text></g></svg>

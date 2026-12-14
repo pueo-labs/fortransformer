@@ -21,6 +21,7 @@
 !>   fortransformer eval [--suite FILE] [--ctx C] [--no-think] [--opt|--par] <model.gguf>
 !>   fortransformer doctor
 program main
+  use ft_lava, only: ft_lava_terminal, ft_lava_svg, ft_lava_plain
   use, intrinsic :: iso_fortran_env, only: input_unit, output_unit, error_unit, iostat_eor, iostat_end
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use fortransformer, only: banner, ft_status_t, ft_is_ok, ft_status_name, &
@@ -94,13 +95,13 @@ program main
   integer :: n_args
   logical :: cli_no_color, cli_color
   character(len=:), allocatable :: cmd, arg2, suggestion
-  character(len=12), parameter :: KNOWN_CMDS(23) = [ &
+  character(len=12), parameter :: KNOWN_CMDS(24) = [ &
     "ask         ", "chat        ", "run         ", "info        ", &
     "models      ", "tokenize    ", "bench       ", "ppl         ", &
     "probs       ", "embed       ", "diff        ", "attn        ", &
     "imatrix     ", "agent       ", "team        ", "pi          ", &
     "graph       ", "eval        ", "mcp         ", "a2a         ", &
-    "sign        ", "verify      ", "doctor      " ]
+    "sign        ", "verify      ", "doctor      ", "lava        " ]
 
   n_args = command_argument_count()
   cli_no_color = has_no_color_flag(n_args)
@@ -156,6 +157,8 @@ program main
         call run_bench_cmd(n_args)
       case ("ppl")
         call run_ppl_cmd(n_args)
+      case ("lava")
+        call run_lava_cmd(n_args)
       case ("probs")
         call run_probs_cmd(n_args)
       case ("embed")
@@ -2578,10 +2581,39 @@ contains
     call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(model)
   end subroutine run_ppl_cmd
 
+  subroutine run_lava_cmd(total_args)
+    integer, intent(in) :: total_args
+    integer :: i
+    logical :: svg, still
+    character(:), allocatable :: arg
+
+    svg = .false.
+    still = .false.
+    do i = 2, total_args
+      call get_arg_alloc(i, arg)
+      select case (arg)
+      case ("--svg")
+        svg = .true.
+      case ("--still")
+        still = .true.
+      case ("--no-color")
+        cycle
+      case default
+        call fail_usage("expected --svg, --still or --no-color", "lava")
+      end select
+    end do
+    if (still .and. .not. svg) call fail_usage("--still requires --svg", "lava")
+    if (svg) then
+      call ft_lava_svg(output_unit, .not. still)
+    else
+      call ft_lava_terminal(output_unit, cli_color)
+    end if
+  end subroutine run_lava_cmd
+
   subroutine run_probs_cmd(total_args)
     integer, intent(in) :: total_args
     integer :: idx, top_k, ctx_cap, chat_mode, ios
-    logical :: do_lens, use_opt, use_par, use_det, no_think
+    logical :: do_lens, use_opt, use_par, use_det, no_think, lava, still, plain_lava
     character(len=:), allocatable :: a, v, model_path, prompt_text
     type(ft_model_t) :: model
     type(ft_kv_cache_t) :: kv
@@ -2596,6 +2628,9 @@ contains
     ctx_cap = 2048
     chat_mode = -1
     do_lens = .false.; use_opt = .false.; use_par = .false.; use_det = .false.; no_think = .false.
+    lava = .false.
+    plain_lava = .false.
+    still = .false.
 
     idx = 2
     do while (idx <= total_args)
@@ -2614,6 +2649,15 @@ contains
         read (v, *, iostat=ios) ctx_cap
         if (ios /= 0 .or. ctx_cap < 1 .or. ctx_cap > 1048576) call fail_usage("--ctx must be in 1..1048576", "probs")
         idx = idx + 2
+      else if (a == "--plain") then
+        plain_lava = .true.
+        idx = idx + 1
+      else if (a == "--lava") then
+        lava = .true.
+        idx = idx + 1
+      else if (a == "--still") then
+        still = .true.
+        idx = idx + 1
       else if (a == "--logit-lens") then
         do_lens = .true.; idx = idx + 1
       else if (a == "--chat") then
@@ -2645,6 +2689,9 @@ contains
       end if
     end do
 
+    if (lava .and. do_lens) call fail_usage("--lava and --logit-lens cannot be combined", "probs")
+    if ((still .or. plain_lava) .and. .not. lava) call fail_usage("--still and --plain require --lava", "probs")
+    if (still .and. plain_lava) call fail_usage("choose either --plain or --still", "probs")
     if (idx + 1 /= total_args) call print_usage_and_fail()
     call get_arg_alloc(idx, model_path)
     call get_arg_alloc(idx + 1, prompt_text)
@@ -2679,7 +2726,13 @@ contains
       if (.not. ft_is_ok(st)) call fail_status(st)
       call ft_eval_probs(ws%logits, model%hp%n_vocab, top_k, summary, st)
       if (.not. ft_is_ok(st)) call fail_status(st)
-      call ft_print_probs_report(model%hp%name, model%tok, summary, output_unit)
+      if (plain_lava) then
+        call ft_lava_plain(output_unit, summary)
+      else if (lava) then
+        call ft_lava_svg(output_unit, .not. still, summary)
+      else
+        call ft_print_probs_report(model%hp%name, model%tok, summary, output_unit)
+      end if
     end if
 
     deallocate (ids)
@@ -4209,7 +4262,7 @@ contains
     print '(a)', "  " // ft_ui_green("Inspect & Verify:   ", use_color) // &
                  "info, models, sign, verify, doctor"
     print '(a)', "  " // ft_ui_green("Workbench & Eval:   ", use_color) // &
-                 "bench, ppl, probs, diff, attn, embed, imatrix, eval"
+                 "bench, ppl, probs, lava, diff, attn, embed, imatrix, eval"
     print '(a)', "  " // ft_ui_green("Agents & Protocols: ", use_color) // &
                  "agent, team, pi, graph, mcp, a2a"
     print '(a)', ""
@@ -4292,7 +4345,8 @@ contains
     print '(a)', ft_ui_bold("Math/AI Workbench & Evaluation:", cli_color)
     print '(a)', "  fortransformer bench [--pp N] [--tg M] [--reps R] [--kv-f16|--kv-q8] [--opt|--par|--compare] <model.gguf>"
     print '(a)', "  fortransformer ppl [--file PATH] [--stride N] [--ctx C] [--kv-f16|--kv-q8] [--opt|--par] <model.gguf> [text]"
-    print '(a)', "  fortransformer probs [--top-k K] [--logit-lens] [--ctx C] [--chat auto] [--no-think] <model.gguf> <prompt>"
+    print '(a)', "  fortransformer lava [--svg [--still]]"
+    print '(a)', "  fortransformer probs [--lava [--still|--plain]] [--top-k K] [--logit-lens] [--ctx C] <model.gguf> <prompt>"
     print '(a)', "  fortransformer embed [--pooling last|mean] [--ctx C] [--opt|--par] <model.gguf> <text1> [text2 ...]"
     print '(a)', "  fortransformer diff [--ctx C] [--kv-f16|--kv-q8] [--opt|--par] <modelA.gguf> <modelB.gguf> <prompt>"
     print '(a)', "  fortransformer attn [--layer L] [--head H] [--ctx C] [--kv-f16|--kv-q8] [--opt|--par] <model.gguf> <prompt>"
@@ -4357,9 +4411,13 @@ contains
         " fortransformer bench [--pp N] [--tg M] [--reps R] [--kv-f16|--kv-q8]"
       print '(a)', "                       [--opt|--par|--compare] <model.gguf>"
       print '(a)', ft_ui_bold("Example:", cli_color) // " fortransformer bench --compare model.gguf"
+    case ("lava")
+      print '(a)', "  fortransformer lava [--no-color]"
+      print '(a)', "  fortransformer lava --svg [--still] > lamp.svg"
+      print '(a)', "  fortransformer probs --lava [--still] model.gguf prompt > lamp.svg"
     case ("probs")
       print '(a)', ft_ui_bold("Usage:", cli_color) // &
-        " fortransformer probs [--top-k K] [--logit-lens] [--chat auto] [--no-think]"
+        " fortransformer probs [--top-k K] [--logit-lens|--lava [--still|--plain]] [--chat auto] [--no-think]"
       print '(a)', "                       [--opt|--par] <model.gguf> <prompt>"
     case ("diff")
       print '(a)', ft_ui_bold("Usage:", cli_color) // &

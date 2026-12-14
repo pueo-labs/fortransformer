@@ -2089,8 +2089,10 @@ contains
     end do
   end subroutine ft_matmul_q5_k_dc
 
-  !> Wave 20 GPU-offload-pure batched Q6_K matmul (1 <= nb <= FT_PREFILL_TBLK):
-  !> fused zero-tile unpack + scalar int32 inner reductions (T0 bit-identical).
+  !> Batched Q6_K. Decode and scale 256 signed coefficients once per
+  !> superblock per output row. Each is bounded by 128 * 32 = 4096.
+  !> The complete integer dot fits int32 even for activation -128.
+  !> Keep the existing floating-point accumulation order.
   pure subroutine ft_matmul_q6_k_dc(y, w_raw, n_in, n_out, is_le, act_sc, act_q, nb)
     real(real32), contiguous, intent(out) :: y(:, :)
     integer(int8), contiguous, intent(in) :: w_raw(:), act_q(:, :)
@@ -2099,55 +2101,56 @@ contains
     logical, intent(in) :: is_le
     integer :: n_sb, j, b, half, ig, l, act_base, t
     integer(int64) :: row_bytes, row_off, off, ql_off, qh_off, sc_off
-    integer(int32) :: aux(FT_PREFILL_TBLK), t1, t2, t3, t4
     integer(int32) :: ql0, ql1, qhb, s0, s2, s4, s6
     real(real32) :: sumf(FT_PREFILL_TBLK), d_w
+    integer(int16) :: coeff(FT_QK_K)
+    integer(int32) :: acc
 
     n_sb = n_in / FT_QK_K
     row_bytes = int(n_sb, int64) * int(FT_Q6_K_BYTES, int64)
 
     do concurrent (j = 1:n_out) default(none) &
         shared(y, w_raw, act_sc, act_q, n_sb, row_bytes, is_le, nb) &
-        local(row_off, off, ql_off, qh_off, sc_off, sumf, d_w, &
-              aux, t1, t2, t3, t4, ql0, ql1, qhb, &
+        local(coeff, acc, row_off, off, ql_off, qh_off, sc_off, sumf, d_w, &
+              ql0, ql1, qhb, &
               s0, s2, s4, s6, b, half, ig, l, act_base, t)
       row_off = int(j - 1, int64) * row_bytes + 1_int64
       sumf(1:nb) = 0.0_real32
       do b = 0, n_sb - 1
         off = row_off + int(b, int64) * int(FT_Q6_K_BYTES, int64)
         d_w = f16_decode_bytes_dc(w_raw, off + 208_int64, is_le)
-        aux(1:nb) = 0_int32
         do half = 0, 1
           ql_off = off + int(64 * half, int64)
           qh_off = off + 128_int64 + int(32 * half, int64)
           sc_off = off + 192_int64 + int(8 * half, int64)
-          act_base = b * FT_QK_K + 128 * half
+          act_base = 128 * half
           do ig = 0, 1
             s0 = int(w_raw(sc_off + int(ig + 0, int64)), int32)
             s2 = int(w_raw(sc_off + int(ig + 2, int64)), int32)
             s4 = int(w_raw(sc_off + int(ig + 4, int64)), int32)
             s6 = int(w_raw(sc_off + int(ig + 6, int64)), int32)
-            do t = 1, nb
-              t1 = 0_int32; t2 = 0_int32; t3 = 0_int32; t4 = 0_int32
-              do l = 0, 15
-                ql0 = iand(int(w_raw(ql_off + int(16 * ig + l, int64)), int32), 255_int32)
-                ql1 = iand(int(w_raw(ql_off + int(16 * ig + l + 32, int64)), int32), 255_int32)
-                qhb = iand(int(w_raw(qh_off + int(16 * ig + l, int64)), int32), 255_int32)
-                t1 = t1 + (ior(iand(ql0, 15_int32), ishft(iand(qhb, 3_int32), 4)) - 32_int32) * &
-                          int(act_q(act_base + 16 * ig + l + 1, t), int32)
-                t2 = t2 + (ior(iand(ql1, 15_int32), ishft(iand(ishft(qhb, -2), 3_int32), 4)) - 32_int32) * &
-                          int(act_q(act_base + 16 * ig + l + 33, t), int32)
-                t3 = t3 + (ior(ishft(ql0, -4),      ishft(iand(ishft(qhb, -4), 3_int32), 4)) - 32_int32) * &
-                          int(act_q(act_base + 16 * ig + l + 65, t), int32)
-                t4 = t4 + (ior(ishft(ql1, -4),      ishft(iand(ishft(qhb, -6), 3_int32), 4)) - 32_int32) * &
-                          int(act_q(act_base + 16 * ig + l + 97, t), int32)
-              end do
-              aux(t) = aux(t) + s0 * t1 + s2 * t2 + s4 * t3 + s6 * t4
+            do l = 0, 15
+              ql0 = iand(int(w_raw(ql_off + int(16 * ig + l, int64)), int32), 255_int32)
+              ql1 = iand(int(w_raw(ql_off + int(16 * ig + l + 32, int64)), int32), 255_int32)
+              qhb = iand(int(w_raw(qh_off + int(16 * ig + l, int64)), int32), 255_int32)
+              coeff(act_base + 16 * ig + l + 1) = &
+                int(s0 * (ior(iand(ql0, 15_int32), ishft(iand(qhb, 3_int32), 4)) - 32_int32), int16)
+              coeff(act_base + 16 * ig + l + 33) = &
+                int(s2 * (ior(iand(ql1, 15_int32), ishft(iand(qhb, 12_int32), 2)) - 32_int32), int16)
+              coeff(act_base + 16 * ig + l + 65) = &
+                int(s4 * (ior(ishft(ql0, -4), iand(qhb, 48_int32)) - 32_int32), int16)
+              coeff(act_base + 16 * ig + l + 97) = &
+                int(s6 * (ior(ishft(ql1, -4), ishft(iand(qhb, 192_int32), -2)) - 32_int32), int16)
             end do
           end do
         end do
+        act_base = b * FT_QK_K
         do t = 1, nb
-          sumf(t) = sumf(t) + (d_w * act_sc(b + 1, t)) * real(aux(t), real32)
+          acc = 0_int32
+          do l = 1, FT_QK_K
+            acc = acc + int(coeff(l), int32) * int(act_q(act_base + l, t), int32)
+          end do
+          sumf(t) = sumf(t) + (d_w * act_sc(b + 1, t)) * real(acc, real32)
         end do
       end do
       do t = 1, nb
