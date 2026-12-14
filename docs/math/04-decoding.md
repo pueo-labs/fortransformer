@@ -124,3 +124,35 @@ Parity here is exact: the token ids must equal llama.cpp's. The algorithms below
 ## 4.5 Chat template (K17)
 
 The template of each supported instruct model is hard-coded as Fortran string assembly; there is no Jinja interpreter. Special tokens are inserted as ids, not as text to be re-tokenized. Oracle: the prompt token ids equal those from `llama-tokenize` on the rendered template for single-turn and multi-turn inputs.
+
+## Speculative verification and the sampling grid
+
+For a fixed prefix let the target and proposal probabilities be p and q.
+[Leviathan, Kalman and Matias](https://proceedings.mlr.press/v202/leviathan23a.html)
+accept proposal i with probability min(1, p_i/q_i) on the support of q.
+Thus accepted mass is min(p_i,q_i). The rejection probability R equals both
+the sum of positive differences (p_i - q_i) and half the L1 distance.
+A correction drawn proportionally to those positive differences contributes
+exactly the missing mass. When R is zero, no correction is needed. Applying
+the argument conditionally requires that both models see the same committed
+prefix after rejection. Greedy agreement alone cannot test this property.
+
+The implementation uses shifted binary64 softmax with a temperature floor
+of 1e-6 and exponent floor of -700 for finite inputs. See the rounding analysis
+of [Blanchard, Higham and Higham](https://arxiv.org/abs/1909.03469).
+The acceptance test compares u*q_i to p_i without a denominator floor.
+For a uniform draw on the 2^24 point left grid, an interval [a,b) has
+probability (ceil(2^24 b) - ceil(2^24 a))/2^24. Its error is strictly
+less than 2^-24, even if a rare leading interval receives the zero draw
+and a trailing one disappears. With fixed exact interval boundaries the
+categorical total variation error is at most V / 2^25. By coupling the
+proposal, acceptance and correction draws, a single verified step costs
+at most (V+1) / 2^24 in total variation from grid rounding alone. This
+assumes independent uniform words. It excludes finite arithmetic in the
+CDF, temperature clipping, logit drift and PRNG correlations.
+
+In `test_phase_d1`, p=(2,1,1)/4 and q=(1,3,0)/4 yield accepted counts
+(6,6,0) and correction counts (6,0,6) in 24 equal cells. These are
+continuous-law quadrature cells aligned to all boundaries, not a histogram
+of PRNG outputs. A second test finds a single two-token round rejecting
+proposal two and compares both next-logit vectors with full-prefix replay.

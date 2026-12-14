@@ -18,13 +18,15 @@ program test_sha256
   ! Vector 1: empty string ""
   call ft_sha256_string("", got)
   if (got /= "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") then
-    error stop "FAIL: SHA-256 empty string mismatch: " // got
+    print '(a)', "FAIL: SHA-256 empty string mismatch: " // got
+    error stop 1
   end if
 
   ! Vector 2: "abc"
   call ft_sha256_string("abc", got)
   if (got /= "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") then
-    error stop "FAIL: SHA-256 'abc' mismatch: " // got
+    print '(a)', "FAIL: SHA-256 'abc' mismatch: " // got
+    error stop 1
   end if
   b3 = [int(iachar("a"), int8), int(iachar("b"), int8), int(iachar("c"), int8)]
   call ft_sha256_bytes(b3, got)
@@ -35,7 +37,8 @@ program test_sha256
   ! Vector 3: 448-bit (56 bytes, forces extra padding block)
   call ft_sha256_string("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", got)
   if (got /= "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1") then
-    error stop "FAIL: SHA-256 448-bit vector mismatch: " // got
+    print '(a)', "FAIL: SHA-256 448-bit vector mismatch: " // got
+    error stop 1
   end if
 
   ! Vector 4: 896-bit (112 bytes, multi-block)
@@ -43,7 +46,8 @@ program test_sha256
     "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmno" // &
     "ijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu", got)
   if (got /= "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1") then
-    error stop "FAIL: SHA-256 896-bit vector mismatch: " // got
+    print '(a)', "FAIL: SHA-256 896-bit vector mismatch: " // got
+    error stop 1
   end if
 
   ! Vector 5: 1,000,000 repetitions of 'a' via streaming updates
@@ -54,7 +58,8 @@ program test_sha256
   end do
   call ft_sha256_final(ctx, got)
   if (got /= "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0") then
-    error stop "FAIL: SHA-256 1M 'a' vector mismatch: " // got
+    print '(a)', "FAIL: SHA-256 1M 'a' vector mismatch: " // got
+    error stop 1
   end if
 
   ! Vector 6: file stream hashing
@@ -66,7 +71,8 @@ program test_sha256
   close (u, status="delete")
   if (.not. ft_is_ok(st)) error stop "FAIL: ft_sha256_file returned error"
   if (got /= "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") then
-    error stop "FAIL: ft_sha256_file mismatch: " // got
+    print '(a)', "FAIL: ft_sha256_file mismatch: " // got
+    error stop 1
   end if
 
   ! Provenance helpers

@@ -51,30 +51,42 @@ contains
     s = ((a(0) + a(1)) + (a(2) + a(3))) + ((a(4) + a(5)) + (a(6) + a(7)))
   end function reduce8_tree
 
-  !> Single-row F32 dot with 8 interleaved accumulators and balanced tree reduction.
+  !> Single-row F32 dot with 8 interleaved scalar accumulators and balanced tree reduction.
+  !> Scalar accumulators a0..a7 prevent aggressive host loop rerolling under nvfortran -O3.
   pure real(real32) function dot_f32_8lane(w_col, x, n_in) result(res)
     real(real32), contiguous, intent(in) :: w_col(:), x(:)
     integer, intent(in) :: n_in
-    real(real32) :: a(0:7)
+    real(real32) :: a0, a1, a2, a3, a4, a5, a6, a7, prod
     integer :: i, n8, r
 
-    a = 0.0_real32
+    a0 = 0.0_real32; a1 = 0.0_real32; a2 = 0.0_real32; a3 = 0.0_real32
+    a4 = 0.0_real32; a5 = 0.0_real32; a6 = 0.0_real32; a7 = 0.0_real32
     n8 = n_in - mod(n_in, 8)
     do i = 1, n8, 8
-      a(0) = a(0) + w_col(i + 0) * x(i + 0)
-      a(1) = a(1) + w_col(i + 1) * x(i + 1)
-      a(2) = a(2) + w_col(i + 2) * x(i + 2)
-      a(3) = a(3) + w_col(i + 3) * x(i + 3)
-      a(4) = a(4) + w_col(i + 4) * x(i + 4)
-      a(5) = a(5) + w_col(i + 5) * x(i + 5)
-      a(6) = a(6) + w_col(i + 6) * x(i + 6)
-      a(7) = a(7) + w_col(i + 7) * x(i + 7)
+      a0 = a0 + w_col(i + 0) * x(i + 0)
+      a1 = a1 + w_col(i + 1) * x(i + 1)
+      a2 = a2 + w_col(i + 2) * x(i + 2)
+      a3 = a3 + w_col(i + 3) * x(i + 3)
+      a4 = a4 + w_col(i + 4) * x(i + 4)
+      a5 = a5 + w_col(i + 5) * x(i + 5)
+      a6 = a6 + w_col(i + 6) * x(i + 6)
+      a7 = a7 + w_col(i + 7) * x(i + 7)
     end do
     do i = n8 + 1, n_in
       r = i - n8 - 1
-      a(r) = a(r) + w_col(i) * x(i)
+      prod = w_col(i) * x(i)
+      select case (r)
+      case (0); a0 = a0 + prod
+      case (1); a1 = a1 + prod
+      case (2); a2 = a2 + prod
+      case (3); a3 = a3 + prod
+      case (4); a4 = a4 + prod
+      case (5); a5 = a5 + prod
+      case (6); a6 = a6 + prod
+      case default; a7 = a7 + prod
+      end select
     end do
-    res = reduce8_tree(a)
+    res = ((a0 + a1) + (a2 + a3)) + ((a4 + a5) + (a6 + a7))
   end function dot_f32_8lane
 
   !> Wave 8 optimized F32 matvec: y(1:n_out) = W(1:n_in, 1:n_out)^T * x(1:n_in).
