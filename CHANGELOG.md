@@ -1,17 +1,17 @@
 # Release notes
 
-## Unreleased
+## 1.1.0
 
+- Add [local document and graph retrieval](docs/agent-sessions.md) to branching `pi` conversations. Inspect excerpts and team reviews, require evidence before generation and export the board.
+- Restrict file access after imports, disable tools for planners and reviewers, and reject incomplete drafts and ambiguous verdicts.
 - Reuse Q6_K coefficients across prompt columns. See [measurements and limits](docs/inference-comparison.md#q6_k-prompt-projections).
 - Add the [Lava probability viewer](docs/guide.md#lava), plain text and a stationary SVG mode.
 - Add scale-safe signal statistics and optional review in the numerical routing example.
-
 - Accelerate Q8_K activation conversion and prevent reciprocal overflow
   for tiny blocks. Fused normalization and reference conversion now
   share the same cutoff. Extremely small inputs may change results.
 - Add a [numerical tool example](example/route_numerics.f90) and
   [native CPU measurements](docs/inference-comparison.md).
-
 - Display large token rates and standard deviations in scientific notation
   when fixed decimals would overflow a benchmark column.
 

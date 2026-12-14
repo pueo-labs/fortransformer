@@ -338,12 +338,15 @@ contains
 
   !> Graph-guided k-hop BFS retrieval over CSR adjacency arrays.
   !> Returns a compact provenance-cited neighborhood block ready for prompt injection.
-  subroutine ft_kg_query_context(kg, query, max_hops, max_chars, out_ctx, n_matched_edges)
+  subroutine ft_kg_query_context(kg, query, max_hops, max_chars, out_ctx, n_matched_edges, whole_ids)
     type(ft_kg_t), intent(inout) :: kg
     character(len=*), intent(in) :: query
     integer, intent(in) :: max_hops, max_chars
     character(len=:), allocatable, intent(out) :: out_ctx
     integer, intent(out) :: n_matched_edges
+    logical, optional, intent(in) :: whole_ids
+    logical :: exact, found
+    integer :: depth
     integer, allocatable :: dist(:), q(:), edge_seen(:)
     integer :: qh, qt, i, u, v, k, ei, hops_lim, char_lim
     character(len=:), allocatable :: ql, line_s
@@ -365,10 +368,21 @@ contains
       return
     end if
 
-    ! Seed BFS with every node whose ID matches or appears in the query
+    exact = .false.
+    if (present(whole_ids)) exact = whole_ids
+    if (exact) then
+      do i = 1, len(ql)
+        if (.not. is_ident_char(ql(i:i))) ql(i:i) = " "
+      end do
+      ql = " "//ql//" "
+    end if
     do i = 1, kg%n_nodes
-      if (index(ql, to_lower(kg%nodes(i)%id)) > 0 .or. &
-          index(to_lower(kg%nodes(i)%id), ql) > 0) then
+      if (exact) then
+        found = index(ql," "//to_lower(kg%nodes(i)%id)//" ") > 0
+      else
+        found = index(ql,to_lower(kg%nodes(i)%id)) > 0 .or. index(to_lower(kg%nodes(i)%id),ql) > 0
+      end if
+      if (found) then
         dist(i) = 0
         qt = qt + 1
         q(qt) = i
@@ -381,7 +395,7 @@ contains
       do k = kg%row_ptr(u), kg%row_ptr(u + 1) - 1
         ei = kg%col_edge(k)
         v = kg%col_nbr(k)
-        edge_seen(ei) = 1
+        if (edge_seen(ei) == 0) edge_seen(ei) = dist(u)+1
         if (dist(v) < 0) then
           dist(v) = dist(u) + 1
           qt = qt + 1
@@ -391,18 +405,20 @@ contains
     end do
 
     out_ctx = "[CSR Ontology Neighborhood: " // trim(query) // "]"
-    do i = 1, kg%n_edges
-      if (edge_seen(i) == 1) then
+    ! Keep direct matches ahead of neighbors under a tight prompt budget.
+    do depth = 1, hops_lim
+      do i = 1, kg%n_edges
+        if (edge_seen(i) /= depth) cycle
         u = kg%edges(i)%src; v = kg%edges(i)%dst
         line_s = new_line('a') // "- (" // kg%nodes(u)%id // " :" // kg%nodes(u)%kind // ") --" // &
                  kg%edges(i)%predicate // "--> (" // kg%nodes(v)%id // " :" // kg%nodes(v)%kind // ")"
         if (len_trim(kg%edges(i)%source_ref) > 0) then
           line_s = line_s // " [" // kg%edges(i)%source_ref // "]"
         end if
-        if (len(out_ctx) + len(line_s) > char_lim) exit
+        if (len(out_ctx) + len(line_s) > char_lim) cycle
         out_ctx = out_ctx // line_s
         n_matched_edges = n_matched_edges + 1
-      end if
+      end do
     end do
 
     deallocate (dist, q, edge_seen)

@@ -2,7 +2,7 @@
 
 Run a local GGUF model, inspect its logits and attention, or embed inference in a numerical program. The engine, CLI and five examples under [samples/](samples/) use standard Fortran 2018. The core has no package dependencies. The [parity record](docs/parity.md) names the exact models and upstream revisions used in each comparison. Daily tests use offline fixtures.
 
-**[Version 1.0.2](https://github.com/pueo-labs/fortransformer/releases/tag/v1.0.2)** includes Linux x86_64, macOS arm64 and Windows x86_64 binaries, source archives and SHA-256 checksums. Read the [release notes](CHANGELOG.md) and [numerical review](docs/review.md).
+**[Version 1.1.0](https://github.com/pueo-labs/fortransformer/releases/tag/v1.1.0)** includes Linux x86_64, macOS arm64 and Windows x86_64 binaries, source archives and SHA-256 checksums. Read the [release notes](CHANGELOG.md) and [numerical review](docs/review.md).
 
 ```
 > be FORTRAN
@@ -48,7 +48,7 @@ Embed directly as a zero-dependency `fpm` library in any Fortran codebase (see [
 
 ```toml
 [dependencies]
-fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.0.2" }
+fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.1.0" }
 ```
 
 Try a [source review](samples/chat_workbench/README.md) without downloading weights. The lead proposes a draft, a verifier checks the original record, and you decide how to resolve the challenge.
@@ -57,6 +57,26 @@ Try a [source review](samples/chat_workbench/README.md) without downloading weig
 cd samples/chat_workbench
 fpm run --profile strict
 ```
+
+## Ask questions about local files
+
+Run `fortransformer pi --ctx 4096 --par --no-think model.gguf`
+in this checkout. Try the following at the prompt.
+
+```text
+/add docs/math.md
+/index src/engine/ft_model.f90
+/grounded on
+/find ft_model_load
+/team Where is ft_model_load defined? Cite the graph edge.
+/evidence
+/board
+```
+
+[The session guide](docs/agent-sessions.md) shows how to branch a conversation,
+see the exact excerpts, and audit a review. Three roles share one local model.
+A real label can still point to the wrong fact. Check the cited line before
+acting on an answer.
 
 ## Why Fortran
 
@@ -79,7 +99,7 @@ The history, with sources and its limits, lives in [docs/heritage.md](docs/herit
 
 [![Animated lava lamp with five example next-token probabilities](docs/screenshots/lava.svg)](docs/guide.md#lava)
 
-On main, try `fortransformer lava --svg > lamp.svg` without weights or
+Try `fortransformer lava --svg > lamp.svg` without weights or
 `fortransformer probs --lava model.gguf "Once upon a time" > lamp.svg`
 for a model snapshot. [Plain text and still options](docs/guide.md#lava)
 are available.

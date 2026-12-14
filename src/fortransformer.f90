@@ -114,6 +114,7 @@ module fortransformer
                       ft_kg_query_context, ft_kg_print_summary, ft_kg_format_json
   use ft_a2a, only: ft_a2a_task_t, ft_a2a_agent_card_json, ft_a2a_task_json, &
                     ft_a2a_handle_line, ft_a2a_serve_stdio
+  use ft_retrieval, only: ft_citations_valid, ft_documents_t, ft_documents_add, ft_documents_search, ft_documents_clear
   use ft_pi, only: FT_PI_MAX_NODES, ft_session_node_t, ft_session_tree_t, &
                    ft_tree_init, ft_tree_append, ft_tree_fork, ft_tree_checkout, &
                    ft_tree_lineage, ft_tree_print, ft_tree_save_jsonl, ft_pi_repl
@@ -247,6 +248,7 @@ module fortransformer
             ft_team_run, ft_print_team_report, ft_team_format_json, &
             ft_team_save_trace_md
   public :: ft_mcp_server_t, ft_mcp_handle_line, ft_mcp_serve_stdio
+  public :: ft_citations_valid, ft_documents_t, ft_documents_add, ft_documents_search, ft_documents_clear
   public :: FT_KG_MAX_NODES, FT_KG_MAX_EDGES, ft_kg_node_t, ft_kg_edge_t, ft_kg_t, &
             ft_kg_init, ft_kg_free, ft_kg_add_node, ft_kg_add_triple, &
             ft_kg_build_csr, ft_kg_index_fortran_file, ft_kg_load_tsv, &
@@ -298,7 +300,7 @@ module fortransformer
             ft_ui_looks_like_model_path, ft_ui_ends_with_ci, &
             ft_ui_resolve_model_env
 
-  character(len=*), parameter :: version = "1.0.2"
+  character(len=*), parameter :: version = "1.1.0"
 
 contains
 

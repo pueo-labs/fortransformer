@@ -56,7 +56,8 @@ fortransformer/
       ft_agent.f90             # ReAct agent harness, real64 calculator, scientific tools, epoch compaction, eval
       ft_team.f90              # Blackboard Planner -> Executor -> Verifier bot team
       ft_graph.f90             # Compressed Sparse Row (CSR) Fortran ontology/knowledge graph
-      ft_pi.f90                # Minimal pi-style DAG session-tree REPL (/tree, /fork, /checkout)
+      ft_retrieval.f90         # Local UTF-8 passages, BM25 and citation checks
+      ft_pi.f90                # Branching terminal sessions, retrieval and team review
       ft_mcp.f90               # Zero-socket stdio JSON-RPC 2.0 MCP server (1 MiB chunked reader)
       ft_a2a.f90               # Linux Foundation A2A agent-card & stdio JSON-RPC 2.0 task server
     verify/
@@ -101,7 +102,7 @@ Dependencies flow strictly downward from Layer 5 to Layer 0. No circular depende
 ```mermaid
 flowchart TD
   CLI["app/main.f90 (CLI)"] --> FACADE["fortransformer (Public API)"]
-  FACADE --> ENGINE["Layer 3: ft_model, ft_kv_cache, ft_forward, ft_sampler, ft_speculative, ft_constrained, ft_agent, ft_team, ft_graph, ft_pi, ft_mcp, ft_a2a"]
+  FACADE --> ENGINE["Layer 3: ft_model, ft_kv_cache, ft_forward, ft_sampler, ft_speculative, ft_constrained, ft_agent, ft_retrieval, ft_team, ft_graph, ft_pi, ft_mcp, ft_a2a"]
   FACADE --> FORMAT["Layer 1: ft_gguf, ft_safetensors, ft_utf8, ft_bpe, ft_tokenizer, ft_chat"]
   FACADE --> VERIFY["Layer 4: ft_parity, ft_bench, ft_eval, ft_fixture_gen, ft_terminal_svg"]
   ENGINE --> KERNELS["Layer 2: ft_kernels_ref, ft_quant_ref, ft_kquants_ref, ft_kernels_opt, ft_kernels_par, ft_deltanet"]
@@ -143,6 +144,7 @@ To satisfy Issue [#12](https://github.com/pueo-labs/fortransformer/issues/12) (a
 - **Evaluation, parity, roofline, and agentic harness:**
   - `ft_eval_perplexity`, `ft_eval_probs`, `ft_eval_logit_lens`, `ft_eval_embed`, `ft_eval_diff_logits`, `ft_eval_attn_map`, `ft_eval_imatrix`, `ft_print_doctor_report`.
   - `ft_compare_tensors`, `ft_compare_logits`, `ft_model_account`, `ft_stream_probe`, `ft_bench_print_table`.
+  - `ft_documents_t`, `ft_documents_add`, `ft_documents_search`, `ft_documents_clear` and `ft_citations_valid` for [local retrieval](agent-sessions.md). The caller supplies the byte budget and can request selective matching.
   - `ft_agent_run`, `ft_eval_run_suite`, `ft_team_run`, `ft_kg_*` (CSR ontology graph), `ft_tree_*` / `ft_pi_repl`, `ft_mcp_*`, `ft_a2a_*`.
 
 ## 5. Error handling and safety boundaries

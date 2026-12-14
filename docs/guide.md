@@ -125,8 +125,8 @@ fortransformer team --par --no-think --max-rounds 2 --save-trace trace.md /path/
 # Pure-Fortran CSR Ontology & Knowledge Graph engine (auto-indexes .f90 modules/types/procs):
 fortransformer graph --hops 2 --query ft_model src/engine/*.f90
 
-# Minimal pi-style DAG session-tree REPL (/tree, /fork, /checkout, /index, /kg, /save):
-fortransformer pi --par --no-think /path/to/model.gguf
+# Branching chat with /add, /index, /find, /grounded on, /team and /board:
+fortransformer pi --ctx 4096 --par --no-think /path/to/model.gguf
 
 # Zero-socket, zero-daemon stdio JSON-RPC 2.0 MCP & A2A servers:
 fortransformer mcp [/path/to/model.gguf]
@@ -147,8 +147,12 @@ fortransformer a2a --serve [/path/to/model.gguf]
 - `chat [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--ctx C] [--max-tokens N] [--temp T] [--dry-multiplier M] [--xtc-prob P] [--yarn-scale S] [--yarn-orig-ctx N] [--stop S] [--seed S] [--kv-f16|--kv-q8] [--ref|--opt|--par] [--deterministic] [--plain] [--no-color] [model.gguf]`
 - `bench [--pp N] [--tg M] [--reps R] [--kv-f16|--kv-q8] [--opt|--par|--compare] <model.gguf>`
 - `ppl [--file PATH] [--stride N] [--ctx C] [--kv-f16|--kv-q8]`, `probs [--top-k K] [--logit-lens]`, `embed [--pooling last|mean]`, `diff`, `attn [--layer L] [--head H]`, `imatrix [--file PATH] [--ctx C]`, `eval [--suite FILE]`, `doctor`
-- `agent [--json]`, `team [--max-rounds R] [--save-trace FILE] [--json]`, `pi`, `graph [--hops H] [--query Q] [--json] <file1.f90|triples.tsv> [...]`, `mcp [--kv-f16|--kv-q8]`, `a2a [--card|--serve] [--kv-f16|--kv-q8] [--opt|--par]`
+- `agent [--json]`, `team [--max-rounds R] [--save-trace FILE] [--json]`, `pi [--ctx C] [--max-tokens M] [--no-think] [--opt|--par] <model.gguf>`, `graph [--hops H] [--query Q] [--json] <file1.f90|triples.tsv> [...]`, `mcp [--kv-f16|--kv-q8]`, `a2a [--card|--serve] [--kv-f16|--kv-q8] [--opt|--par]`
 - Every subcommand supports `-h` / `--help` (and `--` to separate options from positional filenames); global `-v` / `-V` / `--version` prints the version banner; `NO_COLOR=1` or `--no-color` disables ANSI styling; `FORTRANSFORMER_MODEL=<path>` supplies a default model path for `ask`, `chat`, and `info`.
+
+For a walkthrough of `pi`, see [local files, graph retrieval and team review](agent-sessions.md).
+Use `/find` before sending a question and `/evidence` after it. `/grounded on`
+skips generation if no qualifying evidence fits.
 
 ### Saving work safely
 
@@ -195,7 +199,7 @@ Add `fortransformer` to your project's `fpm.toml`:
 
 ```toml
 [dependencies]
-fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.0.2" }
+fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.1.0" }
 ```
 
 Two complete runnable examples ship in `example/`:
@@ -229,7 +233,7 @@ Every numerical step in the forward pass has a readable reference implementation
 
 ## 5. How `fortransformer` is tested
 
-- **Offline CI suite**. The 34 test programs run locally with `fpm test --profile strict`. CI also audits Fortran in examples, samples and packaging, checks the manifest and workflows, exercises IEEE traps, and requires at least 80% executable line coverage under `src/`.
+- **Offline CI suite**. The 35 test programs run locally with `fpm test --profile strict`. CI also audits Fortran in examples, samples and packaging, checks the manifest and workflows, exercises IEEE traps, and requires at least 80% executable line coverage under `src/`.
 - **Cross-compiler verification:** Tested on both GNU Fortran (`gfortran 16.2.0`) and LLVM `flang 23.1.7` (1 to 16 threads with `-fdo-concurrent-to-openmp=host`).
 - **Oracle parity ladder (`docs/parity.md`):** Measured against the pinned `llama.cpp` build (`b13043`, Decision R2) across 11 real open-weight GGUFs from `260K` parameters up to `6.92B` total parameters (`OLMoE-1B-7B` 64-expert Sparse MoE).
 

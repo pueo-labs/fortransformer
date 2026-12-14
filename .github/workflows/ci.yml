@@ -146,10 +146,18 @@ jobs:
           test ! -e blocked.jsonl
           grep -q 'Line too long' pi.log
           test -f session.jsonl
+          printf 'Cedar LARK\n' > facts.txt
+          printf '/add facts.txt\n/find cedar\n/grounded on\n/clear-sources\n/team cedar\n/checkout 0x\n/context\n/quit\n' |
+            "$bin" pi --max-tokens 8 "$model" > retrieval.log
+          grep -Fq '[D1:L1] Cedar LARK' retrieval.log
+          grep -q 'Skipped generation' retrieval.log
+          grep -q 'usage: /checkout' retrieval.log
+          grep -q 'nodes=0/256' retrieval.log
+          grep -q 'files=0 .*model_file_tools=F' retrieval.log
 
       - name: Exercise numerical error paths with IEEE traps enabled
         run: |
-          fpm test test_security_fuzz test_parity test_phase_e test_agent --flag \
+          fpm test test_security_fuzz test_parity test_phase_e test_agent test_session_retrieval --flag \
             "-std=f2018 -O2 -ffp-contract=off -ffpe-trap=invalid,zero,overflow -Wall -Wextra -Werror"
 
       - name: Enforce language rule

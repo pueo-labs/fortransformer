@@ -335,7 +335,15 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - Compare single and reviewed choices over 36 numerical requests. Report incorrect calls and missed calls separately. Add a fixed-order reduction for resident arrays.
 - Render the same next-token probabilities as [a lamp, still graphic or plain text](docs/guide.md#lava) without passing token text to the renderer.
 
+## Wave 35. Local research sessions
+
+- Combine document search, two-hop Fortran graph retrieval and team review in [branching conversations](docs/agent-sessions.md).
+- Test the same facts and missing subjects with one answer and a reviewed answer. Record incorrect approvals and require distinguishing terms in grounded mode.
+- Keep source access under operator control. Separate tool permissions, check source labels in code and expose the review transcript.
+
 ## Open items
+
+- **[Resume research tasks](https://github.com/pueo-labs/fortransformer/issues/97)** with validated checkpoints, explicit reattachment, role budgets and a comparison against independent branches.
 
 - **[Qwen4-35B-A3B text inference](https://github.com/pueo-labs/fortransformer/issues/89)** needs a dedicated `qwen4exp` model contract, recurrent and sparse attention checks, and a measured comparison on the same weights. The inspector can already enumerate this GGUF.
 

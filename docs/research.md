@@ -119,7 +119,7 @@ The rule (see the README): standard Fortran 2018 only, no C, no OpenMP in the so
   - **SIMD directives.** `!$omp simd` is OpenMP. Vectorization relies on simple loops and the compiler's vectorizer, with its report read each time (`-fopt-info-vec-missed` on gfortran).
   - **Fast loading by `mmap`.** Not available. Startup cost is measured and reported.
   - **Multi-node runs.** Multi-node coarrays need an external library (OpenCoarrays over MPI), so they are out of scope. Single-machine coarrays use gfortran 16's native shared-memory implementation, or whatever each compiler provides.
-  - **Terminal graphics through C.** Not available. Plain text output only.
+  - **Terminal graphics.** Standard formatted writes support text, ANSI color and standalone [SVG output](guide.md#lava).
   - **GPU offload through `do concurrent`.** Only by compile-only flags, never directives, CUDA Fortran or C. Which compilers can do it, and the design constraints that follow, are in section 8.
   - **Fortran 2023 `reduce` on `do concurrent`.** Not used. Row-partitioned loops need no reduction clause.
 - `ieee_fma` is in the 2023 draft's `ieee_arithmetic` module and is not listed among its new features (so it predates 2023). Whether each compiler implements it, and whether contraction can be controlled without vendor flags, is untested (Wave 12).
@@ -205,6 +205,23 @@ The rule: GPU support comes only from compile-only flags that make a compiler of
 - **Session-Tree Harnesses (`pi` pattern):** Minimal core paired with a Git-style branching DAG session tree (`/tree`, `/fork`, `/checkout`) and JSONL export of the complete tree to a new file so exploration branches stay isolated from main context (`src/engine/ft_pi.f90`).
 - **Context Engineering & CSR Knowledge Graphs:** Discrete epoch-based compaction (preserving prompt KV prefix caching), deterministic head+tail tool output capping, and Compressed Sparse Row (CSR) property-graph k-hop BFS neighborhood retrieval for Fortran codebases (`src/engine/ft_graph.f90`, `src/engine/ft_agent.f90`, `src/engine/ft_team.f90`).
 - **Logit-Level Constrained Decoding:** Exact multi-token closed-set sequence scoring (`--choices`), finite-state-machine JSON-object logit masking (`--json-object`), and Fortran `&namelist ... /` block logit masking (`--namelist`) applied directly before sampling (`src/engine/ft_constrained.f90`).
+
+### Local retrieval and teams
+
+The [BM25 scaling study](https://arxiv.org/abs/2607.26497) motivates testing a
+lexical baseline. The small [local experiment](agent-sessions.md#calibration-trial)
+tests invented identifiers and missing subjects. It says little about paraphrases
+or large collections. The graph follows named Fortran relationships in two hops.
+[GraphRAG](https://arxiv.org/abs/2404.16130) studies a different problem,
+global questions across a corpus using graph communities and summaries.
+
+[Hermes delegation](https://hermesagent.com/docs/user-guide/features/delegation)
+and its [Kanban board](https://hermesagent.com/docs/user-guide/features/kanban)
+offer useful comparisons for isolated tasks and durable state.
+[Grok Bot](https://grok.com/product/bot) includes workplace integrations.
+Here three roles run sequentially in one offline process. A planner and
+reviewer have no tool permissions. [Issue 97](https://github.com/pueo-labs/fortransformer/issues/97)
+tracks checkpoint integrity and interrupted jobs.
 
 ## 10. Further reading
 

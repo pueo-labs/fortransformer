@@ -25,7 +25,7 @@ module ft_agent
   implicit none
   private
 
-  public :: FT_AGENT_MAX_MEM, FT_AGENT_MAX_STEPS
+  public :: FT_AGENT_MAX_MEM, FT_AGENT_MAX_STEPS, path_is_safe_relative
   public :: ft_mem_entry_t, ft_context_t, ft_tool_call_t, ft_agent_step_t, &
             ft_agent_result_t, ft_eval_case_t, ft_eval_suite_result_t
   public :: ft_calc_eval, ft_context_init, ft_context_add_msg, &
@@ -857,12 +857,13 @@ contains
   end function path_is_safe_relative
 
   !> Execute a parsed tool call inside the pure-Fortran sandbox.
-  subroutine ft_agent_exec_tool(call_in, ctx, tok, result_text, ok)
+  subroutine ft_agent_exec_tool(call_in, ctx, tok, result_text, ok, allow_files)
     type(ft_tool_call_t), intent(in) :: call_in
     type(ft_context_t), intent(inout) :: ctx
     type(ft_tokenizer_t), intent(in) :: tok
     character(len=:), allocatable, intent(out) :: result_text
     logical, intent(out) :: ok
+    logical, optional, intent(in) :: allow_files
     type(ft_status_t) :: st
     real(real64) :: val
     character(len=64) :: num_buf, sha_buf
@@ -880,6 +881,14 @@ contains
       return
     end if
 
+    if (present(allow_files)) then
+      if (.not. allow_files) then
+        if (call_in%name == "read_file" .or. call_in%name == "model_info") then
+          result_text = "error: file tools are disabled for this session"
+          return
+        end if
+      end if
+    end if
     select case (call_in%name)
     case ("calculator", "calc", "math")
       call ft_calc_eval(call_in%arg_expr, val, st)
@@ -1013,7 +1022,7 @@ contains
 
   subroutine ft_agent_run(model, kv, ws, ctx, user_goal, max_steps, max_step_tokens, &
                           sp, rng, res, status, chat_fmt, no_think, use_opt, use_par, &
-                          deterministic, on_token)
+                          deterministic, on_token, allow_tools, allow_files)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
@@ -1027,6 +1036,8 @@ contains
     integer, intent(in), optional :: chat_fmt
     logical, intent(in), optional :: no_think, use_opt, use_par, deterministic
     procedure(ft_token_cb_iface), optional :: on_token
+    logical, optional, intent(in) :: allow_tools, allow_files
+    logical :: tools_enabled
 
     integer :: fmt_eff, n_lim, step, n_prev, n_match, i, start_p0, n_kv_gen
     logical :: do_nt, do_opt, do_par, do_det, compacted, has_call, tool_ok
@@ -1048,6 +1059,8 @@ contains
     do_det = .false.
     if (present(deterministic)) do_det = deterministic
 
+    tools_enabled = .true.
+    if (present(allow_tools)) tools_enabled = allow_tools
     n_lim = max(1, min(max_steps, FT_AGENT_MAX_STEPS))
     res = ft_agent_result_t()
     res%ctx_limit = kv%n_ctx
@@ -1124,9 +1137,10 @@ contains
       sbuf(step)%tool_name = ""
       sbuf(step)%tool_output = ""
 
-      call ft_parse_tool_call(reply_text, tcall, has_call)
+      has_call = .false.
+      if (tools_enabled) call ft_parse_tool_call(reply_text, tcall, has_call)
       if (has_call) then
-        call ft_agent_exec_tool(tcall, ctx, model%tok, tool_out, tool_ok)
+        call ft_agent_exec_tool(tcall, ctx, model%tok, tool_out, tool_ok, allow_files)
         sbuf(step)%called_tool = .true.
         sbuf(step)%tool_ok = tool_ok
         sbuf(step)%tool_name = tcall%name
