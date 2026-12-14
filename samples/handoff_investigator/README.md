@@ -56,6 +56,8 @@ The graph and rules rows share an implementation. Keep that deterministic defaul
 The older routing instructions below gave the model the next action, so those scores
 cannot establish independent planning. The compiler also reported floating-point
 overflow and underflow flags on process exit. This run measures decisions only.
+Wave 25 traced the overflow to the [activation path](../../docs/math/01-numbers.md#binary32-exponential-saturation-on-the-activation-path).
+After the fix, the three cases completed with invalid, divide-by-zero and overflow traps enabled.
 
 ## Numerical methods retrieval experiment
 

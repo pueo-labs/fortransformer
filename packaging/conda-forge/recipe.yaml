@@ -9,8 +9,8 @@ schema_version: 1
 
 context:
   name: fortransformer
-  version: "1.0.0-rc6"
-  tag: "v1.0.0-rc6"
+  version: "1.0.0"
+  tag: "v1.0.0"
 
 package:
   name: ${{ name|lower }}

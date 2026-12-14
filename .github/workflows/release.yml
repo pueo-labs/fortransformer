@@ -39,6 +39,21 @@ jobs:
           ./dist/fortransformer-linux-x86_64 --version
           (cd dist && sha256sum fortransformer-linux-x86_64 > fortransformer-linux-x86_64.sha256)
 
+      - name: Exercise the offline line-mode workbench
+        shell: bash
+        working-directory: samples/chat_workbench
+        run: |
+          set -euo pipefail
+          fpm test --profile strict
+          printf '%s\n' 'hello' '/team P-17' '/draft RETURN_TO_SERVICE' '@researcher find' \
+            '/stop' '/save session.tmp' '/new' '/open session.tmp' '/resume' '@verifier check' \
+            '/show' '/resolve' '/finish' '/quit' | fpm run --profile strict > transcript.tmp
+          grep -F 'Reopened 5 events' transcript.tmp
+          grep -F 'verifier> dispute' transcript.tmp
+          grep -F 'WO-209@r2:L2 HOLD ACTIVE' transcript.tmp
+          grep -F 'done | advisory only' transcript.tmp
+          if grep -F $'\033' transcript.tmp; then exit 1; fi
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fortransformer-linux-x86_64
@@ -62,6 +77,37 @@ jobs:
           name: smoke-input
           path: smoke/
           retention-days: 1
+
+      - name: Collect source, runtime notices and material for rebuilding
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p runtimes sources
+          git -c safe.directory="$PWD" archive --prefix=fortransformer/ --format=tar.gz \
+            -o sources/fortransformer-source.tar.gz "$GITHUB_SHA"
+          gcc_version=$(gfortran -dumpfullversion)
+          gcc_name="gcc-$gcc_version"
+          cd runtimes
+          curl --retry 3 -fsSLO "https://gcc.gnu.org/pub/gcc/releases/$gcc_name/$gcc_name.tar.xz"
+          sha=c51c30ca7422d0cbecf504b2e0f33c3aca31e0f90a76b65217f465163fa6fa17b3f5de39e145c47e5bab90ac0ce7fff3b03c8d553ae36e01faaea5a50f8648d1
+          echo "$sha  $gcc_name.tar.xz" | sha512sum -c -
+          tar -xJf "$gcc_name.tar.xz" --wildcards "$gcc_name/COPYING*" "$gcc_name/libquadmath" \
+            "$gcc_name/libgfortran" "$gcc_name/libgcc"
+          rm "$gcc_name.tar.xz"
+          # Include the matching Debian glibc sources for the static Linux build.
+          libc=$(dpkg-query -W -f='${source:Version}' libc6-dev)
+          cp /usr/share/doc/libc6/copyright glibc-copyright
+          sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources
+          apt-get update -qq
+          apt-get source --download-only "glibc=$libc"
+          tar -czf ../sources/fortransformer-runtime-sources.tar.gz .
+          cd ../sources
+          sha256sum *.tar.gz > sources.sha256
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fortransformer-sources
+          path: sources/
 
   build-macos:
     name: Build macOS arm64 release binary
@@ -88,7 +134,11 @@ jobs:
         run: |
           fpm test
           rm -rf build
-          fpm build --profile release --link-flag "-static-libgfortran -static-libgcc"
+          # Darwin can find the Homebrew dylib before the static archive.
+          mkdir -p quadmath
+          cp "$(gfortran -print-file-name=libquadmath.a)" quadmath/
+          fpm build --profile release --link-flag \
+            "-static-libgfortran -static-libgcc -L$PWD/quadmath -Wl,-search_paths_first -Wl,-dead_strip_dylibs"
           mkdir -p dist
           bin=$(find build -type f -name fortransformer -perm +111 | head -n 1)
           test -n "$bin"
@@ -96,6 +146,21 @@ jobs:
           chmod +x dist/fortransformer-macos-arm64
           ./dist/fortransformer-macos-arm64 --version
           (cd dist && shasum -a 256 fortransformer-macos-arm64 > fortransformer-macos-arm64.sha256)
+
+      - name: Exercise the offline line-mode workbench
+        shell: bash
+        working-directory: samples/chat_workbench
+        run: |
+          set -euo pipefail
+          fpm test --profile strict
+          printf '%s\n' 'hello' '/team P-17' '/draft RETURN_TO_SERVICE' '@researcher find' \
+            '/stop' '/save session.tmp' '/new' '/open session.tmp' '/resume' '@verifier check' \
+            '/show' '/resolve' '/finish' '/quit' | fpm run --profile strict > transcript.tmp
+          grep -F 'Reopened 5 events' transcript.tmp
+          grep -F 'verifier> dispute' transcript.tmp
+          grep -F 'WO-209@r2:L2 HOLD ACTIVE' transcript.tmp
+          grep -F 'done | advisory only' transcript.tmp
+          if grep -F $'\033' transcript.tmp; then exit 1; fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -112,6 +177,7 @@ jobs:
           persist-credentials: false
 
       - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        id: msys
         with:
           msystem: UCRT64
           update: true
@@ -123,6 +189,10 @@ jobs:
         with:
           fpm-version: latest
           github-token: ${{ github.token }}
+
+      - name: Select the freshly installed UCRT64 compiler
+        shell: pwsh
+        run: Add-Content -Path $env:GITHUB_PATH -Value '${{ steps.msys.outputs.msys2-location }}\ucrt64\bin'
 
       - name: Build and verify release binary
         shell: bash
@@ -139,6 +209,21 @@ jobs:
           ./dist/fortransformer-windows-x86_64.exe --version
           ./dist/fortransformer-windows-x86_64.exe doctor
           (cd dist && sha256sum fortransformer-windows-x86_64.exe > fortransformer-windows-x86_64.exe.sha256)
+
+      - name: Exercise the offline line-mode workbench
+        shell: bash
+        working-directory: samples/chat_workbench
+        run: |
+          set -euo pipefail
+          fpm test --profile strict
+          printf '%s\n' 'hello' '/team P-17' '/draft RETURN_TO_SERVICE' '@researcher find' \
+            '/stop' '/save session.tmp' '/new' '/open session.tmp' '/resume' '@verifier check' \
+            '/show' '/resolve' '/finish' '/quit' | fpm run --profile strict > transcript.tmp
+          grep -F 'Reopened 5 events' transcript.tmp
+          grep -F 'verifier> dispute' transcript.tmp
+          grep -F 'WO-209@r2:L2 HOLD ACTIVE' transcript.tmp
+          grep -F 'done | advisory only' transcript.tmp
+          if grep -F $'\033' transcript.tmp; then exit 1; fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -234,14 +319,15 @@ jobs:
             fortransformer-linux-x86_64.sha256 \
             fortransformer-macos-arm64.sha256 \
             fortransformer-windows-x86_64.exe.sha256 \
-            > SHA256SUMS.txt
+            sources.sha256 > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
           cat SHA256SUMS.txt
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" --clobber \
               fortransformer-linux-x86_64 \
               fortransformer-macos-arm64 \
               fortransformer-windows-x86_64.exe \
-              SHA256SUMS.txt
+              fortransformer-source.tar.gz fortransformer-runtime-sources.tar.gz SHA256SUMS.txt
           else
             prerelease_flag=""
             if [[ "$TAG_NAME" == *-* ]]; then
@@ -249,10 +335,10 @@ jobs:
             fi
             gh release create "$TAG_NAME" \
               --title "fortransformer $TAG_NAME" \
-              --generate-notes \
+              --notes "Read the [release notes](https://github.com/$GH_REPO/blob/$TAG_NAME/CHANGELOG.md) and verify downloads against SHA256SUMS.txt." \
               $prerelease_flag \
               fortransformer-linux-x86_64 \
               fortransformer-macos-arm64 \
               fortransformer-windows-x86_64.exe \
-              SHA256SUMS.txt
+              fortransformer-source.tar.gz fortransformer-runtime-sources.tar.gz SHA256SUMS.txt
           fi
