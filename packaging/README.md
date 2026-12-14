@@ -48,6 +48,25 @@ Verify a downloaded binary before execution.
 sha256sum -c SHA256SUMS.txt --ignore-missing
 ```
 
+## Local registry preview on main
+
+The Git tag is usable directly. The later packaging changes declare the
+existing `ft_` module prefix for registry checks. Availability of that custom
+prefix is subject to the [registry naming rules](https://fpm.fortran-lang.org/registry/naming.html).
+The [fpm 0.14 publisher](https://github.com/fortran-lang/fpm/blob/v0.14.0/src/fpm/cmd/publish.f90)
+archives the model before dumping it. In a clean disposable Git checkout with
+a Git version supporting `archive --add-file`, create the model first.
+
+```sh
+fpm build --show-model --dump fpm_model.json > /dev/null
+fpm publish --show-upload-data
+```
+
+This command has no token and makes no registry request. It packages HEAD,
+so CI reads the manifest back from the tarball and compares it with the
+working copy. The resulting file is a local preview. Do not commit the model
+description or the archive. Prefix allocation and actual listing are separate.
+
 ## Upstream package manager recipes
 
 This directory contains draft recipes for external package ecosystems

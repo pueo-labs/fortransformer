@@ -294,6 +294,11 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - Keep the [standalone probe](docs/benchmarks.md#gpu-offload-spikes-from-unchanged-fortran-2018-issues-13-14-15) synchronized with the three production procedures. Reject nonfinite results and any bit difference. Exercise every tail and signed ULP distances under checked CPU execution (#80).
 - Verify the 1.0.0 Git dependency, published assets and source archive. Record the digest in the draft [package recipes](packaging/README.md) (#35).
 
+## Wave 28. Continuous coverage and offline package checks
+
+- Measure executable lines under `src/` with a separate unoptimized GCC test build. Require at least 80% overall and verify that every library source has coverage notes.
+- Declare the existing `ft_` module prefix and inspect the local [fpm archive](packaging/README.md#local-registry-preview-on-main) in CI. Compare the packaged manifest with the checkout and reject model weights (#35).
+
 ## Open items
 
 - **NVIDIA DGX Spark (GB10, `cc121`) unified-memory run ([#13](https://github.com/pueo-labs/fortransformer/issues/13)):** Full-engine RTX 4090 (`cc89`) GPU validation is complete (`nvfortran 26.11-0`, CUDA `13.4`, all 11 GGUFs + `nsys`); an optional GB10 unified-memory (`-gpu=cc121,mem:unified`) run remains open to eliminate discrete-GPU PCIe decode transfers.
