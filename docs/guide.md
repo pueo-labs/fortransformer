@@ -24,8 +24,13 @@ Build an optimized release binary with `fpm` (or LLVM `flang` for multi-core `do
 fpm build --profile release
 
 # Multi-core LLVM flang build (unchanged Fortran 2018 source, zero pragmas):
-fpm build --compiler flang --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host"
+fpm build --compiler flang --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host" --link-flag "-fopenmp"
 ```
+
+The GNU release downloads use a single core. `--par` selects the
+`do concurrent` kernels. Multicore execution depends on how the compiler
+built them. For repeated research sessions on Gorgon Halo use the
+[measured native build](inference-comparison.md#reproduction).
 
 ### Inspect a GGUF file, verify hashes, and sign/verify with NIST FIPS 205 SLH-DSA
 
@@ -170,7 +175,7 @@ partial output. An existing radix cache key is reused without replacing it.
 
 ### Lava
 
-Use the executable built from main. The terminal lamp is a single
+Available since 1.1.0. The terminal lamp is a single
 frame. For motion, redirect the SVG and open the file in a browser.
 
 ```sh

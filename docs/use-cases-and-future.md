@@ -2,7 +2,11 @@
 
 `fortransformer` began as a craft-first experiment: how far can 100% standard Fortran 2018 go at running modern open-weight transformers with zero C, zero OpenMP pragmas in source, zero external libraries, and zero network calls?
 
-Now that the engine runs real 260K through 6.92B Sparse MoE GGUF models with pinned `llama.cpp` parity, multi-core `flang 23` `do concurrent` scaling, an RTX 4090 F32 GPU offload spike (`nvfortran 26.3-0`), post-quantum CNSA 2.0 / FIPS 202 hashing and FIPS 205 `SLH-DSA` signing, `Q8_0` KV cache, YaRN RoPE, draft-free `--lookup` speculation, `imatrix`, modern sampling (DRY, XTC, Top-N-Sigma, Typical-P, Mirostat v2), and a full agentic/context-engineering stack (`mcp`, `a2a`, `graph`, `pi`, `team`, scientific tools, `--choices`/`--json-object`/`--namelist` constrained decoding), a fair engineering question arises:
+The [hardware record](benchmarks.md) covers CPU runs, full-engine RTX 4090
+tests and partial Radeon offload. The [local sessions](agent-sessions.md)
+and [numerical tool example](inference-comparison.md) use the same engine
+for two different jobs. One finds a source behind an answer. The other
+selects a procedure that operates on an array already in the host program.
 
 **Where is a pure-Fortran transformer engine genuinely useful inside real Fortran projects, where is it the wrong tool, and where can standard Fortran take this next?**
 

@@ -130,7 +130,7 @@ are separate work.
 On 14 December 2026 the [Gorgon Halo](gorgon-halo.md) host ran MCP Dispatch
 Qwen3 1.7B Q4_K_M, SHA-256
 `ac7d14b22b92630f6cfde261490a2109432ccc76e066788650059af3151d77cb`,
-on 16 CPU cores with the [native host flags](inference-comparison.md).
+on logical CPUs 0 to 15 with the [native host flags](inference-comparison.md#reproduction).
 Use the records and settings above. Ask both questions for each of
 Aster, Birch, Cedar and Holly, first directly and then with `/team`.
 
@@ -149,9 +149,15 @@ assigned Aster's 17 kelvin to Holly, and the reviewer approved it. Requiring
 a distinguishing term blocked that case. In a separate branch test the
 team copied Aster's code into a Birch answer. The source check rejected
 the stale label. Excluding earlier answers from grounded prompts restored
-the correct Birch code and line. In a code query the team located
-`ft_model_load` in `src/engine/ft_model.f90` with the correct edge in two
-rounds.
+the correct Birch code and line. In the final run the six accepted
+team answers used 341 generated tokens across the three roles.
+
+With both `docs/math.md` and the graph loaded, an early build matched
+the verb *defined* in unrelated prose. The reviewer approved that
+citation. Restricting text search to matched identifiers excluded all
+three distractors. The [README example](../README.md#ask-questions-about-local-files)
+returned the `defines_subroutine` edge for `ft_model_load` as `[G1]`
+in one review round.
 
 This small regression exercise informed the implementation. It is not
 a held-out quality benchmark. Prefer a single answer for direct lookups.
