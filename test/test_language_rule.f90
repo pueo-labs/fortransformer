@@ -101,6 +101,9 @@ program test_language_rule
     call check_file("test/test_language_rule.f90", "src", violations, files_checked)
     call check_file("example/minimal_generate.f90", "src", violations, files_checked)
     call check_file("example/stream_and_probs.f90", "src", violations, files_checked)
+    call check_file("example/measure_prompt.f90", "src", violations, files_checked)
+    call check_file("example/release_fixture.f90", "src", violations, files_checked)
+    call check_file("example/prefill_sweep.f90", "src", violations, files_checked)
   else
     idx = 1
     do while (idx <= n_args)

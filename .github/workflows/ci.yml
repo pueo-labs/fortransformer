@@ -99,9 +99,21 @@ jobs:
           set -euo pipefail
           bin=$(find "$PWD/build" -type f -name fortransformer -perm -111 -print -quit)
           fixture=$(find "$PWD/build" -type f -name release_fixture -perm -111 -print -quit)
+          measure=$(find "$PWD/build" -type f -name measure_prompt -perm -111 -print -quit)
           cd "$(mktemp -d)"
           "$fixture"
           model=release-smoke.gguf
+          # This deliberately incorrect oracle must fail the exact gate.
+          printf '2 287\n1 2\n287*0\n' > zeros.txt
+          if "$measure" "$model" 0 < zeros.txt > rejected.log 2>&1; then exit 1; fi
+          grep -q 'gate=F' rejected.log
+          grep -q 'greedy IDs 272 35 93' rejected.log
+          "$bin" bench --par --pp 4 --tg 2 --reps 5 "$model" > timed.log
+          test "$(grep -c 'not checked' timed.log)" -eq 2
+          "$bin" bench --compare --pp 4 --tg 2 --reps 5 "$model" > compared.log
+          grep -q 'equal logits' compared.log
+          test "$(grep -c 'not checked' compared.log)" -eq 5
+          if grep -q 'PASS (T' timed.log compared.log; then exit 1; fi
           cp "$model" original
           run=("$bin" run --json --max-tokens 2)
           "${run[@]}" --save-kv prefix.ftkv "$model" "hello world"

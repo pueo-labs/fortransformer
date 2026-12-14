@@ -2352,12 +2352,16 @@ contains
         cmp_rows(2 * cfg - 1)%achieved_gb_s    = st_pp%mean_tok_s * real(b_tok, real64) / 1.0e9_real64
         cmp_rows(2 * cfg - 1)%bw_fraction      = cmp_rows(2 * cfg - 1)%achieved_gb_s / stream_res%best_gb_s
         cmp_rows(2 * cfg - 1)%intensity_flop_b = real(f_tok, real64) / real(b_tok, real64)
+        if (drifts(cfg)%top1_id < 0) then
+          write (error_unit, '(a)') "error: invalid or nonfinite benchmark logits"
+          stop 1
+        end if
         if (drifts(cfg)%max_abs <= 0.0_real64) then
-          cmp_rows(2 * cfg - 1)%parity_status = "PASS (T0)"
+          cmp_rows(2 * cfg - 1)%parity_status = "equal logits"
         else if (drifts(cfg)%top1_match) then
-          cmp_rows(2 * cfg - 1)%parity_status = "PASS (T3)"
+          cmp_rows(2 * cfg - 1)%parity_status = "top1 match"
         else
-          cmp_rows(2 * cfg - 1)%parity_status = "DIFF (top1)"
+          cmp_rows(2 * cfg - 1)%parity_status = "top1 differs"
         end if
 
         cmp_rows(2 * cfg)%label            = trim(CMP_LABELS(cfg))
@@ -2369,7 +2373,7 @@ contains
         cmp_rows(2 * cfg)%achieved_gb_s    = st_tg%mean_tok_s * real(b_tok, real64) / 1.0e9_real64
         cmp_rows(2 * cfg)%bw_fraction      = cmp_rows(2 * cfg)%achieved_gb_s / stream_res%best_gb_s
         cmp_rows(2 * cfg)%intensity_flop_b = real(f_tok, real64) / real(b_tok, real64)
-        cmp_rows(2 * cfg)%parity_status    = cmp_rows(2 * cfg - 1)%parity_status
+        cmp_rows(2 * cfg)%parity_status    = "not checked"
 
         call ft_kv_cache_free(kv)
       end do
@@ -2429,19 +2433,15 @@ contains
       if (use_par) then
         rows(1)%label = "par-dc"
         rows(2)%label = "par-dc"
-        rows(1)%parity_status = "PASS (T2/T3)"
-        rows(2)%parity_status = "PASS (T2/T3)"
       else if (use_opt) then
         rows(1)%label = "opt-single"
         rows(2)%label = "opt-single"
-        rows(1)%parity_status = "PASS (T2/T3)"
-        rows(2)%parity_status = "PASS (T2/T3)"
       else
         rows(1)%label = "ref-single"
         rows(2)%label = "ref-single"
-        rows(1)%parity_status = "PASS (T0)"
-        rows(2)%parity_status = "PASS (T0)"
       end if
+      rows(1)%parity_status    = "not checked"
+      rows(2)%parity_status    = "not checked"
       rows(1)%test_name        = trim(pp_name)
       rows(1)%n_reps           = n_reps
       rows(1)%warmup_reps      = 1
