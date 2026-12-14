@@ -58,6 +58,23 @@ jobs:
           fpm test --profile strict
           fpm build --profile reference
 
+      - name: Verify local signature round trip and preserve existing files
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d)
+          bin=$(find build -type f -name fortransformer -perm -111 -print -quit)
+          printf 'offline fixture\n' > "$dir/input"
+          printf 'test secret\n' | "$bin" sign --passphrase-stdin "$dir/input" "$dir/output" > "$dir/receipt"
+          key=$(awk '$1 == "public_key" { print $2 }' "$dir/receipt")
+          test "${#key}" = 64
+          "$bin" verify "$dir/input" "$dir/output" "$key"
+          cp "$dir/output" "$dir/original"
+          if printf 'another test\n' | "$bin" sign --passphrase-stdin "$dir/input" "$dir/output"; then exit 1; fi
+          cmp "$dir/original" "$dir/output"
+          printf 'changed\n' > "$dir/input"
+          if "$bin" verify "$dir/input" "$dir/output" "$key"; then exit 1; fi
+
       - name: Enforce language rule
         shell: bash
         run: |

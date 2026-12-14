@@ -573,7 +573,7 @@ contains
       status = ft_status_err(FT_ERR_INVALID_ARG, "prompt_ids must not be empty")
       return
     end if
-    if (p0 < 0 .or. p0 + n_prompt > kv%n_ctx) then
+    if (p0 < 0 .or. p0 > kv%n_ctx - n_prompt) then
       status = ft_status_err(FT_ERR_LIMIT, "prompt length exceeds active context_length")
       return
     end if
@@ -634,7 +634,7 @@ contains
       status = ft_status_err(FT_ERR_INVALID_ARG, "all_logits buffer too small")
       return
     end if
-    if (start_pos0 < 0 .or. start_pos0 + n_tok > kv%n_ctx) then
+    if (start_pos0 < 0 .or. start_pos0 > kv%n_ctx - n_tok) then
       status = ft_status_err(FT_ERR_LIMIT, "batch positions exceed active context_length")
       return
     end if
@@ -662,7 +662,7 @@ contains
     status = ft_status_ok()
   end subroutine ft_forward_batch_logits
 
-  !> Multi-token batched prompt prefill (chunks of up to FT_PREFILL_TBLK=8 tokens).
+  !> Multi-token batched prompt prefill (chunks of up to FT_PREFILL_TBLK tokens).
   !> Bit-identical to token-by-token prefill under use_opt / use_par while cutting
   !> DRAM weight traffic up to 8x and skipping unused non-final lm_head projections
   !> unless all_logits is requested (e.g. speculative decoding verification).

@@ -18,8 +18,12 @@ program test_phase_d1
                             ft_spec_stats_t, ft_rng_t, ft_rng_seed, &
                             ft_eval_attn_map, ft_print_attn_map_report, ft_json_escape
   use ft_fixture_gen, only: ft_gen_synthetic_llama_f32_gguf
+  use ft_speculative, only: ft_spec_pick, ft_spec_accept
+  use ft_forward, only: ft_prefill_ref
   implicit none
+  integer :: callback_count
 
+  call test_mass()
   call test_speculative_decoding()
   call test_attention_heatmap()
   call test_json_escape()
@@ -39,6 +43,47 @@ contains
       if (ios == 0) close (u, status="delete")
     end if
   end subroutine remove_if_exists
+
+  subroutine test_mass()
+    real(real64), parameter :: p(3) = [0.5d0, 0.25d0, 0.25d0], q(3) = [0.25d0, 0.75d0, 0d0]
+    real(real64), parameter :: rare(3) = [1d-45, 0d0, 1d0], grid = 2d0**(-24)
+    integer :: i, j, k, v, a(3), r(3)
+    ! 4 equiprobable proposal cells x 3 acceptance cells x 2 residual cells.
+    a = 0
+    r = 0
+    do i = 0, 3
+      v = ft_spec_pick(q, i/4d0) + 1
+      do j = 0, 2
+        do k = 0, 1
+          if (ft_spec_accept(p(v), q(v), (j+0.5d0)/3)) then
+            a(v) = a(v) + 1
+          else
+            block
+              integer :: w
+              w = ft_spec_pick(p, k/2d0, q) + 1
+              r(w) = r(w) + 1
+            end block
+          end if
+        end do
+      end do
+    end do
+    if (any(a /= [6,6,0]) .or. any(r /= [6,0,6])) error stop "accepted and residual masses"
+    if (.not. ft_spec_accept(1d-45,1d-45,1d0-grid)) error stop "tiny self proposal"
+    if (ft_spec_accept(0d0,1d0,0d0)) error stop "disjoint support"
+    if (ft_spec_pick([0d0,1d0,0d0],0d0,[1d0,0d0,0d0]) /= 1) error stop "disjoint correction"
+    if (ft_spec_pick(rare,0d0) /= 0 .or. ft_spec_pick(rare,grid) /= 2) error stop "rare interval"
+    if (ft_spec_pick([0d0,1d0,1d-45],1d0-grid) /= 1) error stop "rare trailing interval"
+    if (ft_spec_pick([0d0,1d0,1d-45],0d0,[0d0,1d0,0d0]) /= 2) error stop "tiny residual"
+    if (ft_spec_pick(p,0.5d0,p) /= 1) error stop "empty residual"
+  end subroutine test_mass
+
+  subroutine cancel_first(id, text, stop_now)
+    integer(int32), intent(in) :: id
+    character(len=*), intent(in) :: text
+    logical, intent(inout) :: stop_now
+    if (id >= 0 .and. len(text) >= 0) callback_count = callback_count + 1
+    stop_now = .true.
+  end subroutine cancel_first
 
   subroutine test_speculative_decoding()
     character(len=*), parameter :: T_PATH = "ft_tmp_d1_target.gguf"
@@ -86,6 +131,11 @@ contains
       if (.not. ft_is_ok(st)) error stop "FAIL: self-draft speculative"
       if (size(g_self) /= 12 .or. any(g_self /= g_ref)) error stop "FAIL: self-draft tokens != target"
       if (abs(s_self%accept_rate - 1.0_real64) > 1.0e-9_real64) error stop "FAIL: self-draft accept_rate /= 1"
+      callback_count = 0
+      call ft_generate_speculative(mt, kvt, wst, mt, kvt2, wst2, prompt, 4, 4, 0.0_real32, &
+                                   rng1, g_self, st, stop_on_eos=.false., on_token=cancel_first)
+      if (.not. ft_is_ok(st) .or. callback_count /= 1) error stop "callback cancellation"
+      if (kvt%n_used /= 5 .or. kvt2%n_used /= 5) error stop "uncommitted candidates in KV"
       call ft_workspace_free(wst2); call ft_kv_cache_free(kvt2)
     end block
 
@@ -112,6 +162,31 @@ contains
     if (.not. ft_is_ok(st)) error stop "FAIL: stochastic speculative"
     if (size(g_st1) /= 10 .or. any(g_st1 /= g_st2)) error stop "FAIL: stochastic speculative not deterministic"
 
+    block
+      real(real32), allocatable :: target_next(:), draft_next(:)
+      integer :: seed
+      ! A single two-proposal round with exactly one acceptance forces a
+      ! rejection at position two. Find a witness without pinning libm bits.
+      do seed = 1, 512
+        call ft_rng_seed(rng1, int(seed,int64))
+        call ft_generate_speculative(mt, kvt, wst, md, kvd, wsd, prompt, 2, 2, 0.8_real32, &
+                                     rng1, g_st1, st, stop_on_eos=.false., spec_stats=s_st1)
+        if (.not. ft_is_ok(st)) error stop "two-step sampling"
+        if (s_st1%n_accepted == 1) exit
+      end do
+      if (seed > 512 .or. s_st1%n_rounds /= 1) error stop "no second-rejection witness"
+      if (kvt%n_used /= 6 .or. kvd%n_used /= 6) error stop "incomplete corrected KV"
+      allocate(target_next, source=wst%logits)
+      allocate(draft_next, source=wsd%logits)
+      call ft_kv_cache_reset(kvt)
+      call ft_kv_cache_reset(kvd)
+      call ft_prefill_ref(mt,kvt,wst,[prompt,g_st1],st)
+      if (.not. ft_is_ok(st) .or. any(abs(target_next-wst%logits)>0)) error stop "target rollback"
+      call ft_prefill_ref(md,kvd,wsd,[prompt,g_st1],st)
+      if (.not. ft_is_ok(st) .or. any(abs(draft_next-wsd%logits)>0)) error stop "draft rollback"
+      call ft_prefill_ref(mt,kvt,wst,prompt,st,start_pos0=huge(0))
+      if (ft_is_ok(st)) error stop "invalid start accepted"
+    end block
     deallocate (g_ref, g_self, g_diff, g_st1, g_st2)
     call ft_workspace_free(wst); call ft_workspace_free(wsd)
     call ft_kv_cache_free(kvt); call ft_kv_cache_free(kvd)

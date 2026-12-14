@@ -264,6 +264,13 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - **Live GPU bugs caught and locked into offline CI (`test/test_par_dc.f90`):** Refactored `ft_matvec_f32_dc`, `ft_matvec_qkv_f32_dc`, `ft_matvec_gate_up_f32_dc`, and `ft_matmul_f32_dc` to 8 scalar registers `a0..a7` + `select case (r)` (fixing a `nvfortran` local-memory thread-mapping bug on non-multiple-of-8 `n_in` such as `stories260K` `d_ff = 172`); replaced `ieee_is_nan`/`ieee_positive_inf` in `ft_math_portable.f90` with pure IEEE-754 bit patterns (fixing a `.rodata` D2H segfault in `ft_swiglu_portable`); replaced empty `ft_eval_suite_result_t()` in `ft_agent.f90` and nested-block `use` in `test_wave17_llama_utils.f90`.
 - **`nsys`-guided batched prefill & GPU/CPU speedup:** Switched WSL2 builds from `-gpu=mem:managed` to `-gpu=cc89,mem:separate,nofma` (`19x-38x` faster on WDDM), raised `FT_PREFILL_TBLK` from `8` to `64`, and added 1-launch batched causal GQA prefill (`ft_attention_gqa_batch_{f32,f16kv,q8kv}_dc`), cutting `Qwen3-0.6B-Q4_K_M` CUDA launches `5.0x` (`7,850 -> 1,578`), H2D PCIe traffic `2.04x` (`9.06 GB -> 4.44 GB`), and prefill attention GPU time `17.3x` (`137.5 ms -> 7.93 ms`). Measured live across all 11 open-weight GGUFs (`stories15M-q8_0` `1641.9 pp64`, `smollm2-135m` `189.2 pp64`, `Qwen3-0.6B-Q4_K_M` `92.4 pp64`, `Qwen3-0.6B-Q8_0` `89.4 pp64 / 58.14 GB/s`, `OLMoE-1B-7B` 6.92B MoE `6.1 pp64 / 4.8 tg16`), all 4 KV/deterministic modes, and 4 GPU unit suites (`DeltaNet`, `MoE`, `Wave 17`, `Wave 15`). Simultaneously lifted 16-thread `flang 23` CPU on `Qwen3-0.6B-Q4_K_M` to `55.0 +- 1.3 pp32 / 32.3 +- 0.6 tg32`.
 
+## Wave 23. Sampling correctness and file safety
+
+- Exercise the [sampling law](docs/math/04-decoding.md#speculative-verification-and-the-sampling-grid) and compare post-rejection logits against replay (#72).
+- Keep both caches synchronized on cancellation and completion. Check batch start positions before addition.
+- Preserve the scalar eight-lane tree, byte detokenization and portable SHA diagnostics from the local portability pass. New device results require a new trace.
+- Refuse signature output collisions and test end-to-end verification and changed input (#73).
+
 ## Open items
 
 - **NVIDIA DGX Spark (GB10, `cc121`) unified-memory run ([#13](https://github.com/pueo-labs/fortransformer/issues/13)):** Full-engine RTX 4090 (`cc89`) GPU validation is complete (`nvfortran 26.11-0`, CUDA `13.4`, all 11 GGUFs + `nsys`); an optional GB10 unified-memory (`-gpu=cc121,mem:unified`) run remains open to eliminate discrete-GPU PCIe decode transfers.

@@ -753,6 +753,7 @@ contains
     logical :: inc_spec
     integer(int64) :: idx1, s0, e0
     character(len=:), allocatable :: decoded, combined
+    character(len=1) :: ch1
     integer :: tail, n_comb
 
     emitted = ""
@@ -788,7 +789,8 @@ contains
         decoded = ""
       end if
     else if (tok%byte_val(idx1) >= 0_int32) then
-      decoded = char(tok%byte_val(idx1))
+      ch1 = char(tok%byte_val(idx1))
+      decoded = ch1
     else
       s0 = tok%offsets(idx1)
       e0 = tok%offsets(idx1 + 1_int64) - 1_int64

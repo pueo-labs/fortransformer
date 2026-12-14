@@ -3844,7 +3844,7 @@ contains
 
   subroutine run_sign_cmd(total_args)
     integer, intent(in) :: total_args
-    integer :: idx, u, ios, sz
+    integer :: idx, u, ios, sz, close_ios
     character(len=:), allocatable :: a, pass_s, in_path, sig_path, pk_hex
     character(len=256) :: chunk
     character(len=128) :: sha3_hex
@@ -3930,14 +3930,14 @@ contains
     if (.not. ft_is_ok(st)) call fail_status(st)
 
     open (newunit=u, file=sig_path, access="stream", form="unformatted", &
-          status="replace", action="write", iostat=ios)
+          status="new", action="write", iostat=ios)
     if (ios /= 0) then
-      write (error_unit, '(a)') "error: cannot write signature file: " // trim(sig_path)
+      write (error_unit, '(a)') "error: cannot create signature file (choose a new path): " // trim(sig_path)
       stop 1
     end if
     write (u, iostat=ios) "FTSIG205", pk, sig
-    close (u)
-    if (ios /= 0) then
+    close (u, iostat=close_ios)
+    if (ios /= 0 .or. close_ios /= 0) then
       write (error_unit, '(a)') "error: write failed for signature file"
       stop 1
     end if
