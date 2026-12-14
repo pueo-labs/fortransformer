@@ -338,13 +338,14 @@ contains
 
   !> Graph-guided k-hop BFS retrieval over CSR adjacency arrays.
   !> Returns a compact provenance-cited neighborhood block ready for prompt injection.
-  subroutine ft_kg_query_context(kg, query, max_hops, max_chars, out_ctx, n_matched_edges, whole_ids)
+  subroutine ft_kg_query_context(kg, query, max_hops, max_chars, out_ctx, n_matched_edges, whole_ids, seed_terms)
     type(ft_kg_t), intent(inout) :: kg
     character(len=*), intent(in) :: query
     integer, intent(in) :: max_hops, max_chars
     character(len=:), allocatable, intent(out) :: out_ctx
     integer, intent(out) :: n_matched_edges
     logical, optional, intent(in) :: whole_ids
+    character(:), allocatable, optional, intent(out) :: seed_terms
     logical :: exact, found
     integer :: depth
     integer, allocatable :: dist(:), q(:), edge_seen(:)
@@ -355,6 +356,7 @@ contains
     hops_lim = max(1, min(max_hops, 3))
     char_lim = max(128, max_chars)
     n_matched_edges = 0
+    if (present(seed_terms)) seed_terms = ""
     out_ctx = ""
     if (kg%n_nodes == 0) return
 
@@ -383,6 +385,7 @@ contains
         found = index(ql,to_lower(kg%nodes(i)%id)) > 0 .or. index(to_lower(kg%nodes(i)%id),ql) > 0
       end if
       if (found) then
+        if (present(seed_terms)) seed_terms = seed_terms//" "//kg%nodes(i)%id
         dist(i) = 0
         qt = qt + 1
         q(qt) = i

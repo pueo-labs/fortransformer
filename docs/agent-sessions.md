@@ -83,7 +83,9 @@ Use a new path for each export.
   the tree and out of the prompt. With multiple passages, a hit must
   contain a query term that occurs in fewer than all passages. With just
   one passage any searchable term can match. The graph requires a whole
-  identifier. No qualifying evidence means no generation. This can skip
+  identifier. When graph identifiers match, document search also uses
+  just those identifiers to avoid unrelated prose matching generic verbs.
+  No qualifying evidence means no generation. This can skip
   legitimate broad questions and still admit irrelevant matches.
 - **Review.** `/team` runs a planner, executor and verifier sequentially
   with fresh contexts on one local model. Only the executor may call

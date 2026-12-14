@@ -250,7 +250,7 @@ contains
     type(ft_kg_t) :: kg
     type(ft_session_tree_t) :: tree
     type(ft_status_t) :: st
-    character(len=:), allocatable :: ctx_s, g_js, card, rep
+    character(len=:), allocatable :: ctx_s, g_js, card, rep, seeds
     integer, allocatable :: ch1(:), ch2(:)
     integer :: n_m, n1, n2, n3, n4, nc1, nc2
     logical :: ok
@@ -268,7 +268,8 @@ contains
     call assert_true(n_m >= 5 .and. index(ctx_s, "ft_gguf") > 0, "2-hop BFS retrieves ft_gguf dependency")
     call ft_kg_query_context(kg,"not_ft_model_load",2,200,ctx_s,n_m,whole_ids=.true.)
     call assert_true(n_m == 0,"partial graph identifier")
-    call ft_kg_query_context(kg,"Where is FT_MODEL_LOAD?",2,200,ctx_s,n_m,whole_ids=.true.)
+    call ft_kg_query_context(kg,"Where is FT_MODEL_LOAD defined?",2,200,ctx_s,n_m,whole_ids=.true.,seed_terms=seeds)
+    call assert_true(trim(adjustl(seeds)) == "ft_model_load","only matched names seed text retrieval")
     call assert_true(n_m > 0 .and. index(ctx_s,"ft_model_load") > 0,"direct edges before neighbors")
     g_js = ft_kg_format_json(kg, "ft_model", n_m)
     call assert_true(index(g_js, '"matched_triples":') > 0, "KG JSON summary valid")

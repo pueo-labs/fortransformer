@@ -416,7 +416,7 @@ contains
         end if
         deallocate(chain)
         goal_aug = previous
-        if (.not. files_enabled) goal_aug = goal_aug//"File tools are disabled."//new_line("a")
+        if (.not. files_enabled .and. len(evidence) == 0) goal_aug = goal_aug//"File tools are disabled."//new_line("a")
         if (len(evidence) > 0) then
           if (.not. run_team) goal_aug = "Source excerpts:"//new_line("a")//evidence//new_line("a")//"Question: "
           write (output_unit,'(a,i0,a,i0,a)') "  Retrieved ", passages, " passages and ", n_m, " edges. See /evidence."
@@ -477,13 +477,17 @@ contains
       character(*), intent(in) :: query
       character(:), allocatable, intent(out) :: text
       character(16) :: label
-      character(:), allocatable :: rows, record
+      character(:), allocatable :: rows, record, seeds, search_query
       integer :: pos, last, limit
       n_m = 0
       kg_ctx = ""
+      search_query = query
       if (kg%n_edges > 0 .and. budget >= 256) then
         limit = min(640,budget/2)
-        call ft_kg_query_context(kg,query,2,limit,rows,n_m,whole_ids=require_sources)
+        call ft_kg_query_context(kg,query,2,limit,rows,n_m,whole_ids=require_sources,seed_terms=seeds)
+        ! In strict code questions, generic words such as "defined" can
+        ! otherwise bring unrelated prose into a precise identifier lookup.
+        if (require_sources .and. len(seeds) > 0) search_query = seeds
         ! Drop the echoed query. Number whole graph edges for this turn.
         n_m = 0
         pos = index(rows,new_line("a"))
@@ -500,7 +504,7 @@ contains
           if (pos > len(rows)) exit
         end do
       end if
-      call ft_documents_search(docs,query,budget-len(kg_ctx)-min(1,n_m),cited,passages,selective=require_sources)
+      call ft_documents_search(docs,search_query,budget-len(kg_ctx)-min(1,n_m),cited,passages,selective=require_sources)
       text = cited
       if (n_m > 0) then
         if (len(text) > 0) text = text//new_line("a")
