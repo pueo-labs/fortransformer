@@ -4,6 +4,8 @@ Gorgon Halo, 14 December 2026. Source `371d30e`, compared with
 `6014dde`. These are research builds. The change is in Q8_K activation
 conversion used by K-quant weights. It does not accelerate Q8_0 weights.
 
+See the [1.2.0 attention measurements](attention-tiles.md) for updated long-context rates and projection boundary checks.
+
 ## Choosing a runtime
 
 | Workload | Practical choice from these tests |
@@ -215,7 +217,7 @@ The same idea on Q4_K reduced 64-token prefill from 263.78 to 235.21
 tokens/s in a separate trial. That path remains unchanged. Run
 `fpm run --profile reference --example measure_projection` for a
 model-free comparison using 2048 by 6144 and 6144 by 2048 inputs and
-outputs. It excludes packing, discards one warmup, and checks the first
+outputs. The Wave 34 version excluded packing, discarded one warmup and checked the first
 and last output columns against separate matrix-vector products.
 With Windows gfortran, the median Q6_K time at 64 columns went from
 132.08 ms to 38.19 ms in a five-pass run. This isolated measurement

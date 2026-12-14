@@ -37,7 +37,7 @@ program test_par_dc
                             ft_matmul_f32_dc, ft_matmul_f16_dc, ft_matmul_bf16_dc, &
                             ft_matmul_q8_0_dc, ft_matmul_q4_0_dc, ft_matmul_q5_0_dc, &
                             ft_matmul_q4_k_dc, ft_matmul_q5_k_dc, ft_matmul_q6_k_dc, &
-                            ft_attention_gqa_f32_dc, ft_attention_gqa_f16kv_dc, &
+                            ft_attention_gqa_f32_dc, ft_attention_gqa_f16kv_dc, ft_attention_gqa_q8kv_dc, &
                             ft_attention_gqa_batch_f32_dc, ft_attention_gqa_batch_f16kv_dc, &
                             ft_attention_gqa_batch_q8kv_dc, &
                             ft_repack_w_gpu_f32, ft_matvec_f32_gpu_dc
@@ -56,7 +56,16 @@ program test_par_dc
   call test_dc_fused_quant_and_batched_matmul()
   call test_projection_tiles()
   call test_dc_widened_qkv_gate_up_and_gpu_layout()
-  call test_dc_head_parallel_gqa_bit_identical()
+  call test_dc_head_parallel_gqa_bit_identical(16)
+  call test_dc_head_parallel_gqa_bit_identical(1)
+  call test_dc_head_parallel_gqa_bit_identical(31)
+  call test_dc_head_parallel_gqa_bit_identical(32)
+  call test_dc_head_parallel_gqa_bit_identical(33)
+  call test_dc_head_parallel_gqa_bit_identical(63)
+  call test_dc_head_parallel_gqa_bit_identical(64)
+  call test_dc_head_parallel_gqa_bit_identical(65)
+  call test_dc_head_parallel_gqa_bit_identical(128)
+  call test_dc_head_parallel_gqa_bit_identical(129)
   call test_dc_end_to_end_models()
   call test_gpu_offload_purity_gate()
 
@@ -382,8 +391,9 @@ contains
     call assert_bits_eq(q1, q_gpu, "FAIL: GPU-coalesced W_gpu matvec != CPU opt")
   end subroutine test_dc_widened_qkv_gate_up_and_gpu_layout
 
-  subroutine test_dc_head_parallel_gqa_bit_identical()
-    integer, parameter :: NH = 8, NKV = 4, DH = 16, NCTX = 16, NPOS = 11
+  subroutine test_dc_head_parallel_gqa_bit_identical(dh)
+    integer, intent(in) :: dh
+    integer, parameter :: NH = 8, NKV = 4, NCTX = 16, NPOS = 11
     real(real32) :: q(NH * DH), k_lay(DH, NKV, NCTX), v_lay(DH, NKV, NCTX)
     real(real32) :: out_ref(NH * DH), out_dc(NH * DH)
     real(real32) :: sc1(NCTX), pr1(NCTX), sc2(NCTX, NH), pr2(NCTX, NH)
@@ -422,7 +432,7 @@ contains
       integer, parameter :: NB_T = 5, POS0 = 7
       real(real32) :: q_blk(NH * DH, NB_T), out_blk(NH * DH, NB_T), work_3d(NCTX, NH, NB_T)
       integer(int8) :: k_q8(DH, NKV, NCTX), v_q8(DH, NKV, NCTX)
-      integer(int16) :: k_sc(1, NKV, NCTX), v_sc(1, NKV, NCTX)
+      integer(int16) :: k_sc((dh+31)/32, NKV, NCTX), v_sc((dh+31)/32, NKV, NCTX)
       integer :: tb, np, swa, ws0
 
       do tb = 1, NB_T
@@ -433,8 +443,11 @@ contains
       do t = 1, NPOS
         do h = 1, NKV
           bits16 = ft_f32_to_f16_bits(0.01_real32)
-          k_sc(1, h, t) = int(bits16, int16)
-          v_sc(1, h, t) = int(bits16, int16)
+          k_sc(:, h, t) = int(bits16, int16)
+          do i = 1, size(v_sc,1)
+            ! Distinct scales catch accidental reuse across Q8 block boundaries.
+            v_sc(i, h, t) = int(ft_f32_to_f16_bits(0.01_real32 * real(i,real32)), int16)
+          end do
           do i = 1, DH
             k_q8(i, h, t) = int(max(-127, min(127, nint(k_lay(i, h, t) * 100.0_real32))), int8)
             v_q8(i, h, t) = int(max(-127, min(127, nint(v_lay(i, h, t) * 100.0_real32))), int8)
@@ -474,6 +487,9 @@ contains
           call ft_attention_gqa_q8kv_ref(out_ref, q_blk(:, tb), k_q8, k_sc, v_q8, v_sc, &
                                          np, NH, NKV, DH, sc1, pr1, ws0)
           call assert_bits_eq(out_ref, out_blk(:, tb), "FAIL: batch Q8KV GQA dc != ref")
+          call ft_attention_gqa_q8kv_dc(out_dc, q_blk(:, tb), k_q8, k_sc, v_q8, v_sc, &
+                                        np, NH, NKV, DH, sc2, pr2, ws0)
+          call assert_bits_eq(out_ref, out_dc, "FAIL: single Q8KV GQA dc != ref")
         end do
       end do
     end block

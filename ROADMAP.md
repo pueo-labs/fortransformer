@@ -358,7 +358,7 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 
 ## Wave 37. Resume local research
 
-- [Preserve the branch tree and pending work](docs/agent-sessions.md#pause-and-resume-on-main), verify source fingerprints on reattachment and keep tool observations separate from generated text.
+- [Preserve the branch tree and pending work](docs/agent-sessions.md#pause-and-resume), verify source fingerprints on reattachment and keep tool observations separate from generated text.
 - [Compare direct, reviewed and paired answers](docs/agent-sessions.md#branch-and-conflict-trial) on missing and conflicting records. Require a clear top match for grounded document lookups.
 
 ## Wave 38. Compare local decisions and longer generation
@@ -366,7 +366,15 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - [Reproduce a fixed routing trial](docs/runtime-trial.md) across Fortran, llama.cpp and Ollama. Compare cache counts, wrong actions, correct declines, direct numerical work and latency.
 - Check the Fortran driver in offline CI, compare fresh and replayed logits, then measure 512-token input and 128 decode steps separately.
 
+## Wave 39. Reduce attention cost on longer prompts
+
+- [Measure the attention stage and compare value traversal](docs/attention-tiles.md) at 4, 64 and 512 tokens. Preserve every logit and ID in each cache format.
+- Verify odd head sizes and sliding windows against the scalar reference. Exercise Q4_K and Q6_K projection tails, including a second tile.
+- Qualify pause, restore and reattachment on all three 1.2.0 release platforms.
+
 ## Open items
+
+- **[CPU prefill](https://github.com/pueo-labs/fortransformer/issues/95)** still needs measurement of alternative packed activation layouts, register pressure and fused projection dispatch.
 
 - **[Qwen4-35B-A3B text inference](https://github.com/pueo-labs/fortransformer/issues/89)** needs a dedicated `qwen4exp` model contract, recurrent and sparse attention checks, and a measured comparison on the same weights. The inspector can already enumerate this GGUF.
 

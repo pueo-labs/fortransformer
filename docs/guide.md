@@ -161,7 +161,7 @@ skips generation if no qualifying evidence fits.
 
 ### Saving work safely
 
-On main, [save and resume a research session](agent-sessions.md#pause-and-resume-on-main)
+With 1.2.0, [save and resume a research session](agent-sessions.md#pause-and-resume)
 with `/checkpoint` and `/open`. Use `/checkpoint-full` only when it is
 appropriate to retain source excerpts and tool observations.
 
@@ -208,12 +208,12 @@ Add `fortransformer` to your project's `fpm.toml`:
 
 ```toml
 [dependencies]
-fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.1.0" }
+fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.2.0" }
 ```
 
 Two complete runnable examples ship in `example/`:
 - [example/minimal_generate.f90](../example/minimal_generate.f90): load a GGUF, tokenize, run greedy decode, and detokenize.
-- [example/measure_routing.f90](../example/measure_routing.f90) emits JSON Lines with prompts, IDs, decisions and timings. Use a Qwen3 GGUF and add `--long` for a 512-token continuation trial. See the [service comparison](runtime-trial.md).
+- [example/measure_routing.f90](../example/measure_routing.f90) emits JSON Lines with prompts, IDs, decisions and timings. Use a Qwen3 GGUF and add `--long` for a 512-token continuation trial. See the [service comparison](runtime-trial.md) and [shorter prompts and KV options](attention-tiles.md#reproduction-and-boundary-checks).
 - [example/route_numerics.f90](../example/route_numerics.f90) checks prefix reuse, optional proposal review and scale-safe signal statistics. See [measured tradeoffs](inference-comparison.md#reviewing-numerical-requests).
 - [example/stream_and_probs.f90](../example/stream_and_probs.f90): inspect next-token probabilities (`ft_eval_probs`) and stream generated tokens via the `on_token` callback (`ft_generate_sampled_ref`).
 

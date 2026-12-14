@@ -111,6 +111,13 @@ jobs:
           "$router" routing-smoke.gguf --long --kv-f32 > sequence.jsonl
           test "$(grep -c '"rep":' sequence.jsonl)" = 4
           if "$router" routing-smoke.gguf --ctx 639 --long; then exit 1; fi
+          "$router" routing-smoke.gguf --long --prefix 4 --kv-q8 --ctx 132 > tiny.jsonl
+          grep -Fq '"kv":"q8","context":132,"prompt":" 100"' tiny.jsonl
+          test "$(grep -c '"rep":' tiny.jsonl)" = 4
+          if "$router" routing-smoke.gguf --long --prefix 4 --ctx 131; then exit 1; fi
+          if "$router" routing-smoke.gguf --prefix 4; then exit 1; fi
+          if "$router" routing-smoke.gguf --long --prefix 65; then exit 1; fi
+          if "$router" routing-smoke.gguf --long --kv-q8 --kv-f32; then exit 1; fi
           "$fixture"
           model=release-smoke.gguf
           "$bin" lava --svg > demo.svg

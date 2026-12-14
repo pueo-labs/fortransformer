@@ -3,7 +3,7 @@
 program measure_routing
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use fortransformer, only: int32,int64,real64,ft_model_t,ft_workspace_t,ft_model_load,ft_model_free, &
-    ft_workspace_init,ft_workspace_free,ft_kv_cache_t,ft_kv_cache_init,ft_kv_cache_free,FT_KV_F16,FT_KV_F32, &
+    ft_workspace_init,ft_workspace_free,ft_kv_cache_t,ft_kv_cache_init,ft_kv_cache_free,FT_KV_F16,FT_KV_F32,FT_KV_Q8_0, &
     ft_status_t,ft_is_ok,ft_chat_msg_t,ft_chat_format_tokens,FT_CHAT_CHATML,ft_prefill_ref,ft_forward_token_ref, &
     ft_tokenizer_encode,ft_tokenizer_detokenize,ft_json_escape,ft_json_real64,ft_sci_signal_stats
   implicit none
@@ -37,7 +37,8 @@ program measure_routing
   type(ft_chat_msg_t) :: messages(2)
   type(ft_status_t) :: st
   character(:),allocatable :: path,rendered,policy
-  integer :: ctx,kv_type
+  integer :: ctx,kv_type,prompt_tokens
+  character(3) :: kv_name
   logical :: long_run
   character(4) :: codes
   character(16) :: option
@@ -49,11 +50,13 @@ program measure_routing
   real(real64),allocatable :: signal(:)
   real(real64) :: mean,rms,peak
 
-  if (command_argument_count()<1.or.command_argument_count()>5) &
-    error stop "usage: measure_routing QWEN3.gguf [--long] [--kv-f32] [--ctx N]"
+  if (command_argument_count()<1.or.command_argument_count()>7) &
+    error stop "usage: measure_routing QWEN3.gguf [--long [--prefix 4|64|512]] [--kv-f32|--kv-q8] [--ctx N]"
   long_run=.false.
   ctx=0
+  prompt_tokens=0
   kv_type=FT_KV_F16
+  kv_name="f16"
   j=2
   do while(j<=command_argument_count())
     call get_command_argument(j,option,status=i)
@@ -68,15 +71,30 @@ program measure_routing
       read(option,*,iostat=i) ctx
       if (i/=0) error stop "invalid context size"
       if (ctx<128.or.ctx>8192) error stop "context must be 128 to 8192"
-    case("--kv-f32")
-      kv_type=FT_KV_F32
+    case("--prefix")
+      if (prompt_tokens/=0) error stop "duplicate prefix length"
+      j=j+1
+      call get_command_argument(j,option,status=i)
+      if (i/=0) error stop "missing prefix length"
+      select case(option)
+      case("4","64","512")
+        read(option,*) prompt_tokens
+      case default
+        error stop "prefix must be 4, 64 or 512"
+      end select
+    case("--kv-f32","--kv-q8")
+      if (kv_type/=FT_KV_F16) error stop "choose only one KV type"
+      kv_type=merge(FT_KV_F32,FT_KV_Q8_0,option=="--kv-f32")
+      kv_name=merge("f32","q8 ",kv_type==FT_KV_F32)
     case default
-      error stop "expected --long, --kv-f32 or --ctx"
+      error stop "expected --long, --prefix, --kv-f32, --kv-q8 or --ctx"
     end select
     j=j+1
   end do
   if (ctx==0) ctx=merge(1024,512,long_run)
-  if (long_run.and.ctx<640) error stop "need at least 640 positions"
+  if (prompt_tokens/=0.and..not.long_run) error stop "--prefix requires --long"
+  if (prompt_tokens==0) prompt_tokens=512
+  if (long_run.and.ctx<prompt_tokens+128) error stop "need room for the prompt and 128 decode steps"
   if (len(truth)/=n) error stop "answer count"
   call get_command_argument(1,length=length)
   allocate(character(length)::path)
@@ -108,7 +126,7 @@ contains
       if (any(labels(:j-1)==single(1))) error stop "duplicate label ID"
       labels(j)=single(1)
     end do
-    write(*,'(a,i0,a)') '{"load_ms":'//ms(t1-t0)//',"context":',ctx,',"kv":"'//merge('f16','f32',kv_type==FT_KV_F16)//'"}'
+    write(*,'(a,i0,a)') '{"load_ms":'//ms(t1-t0)//',"context":',ctx,',"kv":"'//trim(kv_name)//'"}'
     allocate(prev(0),reference(model%hp%n_vocab,total),signal(2**20))
     signal=1.0_real64
     signal(1::4)=-3.0_real64
@@ -183,14 +201,15 @@ contains
     integer(int32) :: baseline(129),generated(129)
     character(3) :: digits
     rendered=""
-    do m=100,227
+    do m=100,99+prompt_tokens/4
       write(digits,'(i0)') m
       rendered=rendered//" "//trim(digits)
     end do
     call ft_tokenizer_encode(model%tok,rendered,.false.,.false.,ids,st)
     call check()
-    if (size(ids)/=512) error stop "expected 512 Qwen3 IDs"
-    write(*,'(a)',advance="no") '{"prompt":"'//ft_json_escape(rendered)//'","ids":['
+    if (size(ids)/=prompt_tokens) error stop "unexpected Qwen3 prompt length"
+    write(*,'(a,i0,a)',advance="no") '{"kv":"'//trim(kv_name)//'","context":',ctx, &
+      ',"prompt":"'//ft_json_escape(rendered)//'","ids":['
     write(*,'(*(i0,:,","))',advance="no") ids
     write(*,'(a)') ']}'
     do rep=0,3
