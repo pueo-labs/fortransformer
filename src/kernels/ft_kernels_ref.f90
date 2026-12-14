@@ -17,6 +17,9 @@ module ft_kernels_ref
   implicit none
   private
 
+  ! First binary32 input above log of the round-to-nearest overflow midpoint.
+  real(real32), parameter :: EXP_OVERFLOW = transfer(int(z'42B17218',int32), 0.0_real32)
+  integer(int32), parameter :: INF_BITS = int(z'7F800000',int32)
   public :: ft_v_expf_sse2_ref
   public :: ft_embed_f32_ref
   public :: ft_dot_f32_ref
@@ -83,6 +86,17 @@ contains
     integer(int32) :: z_i32, e_i32
     integer(int64) :: e_u32, k_u32, g_u32, s1_u32, s2_u32
 
+    ! Avoid overflow in range reduction and in the final scaling product.
+    if (ieee_is_nan(x)) then
+      y = x
+      return
+    else if (x >= EXP_OVERFLOW) then
+      y = transfer(INF_BITS,0.0_real32)
+      return
+    else if (x <= -104.0_real32) then
+      y = 0.0_real32
+      return
+    end if
     r      = transfer(BITS_R, 0.0_real32)
     log2e  = transfer(BITS_LOG2E, 0.0_real32)
     ln2_hi = transfer(BITS_LN2_HI, 0.0_real32)
@@ -125,11 +139,7 @@ contains
     s1 = u32_bits_to_f32(s1_u32)
     s2 = u32_bits_to_f32(s2_u32)
 
-    if (abs(n) > 192.0_real32) then
-      y = s1 * s1
-    else
-      y = ((s2 * j) + s2) * s1
-    end if
+    y = ((s2 * j) + s2) * s1
   end function ft_v_expf_sse2_ref
 
   !> K3: Embedding row gather.
@@ -593,6 +603,15 @@ contains
     end do
   end subroutine ft_attention_gqa_q8kv_ref
 
+  pure real(real32) function exp_tail(x) result(y)
+    real(real32), intent(in) :: x
+    if (x >= EXP_OVERFLOW) then
+      y = transfer(INF_BITS,0.0_real32)
+    else
+      y = exp(x)
+    end if
+  end function exp_tail
+
   !> K11: SiLU matching x86-64 R2 ggml_vec_silu_f32 (vec.cpp:469-472):
   !> blocks of 4 use ft_v_expf_sse2_ref(-x), tail uses libm exp(-x).
   pure subroutine ft_silu_f32_ref(y, x, n)
@@ -608,7 +627,7 @@ contains
       y(i) = x(i) / (1.0_real32 + e_neg)
     end do
     do i = nb + 1, n
-      e_neg = exp(-x(i))
+      e_neg = exp_tail(-x(i))
       y(i) = x(i) / (1.0_real32 + e_neg)
     end do
   end subroutine ft_silu_f32_ref
@@ -629,7 +648,7 @@ contains
       y(i) = s_val * up(i)
     end do
     do i = nb + 1, n
-      e_neg = exp(-gate(i))
+      e_neg = exp_tail(-gate(i))
       s_val = gate(i) / (1.0_real32 + e_neg)
       y(i) = s_val * up(i)
     end do

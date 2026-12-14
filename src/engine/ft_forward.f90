@@ -550,21 +550,21 @@ contains
   !> Prefill prompt_ids(1:n) at positions 0..n-1 into the KV cache.
   !> Leaves ws%logits holding the logits after the final prompt token.
   !> When use_opt or use_par is active and dump_unit is absent, processes chunks
-  !> of up to FT_PREFILL_TBLK=8 prompt tokens simultaneously so each weight block
+  !> of up to FT_PREFILL_TBLK prompt tokens simultaneously so each weight block
   !> is fetched and unpacked once per chunk, and computes lm_head only on the
   !> final prompt token (T0 bit-identical to sequential prefill).
   subroutine ft_prefill_ref(model, kv, ws, prompt_ids, status, dump_unit, last_trace, &
-                            use_opt, use_par, deterministic, start_pos0)
+                            use_opt, use_par, deterministic, start_pos0, tile_size)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
     integer(int32), contiguous, intent(in) :: prompt_ids(:)
     type(ft_status_t), intent(out) :: status
-    integer, intent(in), optional :: dump_unit, start_pos0
+    integer, intent(in), optional :: dump_unit, start_pos0, tile_size
     type(ft_token_trace_t), intent(out), optional :: last_trace
     logical, intent(in), optional :: use_opt, use_par, deterministic
     logical :: do_opt, do_par, do_det
-    integer :: i, n_prompt, p0
+    integer :: i, n_prompt, p0, width
 
     n_prompt = size(prompt_ids)
     p0 = 0
@@ -585,8 +585,14 @@ contains
     do_det = .false.
     if (present(deterministic)) do_det = deterministic
 
-    if (.not. present(dump_unit) .and. (do_opt .or. do_par) .and. n_prompt >= 2) then
-      call prefill_batched(model, kv, ws, prompt_ids, status, last_trace, do_opt, do_par, do_det, p0)
+    width = FT_PREFILL_TBLK
+    if (present(tile_size)) width = tile_size
+    if (width < 1 .or. width > FT_PREFILL_TBLK) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "prefill tile size must be in 1..64")
+      return
+    end if
+    if (.not. present(dump_unit) .and. (do_opt .or. do_par) .and. n_prompt >= 2 .and. width > 1) then
+      call prefill_batched(model, kv, ws, prompt_ids, status, last_trace, do_opt, do_par, do_det, p0, width)
       return
     end if
 
@@ -648,7 +654,7 @@ contains
 
     if ((do_opt .or. do_par) .and. n_tok >= 2) then
       call prefill_batched(model, kv, ws, token_ids, status, do_opt=do_opt, &
-                           do_par=do_par, do_det=do_det, p0=start_pos0, all_logits=all_logits)
+                           do_par=do_par, do_det=do_det, p0=start_pos0, width=FT_PREFILL_TBLK, all_logits=all_logits)
       return
     end if
 
@@ -666,7 +672,7 @@ contains
   !> Bit-identical to token-by-token prefill under use_opt / use_par while cutting
   !> DRAM weight traffic up to 8x and skipping unused non-final lm_head projections
   !> unless all_logits is requested (e.g. speculative decoding verification).
-  subroutine prefill_batched(model, kv, ws, prompt_ids, status, last_trace, do_opt, do_par, do_det, p0, all_logits)
+  subroutine prefill_batched(model, kv, ws, prompt_ids, status, last_trace, do_opt, do_par, do_det, p0, width, all_logits)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
@@ -674,10 +680,10 @@ contains
     type(ft_status_t), intent(out) :: status
     type(ft_token_trace_t), intent(out), optional :: last_trace
     logical, intent(in) :: do_opt, do_par, do_det
-    integer, intent(in) :: p0
+    integer, intent(in) :: p0, width
     real(real32), contiguous, intent(out), optional :: all_logits(:, :)
     integer :: n_prompt, d, n_ff, q_dim, kv_dim, n_rot, max_dim, n_q8_blk, n_qk_sb
-    integer :: start_idx, nb, t, l, pos0, n_pos, win_s
+    integer :: start_idx, nb, t, l, pos0, n_pos, win_s, tile
     integer :: tq, tk, tv, tg, tu
     logical :: do_trace, is_last_chunk, do_all_logits
     real(real32), allocatable :: x_blk(:, :), xb_blk(:, :), xb2_blk(:, :)
@@ -727,22 +733,23 @@ contains
     do_trace = present(last_trace)
     do_all_logits = present(all_logits)
 
-    allocate (x_blk(d, FT_PREFILL_TBLK), xb_blk(d, FT_PREFILL_TBLK), xb2_blk(d, FT_PREFILL_TBLK))
-    allocate (q_blk(q_dim, FT_PREFILL_TBLK), k_blk(kv_dim, FT_PREFILL_TBLK), v_blk(kv_dim, FT_PREFILL_TBLK))
-    allocate (att_blk(q_dim, FT_PREFILL_TBLK))
-    allocate (hb_blk(n_ff, FT_PREFILL_TBLK), hb2_blk(n_ff, FT_PREFILL_TBLK), hbo_blk(n_ff, FT_PREFILL_TBLK))
-    allocate (cs_blk(max(1, n_rot / 2), FT_PREFILL_TBLK), sn_blk(max(1, n_rot / 2), FT_PREFILL_TBLK))
-    allocate (q8_sc(n_q8_blk, FT_PREFILL_TBLK), q8_q(max_dim, FT_PREFILL_TBLK))
-    allocate (qk_sc(n_qk_sb, FT_PREFILL_TBLK), qk_q(max_dim, FT_PREFILL_TBLK))
-    allocate (qk_bs(16 * n_qk_sb, FT_PREFILL_TBLK))
+    tile = min(width,n_prompt)
+    allocate (x_blk(d, tile), xb_blk(d, tile), xb2_blk(d, tile))
+    allocate (q_blk(q_dim, tile), k_blk(kv_dim, tile), v_blk(kv_dim, tile))
+    allocate (att_blk(q_dim, tile))
+    allocate (hb_blk(n_ff, tile), hb2_blk(n_ff, tile), hbo_blk(n_ff, tile))
+    allocate (cs_blk(max(1, n_rot / 2), tile), sn_blk(max(1, n_rot / 2), tile))
+    allocate (q8_sc(n_q8_blk, tile), q8_q(max_dim, tile))
+    allocate (qk_sc(n_qk_sb, tile), qk_q(max_dim, tile))
+    allocate (qk_bs(16 * n_qk_sb, tile))
     if (do_par .and. .not. do_det) then
       allocate (att_work_3d(max(1, p0 + n_prompt), model%hp%n_heads, &
-                            min(FT_PREFILL_TBLK, n_prompt)))
+                            tile))
     end if
-    if (do_all_logits) allocate (lm_blk(model%hp%n_vocab, FT_PREFILL_TBLK))
+    if (do_all_logits) allocate (lm_blk(model%hp%n_vocab, tile))
 
-    do start_idx = 1, n_prompt, FT_PREFILL_TBLK
-      nb = min(FT_PREFILL_TBLK, n_prompt - start_idx + 1)
+    do start_idx = 1, n_prompt, tile
+      nb = min(tile, n_prompt - start_idx + 1)
       is_last_chunk = (start_idx + nb - 1 == n_prompt)
 
       ! Embed chunk tokens and build RoPE tables

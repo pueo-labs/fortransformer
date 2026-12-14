@@ -1,15 +1,18 @@
 # Packaging and Distribution (Issue #35)
 
-`fortransformer` ships zero external dependencies and builds cleanly with `fpm`
-and any standard Fortran 2018 compiler (`gfortran`, `flang`, `ifx`, `nvfortran`).
+The library has no package dependencies. Use `fpm` and a compiler in the
+[measured support matrix](../docs/benchmarks.md). Build `.mod` files from source
+with the same compiler and version as the consumer. Module files are compiler-specific.
 
 ## Pre-built GitHub Release binaries
 
 Every tagged release (`v*`) triggers `.github/workflows/release.yml`, which runs
-the full offline test suite (`fpm test`) and publishes signed-checksum release
-binaries across three platforms:
+the offline test suite (`fpm test`). Fresh jobs download and verify each binary,
+report the architecture, launch the CLI, reject a missing file and run a synthetic
+model with a checked digest. Only a tag can publish. The checksums identify the
+downloaded bytes. They have no detached signature.
 
-- `fortransformer-linux-x86_64` (built on `gcc:latest`)
+- `fortransformer-linux-x86_64` (statically linked on `gcc:latest`)
 - `fortransformer-macos-arm64` (built on `macos-15` with Homebrew `gcc`)
 - `fortransformer-windows-x86_64.exe` (static standalone binary built on
   `windows-latest` with MSYS2 UCRT64 `gfortran`)
@@ -23,9 +26,9 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 
 ## Upstream package manager recipes
 
-This directory contains ready-to-submit recipes for external package ecosystems
-so upstream submission requires only substituting the final `v1.0.0` tag and
-tarball SHA-256:
+This directory contains draft recipes for external package ecosystems
+that require review against upstream requirements and the release tarball
+SHA-256. These are local templates. No external package listing is implied.
 
 1. **fpm-registry** (`packaging/fpm-registry/registry-entry.toml`):
    - Add the `[fortransformer]` section in alphabetical order to `registry.toml`

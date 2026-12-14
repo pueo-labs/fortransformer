@@ -53,7 +53,7 @@ contains
       y = x
       return
     end if
-    if (x > EXP_HI_F32) then
+    if (x >= EXP_HI_F32) then
       y = transfer(F32_POS_INF_BITS, 0.0_real32)
       return
     end if

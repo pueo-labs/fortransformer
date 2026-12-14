@@ -472,7 +472,18 @@ contains
     if (.not. ft_is_ok(st)) error stop "FAIL: par prefill"
     call assert_bits_eq(l_opt, ws%logits, "FAIL: end-to-end par != opt for " // label)
 
-    ! Verify batched prefill (8 + 3 tokens) is bit-identical to sequential token-by-token par
+    do i=1,11
+      call ft_kv_cache_reset(kv)
+      call ft_prefill_ref(m,kv,ws,prompt,st,use_par=.true.,tile_size=i)
+      if (.not. ft_is_ok(st)) error stop "valid tile refused"
+      call assert_bits_eq(l_opt,ws%logits,"tile mismatch: "//label)
+    end do
+    call ft_prefill_ref(m,kv,ws,prompt,st,use_par=.true.,tile_size=0)
+    if (ft_is_ok(st)) error stop "zero tile accepted"
+    call ft_prefill_ref(m,kv,ws,prompt,st,use_par=.true.,tile_size=65)
+    if (ft_is_ok(st)) error stop "oversize tile accepted"
+
+    ! Verify batched prefill against sequential token-by-token par
     call ft_kv_cache_reset(kv)
     do i = 1, size(prompt)
       call ft_forward_token_ref(m, kv, ws, prompt(i), i - 1, st, use_par=.true., &
