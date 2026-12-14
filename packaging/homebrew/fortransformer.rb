@@ -4,9 +4,9 @@
 class Fortransformer < Formula
   desc "Zero-dependency transformer inference engine in 100% standard Fortran 2018"
   homepage "https://github.com/pueo-labs/fortransformer"
-  url "https://github.com/pueo-labs/fortransformer/releases/download/v1.0.2/fortransformer-source.tar.gz"
-  version "1.0.2"
-  sha256 "c3a85f32266e8f5b47632911c7b11e755c5370f7e49a7613605d56c7e54073a0"
+  url "https://github.com/pueo-labs/fortransformer/releases/download/v1.1.0/fortransformer-source.tar.gz"
+  version "1.1.0"
+  sha256 "e7be3570f848308c63c513fd8f59443ba4616d1b6fee7c47c6cab6877a9a0420"
   license "Apache-2.0"
   head "https://github.com/pueo-labs/fortransformer.git", branch: "main"
 
@@ -23,7 +23,7 @@ class Fortransformer < Formula
   test do
     assert_path_exists include/"fortransformer.mod"
     assert_path_exists lib/"libfortransformer.a"
-    assert_match "fortransformer 1.0.2", shell_output("#{bin}/fortransformer --version")
+    assert_match "fortransformer 1.1.0", shell_output("#{bin}/fortransformer --version")
     assert_match "language_rule", shell_output("#{bin}/fortransformer doctor")
   end
 end

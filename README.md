@@ -61,7 +61,9 @@ fpm run --profile strict
 ## Ask questions about local files
 
 Run `fortransformer pi --ctx 4096 --par --no-think model.gguf`
-in this checkout. Try the following at the prompt.
+in this checkout. On Gorgon Halo the [native CPU build](docs/gorgon-halo.md#time-for-one-local-question)
+cut the median time for one short lookup from 22.86 to 1.59 seconds
+compared with the Linux download. Try the following at the prompt.
 
 ```text
 /add docs/math.md
@@ -124,7 +126,7 @@ are available.
 - **Using it:** [docs/guide.md](docs/guide.md) (CLI flag catalog, library cookbook, equation-to-kernel tour), [packaging/README.md](packaging/README.md) (3-OS binaries & package recipes)
 - **Correctness & performance:** [docs/parity.md](docs/parity.md) (rolling oracle protocol, tolerance classes, 11-model parity receipts), [docs/benchmarks.md](docs/benchmarks.md) (support matrix, K18 roofline, scaling tables, GPU & coarray spikes)
 - **Internals & math:** [docs/architecture.md](docs/architecture.md) (module DAG, public API, safety contracts), [docs/math.md](docs/math.md) (kernel equations & error bounds), [docs/gguf.md](docs/gguf.md) (GGUF v3 wire contract)
-- **Context & roadmap:** [ROADMAP.md](ROADMAP.md) (waves 1 through 22 and open hardware/packaging items), [docs/research.md](docs/research.md), [docs/heritage.md](docs/heritage.md), [docs/use-cases-and-future.md](docs/use-cases-and-future.md), [docs/screenshots.md](docs/screenshots.md)
+- **Context & roadmap:** [ROADMAP.md](ROADMAP.md) (waves 1 through 36 and remaining work), [docs/research.md](docs/research.md), [docs/heritage.md](docs/heritage.md), [docs/use-cases-and-future.md](docs/use-cases-and-future.md), [docs/screenshots.md](docs/screenshots.md)
 
 ## License
 

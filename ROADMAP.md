@@ -341,6 +341,11 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - Test the same facts and missing subjects with one answer and a reviewed answer. Record incorrect approvals and require distinguishing terms in grounded mode.
 - Keep source access under operator control. Separate tool permissions, check source labels in code and expose the review transcript.
 
+## Wave 36. Qualify the 1.1.0 distribution
+
+- Check the [published downloads](packaging/README.md#upstream-package-manager-recipes), compare the source tree to the tag and update the draft registry and package recipes.
+- Build a separate Fortran consumer against the tag and test selective retrieval and rejection of stale labels.
+
 ## Open items
 
 - **[Resume research tasks](https://github.com/pueo-labs/fortransformer/issues/97)** with validated checkpoints, explicit reattachment, role budgets and a comparison against independent branches.

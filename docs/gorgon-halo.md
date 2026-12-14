@@ -275,6 +275,55 @@ hardware is manual and separate from the default offline CI suite.
 The same eight tests and a synthetic CLI generation also passed on a fresh
 device build from [v1.0.2](https://github.com/pueo-labs/fortransformer/releases/tag/v1.0.2).
 
+## 1.1.0 release check
+
+On 14 December 2026 the [published source archive](../packaging/README.md#upstream-package-manager-recipes)
+passed the eight tests above plus `test_kquants` and
+`test_session_retrieval` with the device flags above, eight host threads
+and mandatory offload. This setting requires offload for target regions.
+Some tests, including document retrieval, exercise only host code.
+The eight-token continuation on the synthetic release fixture matched
+the Linux and Windows binaries with prompt `hello world`.
+
+The [local session trial](agent-sessions.md#calibration-trial) used the CPU
+and MCP Dispatch. It includes the failure cases that led to stricter
+retrieval and isolated prompts.
+
+### Time for one local question
+
+The 1.1.0 Linux download and an amdflang host build of the same engine
+(`fe6e9a1`, identical sources to the tag) answered the Aster question in
+the [calibration trial](agent-sessions.md#calibration-trial). Every run
+returned `The Aster calibration code is KITE-853 [D1:L1].`
+
+| CPU build | Three measured runs, seconds | Median, seconds |
+|---|---|---:|
+| Linux x86_64 release, generic GNU build | 22.893, 22.863, 22.761 | 22.863 |
+| [Native amdflang](inference-comparison.md#reproduction), 16 threads | 1.607, 1.592, 1.592 | 1.592 |
+
+For this question the native build took about one fourteenth the time.
+The comparison changes compiler, CPU target and threading together.
+It measures end-to-end latency on one host. The difference cannot be
+attributed to one kernel or generalized to another model.
+
+Run `pi --no-think --par --ctx 4096 --max-tokens 100` with the MCP Dispatch
+GGUF and the three-line file from the trial. Feed the following input
+from a file and redirect output. Use Bash `time` around the entire process,
+including model load, with `taskset -c 0-15`, `OMP_NUM_THREADS=16` and
+`OMP_DYNAMIC=false`. Discard one invocation per build and alternate
+the order of the builds each pair. The file cache is warm.
+
+```text
+/add lab.txt
+/grounded on
+What is the Aster calibration code? Cite its source.
+/quit
+```
+
+In a separate smoke test the published Linux binary also returned the
+correct Birch code and label from a team, skipped the absent Holly
+temperature and cited the direct graph edge for `ft_model_load`.
+
 ## Model identities
 
 Only metadata and measurements are stored here. Verify local GGUF bytes
