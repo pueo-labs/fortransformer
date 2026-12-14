@@ -117,9 +117,15 @@ jobs:
           bin=$(find "$PWD/build" -type f -name fortransformer -perm -111 -print -quit)
           fixture=$(find "$PWD/build" -type f -name release_fixture -perm -111 -print -quit)
           measure=$(find "$PWD/build" -type f -name measure_prompt -perm -111 -print -quit)
+          qwen4=$(find "$PWD/build" -type f -name inspect_qwen4 -perm -111 -print -quit)
           router=$(find "$PWD/build" -type f -name measure_routing -perm -111 -print -quit)
           cd "$(mktemp -d)"
           "$fixture" --routing
+          test -x "$qwen4"
+          if "$qwen4" routing-smoke.gguf > mismatch.txt 2>&1; then exit 1; fi
+          grep -Fq 'expected architecture qwen4exp' mismatch.txt
+          if "$qwen4" routing-smoke.gguf 248320 > token.txt 2>&1; then exit 1; fi
+          grep -Fq 'expected one to three Qwen4 text IDs' token.txt
           "$router" routing-smoke.gguf --ctx 1024 > routing.jsonl
           test "$(grep -c '"pass":1,' routing.jsonl)" = 36
           test "$(grep -c '"pass":2,' routing.jsonl)" = 36
@@ -202,7 +208,7 @@ jobs:
 
       - name: Exercise numerical error paths with IEEE traps enabled
         run: |
-          fpm test test_security_fuzz test_parity test_phase_e test_agent test_session_retrieval test_checkpoint --flag \
+          fpm test test_security_fuzz test_parity test_phase_e test_agent test_session_retrieval test_checkpoint test_qwen4 --flag \
             "-std=f2018 -O2 -ffp-contract=off -ffpe-trap=invalid,zero,overflow -Wall -Wextra -Werror"
 
       - name: Enforce language rule

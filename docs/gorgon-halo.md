@@ -22,7 +22,7 @@ The HIP and Q8_0 rows below remain separate experiments.
 [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) is from the
 [4 December release](https://huggingface.co/blog/qwen4). The inspector read
 66 metadata entries and 882 tensors in the 111,092,612,832-byte BF16 GGUF.
-Generation returned `UNSUPPORTED` for `qwen4exp`.
+Generation returned `UNSUPPORTED` for `qwen4exp`. The [BF16 preflight and row lookup](qwen4.md) check the same file without generation.
 [Native text generation](https://github.com/pueo-labs/fortransformer/issues/89)
 requires new model operations and validation.
 
