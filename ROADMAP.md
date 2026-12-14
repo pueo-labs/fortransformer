@@ -329,6 +329,12 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - [Measure native CPU inference](docs/inference-comparison.md) against llama.cpp and test a bounded one-token router over an in-memory Fortran array.
 - Follow up on [LFortran HIP compatibility](https://github.com/pueo-labs/fortransformer/issues/92) and [matched service and routing trials](https://github.com/pueo-labs/fortransformer/issues/93).
 
+## Wave 34. Prompt projections, numerical review and probability views
+
+- [Measure Q6_K coefficient reuse](docs/inference-comparison.md#q6_k-prompt-projections) on two compilers. Keep Q4_K unchanged after its regression. Further profiling stays in [#95](https://github.com/pueo-labs/fortransformer/issues/95).
+- Compare single and reviewed choices over 36 numerical requests. Report incorrect calls and missed calls separately. Add a fixed-order reduction for resident arrays.
+- Render the same next-token probabilities as [a lamp, still graphic or plain text](docs/guide.md#lava) without passing token text to the renderer.
+
 ## Open items
 
 - **[Qwen4-35B-A3B text inference](https://github.com/pueo-labs/fortransformer/issues/89)** needs a dedicated `qwen4exp` model contract, recurrent and sparse attention checks, and a measured comparison on the same weights. The inspector can already enumerate this GGUF.

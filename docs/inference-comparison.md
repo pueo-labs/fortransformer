@@ -180,6 +180,76 @@ llama-completion -m "$model" -p "$prompt" -n 17 --ctx-size 256 \
   -ctk f32 -ctv f32 -no-cnv --no-display-prompt --verbose-prompt --perf -ngl 0
 ```
 
+## Q6_K prompt projections
+
+Wave 34 compares `6240ac2` with `76ec83a` on the same Gorgon Halo host
+and MCP Dispatch GGUF as above. Use the same native flags and 16 cores.
+For this run change the timing driver's context from 256 to 1024 on both
+sides. Use the story prompt, then 1, 4 and 32 copies of the laboratory
+sentence. Each row gives mean ± sample standard deviation in tokens/s
+from five passes after warmup. The revised run preceded the control.
+
+| Prompt tokens | Original pp | Revised pp | Original tg16 | Revised tg16 |
+|---:|---:|---:|---:|---:|
+| 4 | 208.26 ± 0.67 | 216.77 ± 0.32 | 86.01 ± 0.04 | 86.05 ± 0.18 |
+| 16 | 280.41 ± 0.67 | 302.32 ± 1.02 | 84.26 ± 0.02 | 84.04 ± 0.05 |
+| 64 | 265.72 ± 0.24 | 288.07 ± 0.53 | 78.91 ± 0.04 | 79.45 ± 0.07 |
+| 512 | 126.36 ± 0.84 | 132.15 ± 0.28 | 34.61 ± 0.09 | 34.80 ± 0.06 |
+
+All 10,331,648 logit values and 68 IDs matched the old build bit for bit
+using the untimed stream comparison above. With the 64-token prompt and
+128 decode steps the old and new rates were 75.63 and 75.65, with all
+129 IDs equal. Single-token decode uses a different kernel.
+
+Each batched Q6_K projection now folds the signed group scale into
+256 signed 16-bit coefficients once per output row and superblock.
+The largest absolute coefficient is 128 x 32 = 4096. Even 256 products
+with activation magnitude 128 total at most 134,217,728 in magnitude,
+within int32. The integer regrouping leaves the block-to-float conversion
+and subsequent floating-point accumulation order unchanged. This uses
+512 bytes of coefficients per concurrent row in place of 256 bytes of
+integer sums. Mandatory AMD offload passed the projection tests. GPU
+throughput still needs independent measurement.
+
+The same idea on Q4_K reduced 64-token prefill from 263.78 to 235.21
+tokens/s in a separate trial. That path remains unchanged. Run
+`fpm run --profile reference --example measure_projection` for a
+model-free comparison using 2048 by 6144 and 6144 by 2048 inputs and
+outputs. It excludes packing, discards one warmup, and checks the first
+and last output columns against separate matrix-vector products.
+With Windows gfortran, the median Q6_K time at 64 columns went from
+132.08 ms to 38.19 ms in a five-pass run. This isolated measurement
+does not predict the whole model's speedup.
+
+## Reviewing numerical requests
+
+Run the example with `--extended` after the model path for 36 questions.
+Add `--review` to run a second prompt with explicit non-executable
+alternatives. The same model handles both passes. Each starts from an
+empty logical prefix. A mismatch declines the action. Neither receives
+the scoring key. These are offline diagnostics, not a permission system.
+
+| MCP Dispatch, 36 requests | Correct | Wrong calls | Missed calls | Cached prefill time |
+|---|---:|---:|---:|---:|
+| Original policy | 30 | 5 | 1 | 2.98 s |
+| Agreement required | 30 | 1 | 5 | 6.22 s |
+
+One 16-thread run per configuration. The second policy alone scored
+29/36. Agreement declined peak-to-peak but still used RMS on a request
+to remove the DC component first. It also declined four extra valid
+requests. Use the original mode by default. Recheck any change on a
+separate set of requests before relying on it. For a complementary
+stress test see the [label permutations](https://github.com/pueo-labs/fortransformer/issues/93#issuecomment-7710997847).
+
+The library's `ft_sci_signal_stats(x, average, rms, peak, status)`
+computes all three measures together once for an unchanged signal.
+A common binary exponent scales the absolute peak below one. A fixed
+binary tree reduces sums and sums of squares with leaves of at most
+64 elements. The result is bounded by the peak before rescaling.
+This avoids squaring huge samples directly. Extreme dynamic range can
+still lose tiny terms and cancellation can affect the mean. Empty or
+nonfinite inputs return an error.
+
 ## What to optimize next
 
 - [SGLang](https://arxiv.org/abs/2312.07104) studies shared prefixes
