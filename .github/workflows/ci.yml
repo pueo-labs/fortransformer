@@ -100,7 +100,17 @@ jobs:
           bin=$(find "$PWD/build" -type f -name fortransformer -perm -111 -print -quit)
           fixture=$(find "$PWD/build" -type f -name release_fixture -perm -111 -print -quit)
           measure=$(find "$PWD/build" -type f -name measure_prompt -perm -111 -print -quit)
+          router=$(find "$PWD/build" -type f -name measure_routing -perm -111 -print -quit)
           cd "$(mktemp -d)"
+          "$fixture" --routing
+          "$router" routing-smoke.gguf --ctx 1024 > routing.jsonl
+          test "$(grep -c '"pass":1,' routing.jsonl)" = 36
+          test "$(grep -c '"pass":2,' routing.jsonl)" = 36
+          grep -Eq '"pass":2,"case":2,.*"shared":[1-9]' routing.jsonl
+          grep -Fq '"case":36,' routing.jsonl
+          "$router" routing-smoke.gguf --long --kv-f32 > sequence.jsonl
+          test "$(grep -c '"rep":' sequence.jsonl)" = 4
+          if "$router" routing-smoke.gguf --ctx 639 --long; then exit 1; fi
           "$fixture"
           model=release-smoke.gguf
           "$bin" lava --svg > demo.svg

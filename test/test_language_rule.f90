@@ -110,6 +110,7 @@ program test_language_rule
     call check_file("example/measure_projection.f90", "src", violations, files_checked)
     call check_file("example/route_numerics.f90", "src", violations, files_checked)
     call check_file("example/measure_prompt.f90", "src", violations, files_checked)
+    call check_file("example/measure_routing.f90", "src", violations, files_checked)
     call check_file("example/release_fixture.f90", "src", violations, files_checked)
     call check_file("example/prefill_sweep.f90", "src", violations, files_checked)
   else
