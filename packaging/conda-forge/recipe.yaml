@@ -32,6 +32,15 @@ tests:
       - fortransformer doctor
       - test -s "$PREFIX/include/fortransformer.mod"
       - test -s "$PREFIX/lib/libfortransformer.a"
+  - script:
+      - '"$FC" -std=f2018 -I"$PREFIX/include" consumer.f90 -L"$PREFIX/lib" -lfortransformer -o consumer'
+      - ./consumer
+    requirements:
+      run:
+        - ${{ compiler('fortran') }}
+    files:
+      recipe:
+        - consumer.f90
 
 about:
   homepage: https://github.com/pueo-labs/fortransformer
