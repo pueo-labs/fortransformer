@@ -13,12 +13,12 @@
 !>   - GPU-coalesced repacked layout W_gpu(n_out, n_in) lets adjacent `do concurrent`
 !>     threads coalesce memory loads while staying bit-identical to CPU W(n_in, n_out).
 module ft_kernels_par
-  use, intrinsic :: ieee_arithmetic, only: ieee_rint, ieee_is_finite
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use ft_kinds, only: int8, int16, int32, int64, real32, real64
   use ft_f16, only: ft_f32_to_f16_bits
   use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES, &
                           FT_QK5_0, FT_Q5_0_BYTES
-  use ft_kquants_ref, only: FT_QK_K, FT_Q4_K_BYTES, FT_Q5_K_BYTES, FT_Q6_K_BYTES
+  use ft_kquants_ref, only: FT_QK_K, FT_Q4_K_BYTES, FT_Q5_K_BYTES, FT_Q6_K_BYTES, ft_quantize_q8_k_block
   implicit none
   private
 
@@ -2220,9 +2220,8 @@ contains
     integer(int8), contiguous, intent(out) :: act_q(:)
     integer(int32), contiguous, intent(out) :: act_bs(:)
     real(real64) :: ss
-    real(real32) :: sq, inv_rms, amax, max_val, iscale, v(FT_QK_K)
-    integer :: i, b, n_sb, base, g, bs_base, qv
-    integer(int32) :: bsum
+    real(real32) :: sq, inv_rms, amax, max_val
+    integer :: i, b, n_sb, base, bs_base
 
     if (n <= 0) return
     ss = 0.0_real64
@@ -2238,35 +2237,15 @@ contains
       max_val = 0.0_real32
       amax = 0.0_real32
       do i = 1, FT_QK_K
-        v(i) = (x(base + i) * inv_rms) * w(base + i)
-        xb(base + i) = v(i)
-        if (abs(v(i)) > amax) then
-          amax = abs(v(i))
-          max_val = v(i)
+        xb(base + i) = (x(base + i) * inv_rms) * w(base + i)
+        if (abs(xb(base + i)) > amax) then
+          amax = abs(xb(base + i))
+          max_val = xb(base + i)
         end if
       end do
       bs_base = (b - 1) * 16
-      if (amax <= tiny(1.0_real32) * 127.0_real32 .or. .not. ieee_is_finite(amax)) then
-        act_sc(b) = 0.0_real32
-        act_q(base + 1:base + FT_QK_K) = 0_int8
-        act_bs(bs_base + 1:bs_base + 16) = 0_int32
-      else
-        iscale = -127.0_real32 / max_val
-        act_sc(b) = 1.0_real32 / iscale
-        do g = 0, 15
-          bsum = 0_int32
-          do i = 1, 16
-            if (ieee_is_finite(v(g * 16 + i))) then
-              qv = max(-128, min(127, int(ieee_rint(v(g * 16 + i) * iscale))))
-            else
-              qv = 0
-            end if
-            act_q(base + g * 16 + i) = int(qv, int8)
-            bsum = bsum + int(qv, int32)
-          end do
-          act_bs(bs_base + g + 1) = bsum
-        end do
-      end if
+      call ft_quantize_q8_k_block(xb(base+1:base+FT_QK_K), max_val, act_sc(b), &
+                                  act_q(base+1:base+FT_QK_K), act_bs(bs_base+1:bs_base+16))
     end do
   end subroutine ft_rmsnorm_quant_q8_k
 
