@@ -10,6 +10,7 @@
 *.yml text eol=lf
 *.yaml text eol=lf
 *.sh text eol=lf
+*.rb text eol=lf
 *.txt text eol=lf
 *.svg text eol=lf
 .gitignore text eol=lf
