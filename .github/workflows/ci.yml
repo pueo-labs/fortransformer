@@ -79,7 +79,7 @@ jobs:
         shell: bash
         run: |
           args=()
-          for f in $(find src app test -type f -name '*.f90' | sort); do
+          for f in $(find src app test example samples -name build -prune -o -type f -name '*.f90' -print | sort); do
             case "$f" in
               src/kernels/*ref*.f90) args+=(--ref "$f") ;;
               *) args+=(--src "$f") ;;
@@ -180,3 +180,18 @@ jobs:
         shell: bash
         run: |
           (cd samples/model_foundry && fpm test --profile strict && fpm run -- --smoke)
+
+      - name: Exercise the offline line-mode workbench
+        shell: bash
+        working-directory: samples/chat_workbench
+        run: |
+          set -euo pipefail
+          fpm test --profile strict
+          printf '%s\n' 'hello' '/team P-17' '/draft RETURN_TO_SERVICE' '@researcher find' \
+            '/stop' '/save session.tmp' '/new' '/open session.tmp' '/resume' '@verifier check' \
+            '/show' '/resolve' '/finish' '/quit' | fpm run --profile strict > transcript.tmp
+          grep -F 'Reopened 5 events' transcript.tmp
+          grep -F 'verifier> dispute' transcript.tmp
+          grep -F 'WO-209@r2:L2 HOLD ACTIVE' transcript.tmp
+          grep -F 'done | advisory only' transcript.tmp
+          if grep -F $'\033' transcript.tmp; then exit 1; fi
