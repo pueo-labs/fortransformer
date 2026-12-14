@@ -118,7 +118,14 @@ jobs:
             -fcoarray=single docs/spikes/coarray_tp_spike.f90 -o /tmp/ft_math_checks/coarray_tp_spike
           /tmp/ft_math_checks/coarray_tp_spike
           echo "=== Building and running Wave 10 GPU offload spike (CPU baseline) ==="
-          gfortran -std=f2018 -O2 -Wall -Wextra -Wimplicit-interface -Wunused -Werror \
+          for name in ft_matvec_f32_dc ft_matvec_f32_gpu_dc ft_repack_w_gpu_f32; do
+            select_kernel="/^  pure subroutine $name(/,/^  end subroutine $name$/p"
+            sed -n "$select_kernel" src/kernels/ft_kernels_par.f90 > /tmp/ft_math_checks/engine
+            test -s /tmp/ft_math_checks/engine
+            sed -n "$select_kernel" docs/spikes/gpu_offload_spike.f90 > /tmp/ft_math_checks/probe
+            diff -u /tmp/ft_math_checks/engine /tmp/ft_math_checks/probe
+          done
+          gfortran $flags -fcheck=all -ftrapv \
             docs/spikes/gpu_offload_spike.f90 -o /tmp/ft_math_checks/gpu_offload_spike
           /tmp/ft_math_checks/gpu_offload_spike
           rm -rf /tmp/ft_math_checks
