@@ -1,6 +1,8 @@
 # One local decision on Gorgon Halo
 
-14 December 2026. On this CPU, llama.cpp and Ollama handled a queue
+14 December 2026, Wave 38. See the [1.2.0 replay](attention-tiles.md#before-and-after) for the updated Fortran timings.
+
+On this CPU, llama.cpp and Ollama handled a queue
 of related questions faster than the embedded Fortran engine. With
 the same prefix reuse and F16 cache, median time to a decision was
 36, 36 and 84 ms respectively. The Fortran path is useful when the

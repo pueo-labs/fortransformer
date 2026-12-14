@@ -297,6 +297,16 @@ jobs:
           grep -F '[D1:L1] Aster 17 K' session.log
           grep -F 'Skipped generation' session.log
           grep -F 'model_file_tools=F' session.log
+          printf '/add notes.txt\n/grounded on\n/queue-team Holly\n/checkpoint pending.ftpi\n/quit\n' |
+            "./$BIN" pi --max-tokens 8 release-smoke.gguf > staged.log
+          test -s pending.ftpi
+          printf '/open pending.ftpi\n/task\n/retry\n/reattach notes.txt\n/retry\n/cancel\n/task\n/context\n/quit\n' |
+            "./$BIN" pi --max-tokens 12 release-smoke.gguf > resumed.log
+          grep -F 'Pending at #0 team=T question=Holly' resumed.log
+          grep -F 'Detached sources' resumed.log
+          grep -F 'Skipped generation' resumed.log
+          grep -F 'No pending task' resumed.log
+          grep -F 'model_file_tools=F' resumed.log
           "./$BIN" lava --svg --still > lamp.svg
           grep -F '</svg>' lamp.svg
 

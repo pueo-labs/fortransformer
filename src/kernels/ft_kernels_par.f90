@@ -50,6 +50,8 @@ module ft_kernels_par
   integer, parameter :: FT_QT_Q5_K = 7
   integer, parameter :: FT_QT_Q6_K = 8
   integer, parameter :: FT_PREFILL_TBLK = 64
+  ! Independent value channels, one FP64 accumulator per lane.
+  integer, parameter :: VALUE_TILE = 32
 
   ! Same-module IEEE-754 binary16/binary32 constants for GPU-offload-pure decode
   integer(int32), parameter :: DC_F32_INF_BITS  = 2139095040_int32 ! 0x7f800000
@@ -837,7 +839,8 @@ contains
     integer, intent(in), optional :: win_start
     integer :: group_size, h, kv_h, q_off, t, i, t0, n_win, n4
     real(real32) :: inv_sqrt_d, vmax, inv_sum, v0, v1, v2, v3, p01, p23, prod
-    real(real64) :: acc, sum_d
+    integer :: base, lanes
+    real(real64) :: acc, sum_d, values(VALUE_TILE)
 
     if (n_pos <= 0 .or. n_heads <= 0 .or. n_kv_heads <= 0 .or. d_h <= 0) return
     t0 = 1
@@ -850,7 +853,8 @@ contains
     do concurrent (h = 1:n_heads) default(none) &
         shared(out, q, k_layer, v_layer, scores_2d, probs_2d, &
                n_pos, t0, n_win, n4, d_h, group_size, inv_sqrt_d) &
-        local(kv_h, q_off, t, i, acc, vmax, sum_d, inv_sum, v0, v1, v2, v3, p01, p23, prod)
+        local(base, lanes, values, &
+              kv_h, q_off, t, i, acc, vmax, sum_d, inv_sum, v0, v1, v2, v3, p01, p23, prod)
       kv_h  = (h - 1) / group_size + 1
       q_off = (h - 1) * d_h
 
@@ -893,13 +897,19 @@ contains
         probs_2d(t, h) = probs_2d(t, h) * inv_sum
       end do
 
-      do i = 1, d_h
-        acc = 0.0_real64
+      ! Read adjacent channels together. Each lane still visits keys in order.
+      do base = 0, d_h - 1, VALUE_TILE
+        lanes = min(VALUE_TILE, d_h - base)
+        values = 0.0_real64
         do t = t0, n_pos
-          prod = v_layer(i, kv_h, t) * probs_2d(t - t0 + 1, h)
-          acc = acc + real(prod, real64)
+          do i = 1, lanes
+            prod = v_layer(base + i, kv_h, t) * probs_2d(t - t0 + 1, h)
+            values(i) = values(i) + real(prod, real64)
+          end do
         end do
-        out(q_off + i) = real(acc, real32)
+        do i = 1, lanes
+          out(q_off + base + i) = real(values(i), real32)
+        end do
       end do
     end do
   end subroutine ft_attention_gqa_f32_dc
@@ -918,7 +928,8 @@ contains
     integer :: group_size, h, kv_h, q_off, t, i, t0, n_win, n4
     integer(int32) :: bits16
     real(real32) :: inv_sqrt_d, vmax, inv_sum, v0, v1, v2, v3, p01, p23, prod, kv_val
-    real(real64) :: acc, sum_d
+    integer :: base, lanes
+    real(real64) :: acc, sum_d, values(VALUE_TILE)
 
     if (n_pos <= 0 .or. n_heads <= 0 .or. n_kv_heads <= 0 .or. d_h <= 0) return
     t0 = 1
@@ -931,7 +942,8 @@ contains
     do concurrent (h = 1:n_heads) default(none) &
         shared(out, q, k_layer_f16, v_layer_f16, scores_2d, probs_2d, &
                n_pos, t0, n_win, n4, d_h, group_size, inv_sqrt_d) &
-        local(kv_h, q_off, t, i, bits16, kv_val, acc, vmax, sum_d, inv_sum, &
+        local(base, lanes, values, &
+              kv_h, q_off, t, i, bits16, kv_val, acc, vmax, sum_d, inv_sum, &
               v0, v1, v2, v3, p01, p23, prod)
       kv_h  = (h - 1) / group_size + 1
       q_off = (h - 1) * d_h
@@ -977,15 +989,21 @@ contains
         probs_2d(t, h) = probs_2d(t, h) * inv_sum
       end do
 
-      do i = 1, d_h
-        acc = 0.0_real64
+      ! Read adjacent channels together. Each lane still visits keys in order.
+      do base = 0, d_h - 1, VALUE_TILE
+        lanes = min(VALUE_TILE, d_h - base)
+        values = 0.0_real64
         do t = t0, n_pos
-          bits16 = iand(int(v_layer_f16(i, kv_h, t), int32), 65535_int32)
-          kv_val = ft_f16_bits_to_f32_dc(bits16)
-          prod = kv_val * probs_2d(t - t0 + 1, h)
-          acc = acc + real(prod, real64)
+          do i = 1, lanes
+            bits16 = iand(int(v_layer_f16(base + i, kv_h, t), int32), 65535_int32)
+            kv_val = ft_f16_bits_to_f32_dc(bits16)
+            prod = kv_val * probs_2d(t - t0 + 1, h)
+            values(i) = values(i) + real(prod, real64)
+          end do
         end do
-        out(q_off + i) = real(acc, real32)
+        do i = 1, lanes
+          out(q_off + base + i) = real(values(i), real32)
+        end do
       end do
     end do
   end subroutine ft_attention_gqa_f16kv_dc
@@ -1005,7 +1023,8 @@ contains
     integer :: group_size, h, kv_h, q_off, t, i, t0, n_win, n4, b, c0, c1, n_blk
     integer(int32) :: bits16
     real(real32) :: inv_sqrt_d, vmax, inv_sum, v0, v1, v2, v3, p01, p23, prod, d_blk, kv_val
-    real(real64) :: acc, sum_d
+    integer :: base, lanes
+    real(real64) :: acc, sum_d, values(VALUE_TILE)
 
     if (n_pos <= 0 .or. n_heads <= 0 .or. n_kv_heads <= 0 .or. d_h <= 0) return
     t0 = 1
@@ -1019,7 +1038,8 @@ contains
     do concurrent (h = 1:n_heads) default(none) &
         shared(out, q, k_q8, k_sc, v_q8, v_sc, scores_2d, probs_2d, &
                n_pos, t0, n_win, n4, d_h, n_blk, group_size, inv_sqrt_d) &
-        local(kv_h, q_off, t, i, b, c0, c1, bits16, d_blk, kv_val, acc, vmax, &
+        local(base, lanes, values, &
+              kv_h, q_off, t, i, b, c0, c1, bits16, d_blk, kv_val, acc, vmax, &
               sum_d, inv_sum, v0, v1, v2, v3, p01, p23, prod)
       kv_h  = (h - 1) / group_size + 1
       q_off = (h - 1) * d_h
@@ -1070,17 +1090,22 @@ contains
         probs_2d(t, h) = probs_2d(t, h) * inv_sum
       end do
 
-      do i = 1, d_h
-        b = (i - 1) / 32 + 1
-        acc = 0.0_real64
+      ! Read adjacent channels together. Each lane still visits keys in order.
+      do base = 0, d_h - 1, VALUE_TILE
+        lanes = min(VALUE_TILE, d_h - base)
+        values = 0.0_real64
         do t = t0, n_pos
-          bits16 = iand(int(v_sc(b, kv_h, t), int32), 65535_int32)
+          bits16 = iand(int(v_sc(base/32 + 1, kv_h, t), int32), 65535_int32)
           d_blk = ft_f16_bits_to_f32_dc(bits16)
-          kv_val = real(v_q8(i, kv_h, t), real32) * d_blk
-          prod = kv_val * probs_2d(t - t0 + 1, h)
-          acc = acc + real(prod, real64)
+          do i = 1, lanes
+            kv_val = real(v_q8(base + i, kv_h, t), real32) * d_blk
+            prod = kv_val * probs_2d(t - t0 + 1, h)
+            values(i) = values(i) + real(prod, real64)
+          end do
         end do
-        out(q_off + i) = real(acc, real32)
+        do i = 1, lanes
+          out(q_off + base + i) = real(values(i), real32)
+        end do
       end do
     end do
   end subroutine ft_attention_gqa_q8kv_dc
@@ -1098,7 +1123,8 @@ contains
     real(real32), contiguous, intent(inout) :: work_3d(:, :, :)
     integer :: group_size, tb, h, kv_h, q_off, t, i, n_pos, t0, n_win, n4
     real(real32) :: inv_sqrt_d, vmax, inv_sum, v0, v1, v2, v3, p01, p23, prod
-    real(real64) :: acc, sum_d
+    integer :: base, lanes
+    real(real64) :: acc, sum_d, values(VALUE_TILE)
 
     if (nb <= 0 .or. n_heads <= 0 .or. n_kv_heads <= 0 .or. d_h <= 0) return
     group_size = n_heads / n_kv_heads
@@ -1107,7 +1133,8 @@ contains
     do concurrent (tb = 1:nb, h = 1:n_heads) default(none) &
         shared(out_blk, q_blk, k_layer, v_layer, work_3d, &
                pos_start, d_h, group_size, inv_sqrt_d, swa_window) &
-        local(kv_h, q_off, n_pos, t0, n_win, n4, t, i, acc, vmax, sum_d, inv_sum, &
+        local(base, lanes, values, &
+              kv_h, q_off, n_pos, t0, n_win, n4, t, i, acc, vmax, sum_d, inv_sum, &
               v0, v1, v2, v3, p01, p23, prod)
       n_pos = pos_start + tb - 1
       t0 = 1
@@ -1156,13 +1183,19 @@ contains
         work_3d(t, h, tb) = work_3d(t, h, tb) * inv_sum
       end do
 
-      do i = 1, d_h
-        acc = 0.0_real64
+      ! Read adjacent channels together. Each lane still visits keys in order.
+      do base = 0, d_h - 1, VALUE_TILE
+        lanes = min(VALUE_TILE, d_h - base)
+        values = 0.0_real64
         do t = t0, n_pos
-          prod = v_layer(i, kv_h, t) * work_3d(t - t0 + 1, h, tb)
-          acc = acc + real(prod, real64)
+          do i = 1, lanes
+            prod = v_layer(base + i, kv_h, t) * work_3d(t - t0 + 1, h, tb)
+            values(i) = values(i) + real(prod, real64)
+          end do
         end do
-        out_blk(q_off + i, tb) = real(acc, real32)
+        do i = 1, lanes
+          out_blk(q_off + base + i, tb) = real(values(i), real32)
+        end do
       end do
     end do
   end subroutine ft_attention_gqa_batch_f32_dc
@@ -1179,7 +1212,8 @@ contains
     integer :: group_size, tb, h, kv_h, q_off, t, i, n_pos, t0, n_win, n4
     integer(int32) :: bits16
     real(real32) :: inv_sqrt_d, vmax, inv_sum, v0, v1, v2, v3, p01, p23, prod, kv_val
-    real(real64) :: acc, sum_d
+    integer :: base, lanes
+    real(real64) :: acc, sum_d, values(VALUE_TILE)
 
     if (nb <= 0 .or. n_heads <= 0 .or. n_kv_heads <= 0 .or. d_h <= 0) return
     group_size = n_heads / n_kv_heads
@@ -1188,7 +1222,8 @@ contains
     do concurrent (tb = 1:nb, h = 1:n_heads) default(none) &
         shared(out_blk, q_blk, k_layer_f16, v_layer_f16, work_3d, &
                pos_start, d_h, group_size, inv_sqrt_d, swa_window) &
-        local(kv_h, q_off, n_pos, t0, n_win, n4, t, i, bits16, kv_val, acc, vmax, &
+        local(base, lanes, values, &
+              kv_h, q_off, n_pos, t0, n_win, n4, t, i, bits16, kv_val, acc, vmax, &
               sum_d, inv_sum, v0, v1, v2, v3, p01, p23, prod)
       n_pos = pos_start + tb - 1
       t0 = 1
@@ -1239,15 +1274,21 @@ contains
         work_3d(t, h, tb) = work_3d(t, h, tb) * inv_sum
       end do
 
-      do i = 1, d_h
-        acc = 0.0_real64
+      ! Read adjacent channels together. Each lane still visits keys in order.
+      do base = 0, d_h - 1, VALUE_TILE
+        lanes = min(VALUE_TILE, d_h - base)
+        values = 0.0_real64
         do t = t0, n_pos
-          bits16 = iand(int(v_layer_f16(i, kv_h, t), int32), 65535_int32)
-          kv_val = ft_f16_bits_to_f32_dc(bits16)
-          prod = kv_val * work_3d(t - t0 + 1, h, tb)
-          acc = acc + real(prod, real64)
+          do i = 1, lanes
+            bits16 = iand(int(v_layer_f16(base + i, kv_h, t), int32), 65535_int32)
+            kv_val = ft_f16_bits_to_f32_dc(bits16)
+            prod = kv_val * work_3d(t - t0 + 1, h, tb)
+            values(i) = values(i) + real(prod, real64)
+          end do
         end do
-        out_blk(q_off + i, tb) = real(acc, real32)
+        do i = 1, lanes
+          out_blk(q_off + base + i, tb) = real(values(i), real32)
+        end do
       end do
     end do
   end subroutine ft_attention_gqa_batch_f16kv_dc
@@ -1265,7 +1306,8 @@ contains
     integer :: group_size, tb, h, kv_h, q_off, t, i, n_pos, t0, n_win, n4, b, c0, c1, n_blk
     integer(int32) :: bits16
     real(real32) :: inv_sqrt_d, vmax, inv_sum, v0, v1, v2, v3, p01, p23, prod, d_blk, kv_val
-    real(real64) :: acc, sum_d
+    integer :: base, lanes
+    real(real64) :: acc, sum_d, values(VALUE_TILE)
 
     if (nb <= 0 .or. n_heads <= 0 .or. n_kv_heads <= 0 .or. d_h <= 0) return
     group_size = n_heads / n_kv_heads
@@ -1275,7 +1317,8 @@ contains
     do concurrent (tb = 1:nb, h = 1:n_heads) default(none) &
         shared(out_blk, q_blk, k_q8, k_sc, v_q8, v_sc, work_3d, &
                pos_start, d_h, n_blk, group_size, inv_sqrt_d, swa_window) &
-        local(kv_h, q_off, n_pos, t0, n_win, n4, t, i, b, c0, c1, bits16, d_blk, kv_val, &
+        local(base, lanes, values, &
+              kv_h, q_off, n_pos, t0, n_win, n4, t, i, b, c0, c1, bits16, d_blk, kv_val, &
               acc, vmax, sum_d, inv_sum, v0, v1, v2, v3, p01, p23, prod)
       n_pos = pos_start + tb - 1
       t0 = 1
@@ -1331,17 +1374,22 @@ contains
         work_3d(t, h, tb) = work_3d(t, h, tb) * inv_sum
       end do
 
-      do i = 1, d_h
-        b = (i - 1) / 32 + 1
-        acc = 0.0_real64
+      ! Read adjacent channels together. Each lane still visits keys in order.
+      do base = 0, d_h - 1, VALUE_TILE
+        lanes = min(VALUE_TILE, d_h - base)
+        values = 0.0_real64
         do t = t0, n_pos
-          bits16 = iand(int(v_sc(b, kv_h, t), int32), 65535_int32)
+          bits16 = iand(int(v_sc(base/32 + 1, kv_h, t), int32), 65535_int32)
           d_blk = ft_f16_bits_to_f32_dc(bits16)
-          kv_val = real(v_q8(i, kv_h, t), real32) * d_blk
-          prod = kv_val * work_3d(t - t0 + 1, h, tb)
-          acc = acc + real(prod, real64)
+          do i = 1, lanes
+            kv_val = real(v_q8(base + i, kv_h, t), real32) * d_blk
+            prod = kv_val * work_3d(t - t0 + 1, h, tb)
+            values(i) = values(i) + real(prod, real64)
+          end do
         end do
-        out_blk(q_off + i, tb) = real(acc, real32)
+        do i = 1, lanes
+          out_blk(q_off + base + i, tb) = real(values(i), real32)
+        end do
       end do
     end do
   end subroutine ft_attention_gqa_batch_q8kv_dc

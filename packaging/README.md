@@ -8,7 +8,7 @@ with the same compiler and version as the consumer. Module files are compiler-sp
 
 ```toml
 [dependencies]
-fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.1.0" }
+fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.2.0" }
 ```
 
 To install the CLI, static archive and compiler modules to a private prefix,
@@ -21,7 +21,9 @@ below contain the CLI only.
 Every tagged release (`v*`) triggers `.github/workflows/release.yml`, which runs
 the offline test suite (`fpm test`). Fresh jobs download and verify each binary,
 report the architecture, launch the CLI, reject a missing file and run a synthetic
-model with a checked digest. Only a tag can publish. The checksums identify the
+model with a checked digest. As of 1.2.0 each binary must also save
+a pending task, restore it with its sources detached, reattach a local file
+and safely decline a missing match. Only a tag can publish. The checksums identify the
 downloaded bytes. They have no detached signature.
 
 - `fortransformer-linux-x86_64` (statically linked on `gcc:latest`)

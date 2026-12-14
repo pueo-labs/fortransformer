@@ -1,9 +1,10 @@
 # Release notes
 
-## Unreleased
+## 1.2.0
 
+- Speed up [attention over longer contexts](docs/attention-tiles.md) in the parallel F32, F16 and Q8 cache paths. Expand projection checks across input tile boundaries.
 - Add an [offline routing and continuation benchmark](docs/runtime-trial.md) with a matched CPU comparison against llama.cpp and Ollama.
-- [Pause and resume local research](docs/agent-sessions.md#pause-and-resume-on-main). Inspect queued work, verify files before reattaching and review each branch's source labels and inference costs.
+- [Pause and resume local research](docs/agent-sessions.md#pause-and-resume). Inspect queued work, verify files before reattaching and review each branch's source labels and inference costs.
 - Skip tied document matches in grounded mode. Graph imports in `pi` now use bounded relative paths.
 
 ## 1.1.0

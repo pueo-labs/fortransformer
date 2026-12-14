@@ -9,7 +9,7 @@ tokenizers, generation loop, retrieval, tools and agent protocols are
 all Fortran. The core has no package dependencies and opens no network
 connections.
 
-**[Version 1.1.0](https://github.com/pueo-labs/fortransformer/releases/tag/v1.1.0)** includes Linux x86_64, macOS arm64 and Windows x86_64 binaries, source archives and SHA-256 checksums. Read the [release notes](CHANGELOG.md) and [numerical review](docs/review.md).
+**[Version 1.2.0](https://github.com/pueo-labs/fortransformer/releases/tag/v1.2.0)** includes Linux x86_64, macOS arm64 and Windows x86_64 binaries, source archives and SHA-256 checksums. Read the [release notes](CHANGELOG.md) and [numerical review](docs/review.md).
 
 ## What you can do
 
@@ -60,7 +60,7 @@ Embed directly as a zero-dependency `fpm` library in any Fortran codebase (see [
 
 ```toml
 [dependencies]
-fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.1.0" }
+fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.2.0" }
 ```
 
 Try a [source review](samples/chat_workbench/README.md) without downloading weights. The lead proposes a draft, a verifier checks the original record, and you decide how to resolve the challenge.
@@ -96,7 +96,7 @@ returned the following relationship.
 (ft_model :module) --defines_subroutine--> (ft_model_load :subroutine) [G1]
 ```
 
-On main you can also [queue work and resume a session](docs/agent-sessions.md#pause-and-resume-on-main).
+You can also [queue work and resume a session](docs/agent-sessions.md#pause-and-resume).
 Use `/evidence` to find the path and line behind `[G1]`. A real label can
 still point to the wrong fact.
 
@@ -149,7 +149,8 @@ Five standalone [companion projects](samples/) show how to use that API.
 - **Real models, 260K to 6.92B Sparse MoE:** Runs `llama`, `qwen2`, `qwen3`, `smollm3`, `olmo2`, `olmoe`, and `qwen3moe` across 9 quantization formats (`F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q5_0`, `Q4_K`, `Q5_K`, `Q6_K`), plus `F32`/`F16`/`Q8_0` (`3.76x`) KV caches, YaRN RoPE, draft and `--lookup` speculative decoding, modern sampling (DRY, XTC, Top-N-Sigma, Typical-P, Mirostat v2), Gated DeltaNet recurrent kernels, and Safetensors v1 inspection.
 - **Recorded parity against `llama.cpp` (latest verified: `b13043` R2):** Exact greedy agreement on `stories260K` (`48/48`, `KL=2.24e-13`), `stories15M` (`48/48`, T0), `Qwen3-0.6B-Q4_K_M` & `Q8_0` (`32/32`), `SmolLM3-3B` (`16/16`), and `OLMoE-1B-7B` (T3 certified tie pass), with cross-compiler CPU bit-identity (`gfortran 16 == flang 23`). Each verification pass records the upstream commit for auditability and advances as `llama.cpp` evolves; full receipts live in [docs/parity.md](docs/parity.md).
 - **Multi-core CPU & live NVIDIA RTX 4090 GPU offload from unchanged source:** Scales `4.1x-6.2x` on 16 CPU cores under LLVM `flang 23` (`Qwen3-0.6B-Q4_K_M` `55.0 pp32 / 32.3 tg32`, `Qwen3-0.6B-Q8_0` `140.6 pp32 / 32.7 tg32`, `OLMoE-1B-7B` `21.5 pp32 / 17.9 tg32`). On an NVIDIA RTX 4090 (`nvfortran 26.11-0 -stdpar=gpu -gpu=cc89,mem:separate,nofma`), all 41 modules and 29 `do concurrent` kernels run natively as `nsys`-verified CUDA kernels across all 11 open-weight GGUFs up to 6.92B `OLMoE-1B-7B` (`stories15M-q8_0` `1641.9 pp64`, `Qwen3-0.6B-Q4_K_M` `92.4 pp64`, `Qwen3-0.6B-Q8_0` `89.4 pp64 / 58.14 GB/s`; optional GB10 / AMD Instinct / Intel hardware tests: [#13](https://github.com/pueo-labs/fortransformer/issues/13), [#14](https://github.com/pueo-labs/fortransformer/issues/14), [#15](https://github.com/pueo-labs/fortransformer/issues/15)). Full compiler matrices and host-load notes live in [docs/benchmarks.md](docs/benchmarks.md).
-- **[One decision on Gorgon Halo](docs/runtime-trial.md)**. With identical prefix reuse, median latency was 84 ms embedded in Fortran and 36 ms each for llama.cpp and Ollama. See the [raw measurements](docs/runtime-trial.csv) for wrong calls, missed calls and load costs.
+- **[Longer prompts in 1.2.0](docs/attention-tiles.md)**. On a 512-token CPU test with MCP Dispatch 1.7B, prompt speed rose from 186 to 230 tokens/s with F16 KV and from 134 to 271 with F32 KV.
+- **[One decision on Gorgon Halo](docs/runtime-trial.md)**. With identical prefix reuse, median latency was 84 ms in the original Fortran trial and 36 ms each for llama.cpp and Ollama. The 1.2.0 Fortran replay took 76 ms. See the [raw measurements](docs/runtime-trial.csv) for wrong calls, missed calls and load costs.
 - **[CPU comparison and numerical tools](docs/inference-comparison.md)**. On Gorgon Halo, MCP Dispatch 1.7B decoded at 75.9 tokens/s over 128 steps versus 77.4 for CPU llama.cpp. The latter processed the 64-token prompt about three times faster. [A Fortran example](example/route_numerics.f90) routes questions to local array operations and checks every cached logit against fresh inference.
 - **[Gorgon Halo measurements](docs/gorgon-halo.md)** cover Ryzen AI Max+ PRO 495 CPU and Radeon 8065S offload, including a [December 8B routing comparison](docs/gorgon-halo.md#a-task-check-on-recent-weights) with same-host llama.cpp HIP. CPU decode was faster than the current Fortran offload path. Qwen4-35B-A3B is an external server baseline. The inspector reads its metadata, while [native generation](https://github.com/pueo-labs/fortransformer/issues/89) remains open.
 

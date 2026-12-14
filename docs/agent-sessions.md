@@ -125,9 +125,9 @@ corpus and graph. Earlier answers and exports may contain excerpts.
 Markdown board that can contain the source text itself. Keep both private.
 Both are exports. For a resumable file use the commands below.
 
-## Pause and resume on main
+## Pause and resume
 
-Build main for these commands. The 1.1.0 downloads support the earlier
+These commands require 1.2.0 or later. The 1.1.0 downloads support the earlier
 JSONL and Markdown exports. In the three-line example start with a fresh
 session and enter the following.
 
