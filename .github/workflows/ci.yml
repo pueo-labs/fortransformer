@@ -47,6 +47,23 @@ jobs:
       - name: fpm build
         run: fpm build
 
+      - name: Verify draft package pins agree offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          recipe=packaging/conda-forge/recipe.yaml
+          formula=packaging/homebrew/fortransformer.rb
+          registry=packaging/fpm-registry/registry-entry.toml
+          version=$(sed -n 's/^  version: "\([0-9.]*\)"$/\1/p' "$recipe")
+          digest=$(sed -n 's/^  sha256: \([a-f0-9]*\)$/\1/p' "$recipe")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$digest" =~ ^[a-f0-9]{64}$ ]]
+          grep -Fxq "  tag: \"v$version\"" "$recipe"
+          grep -Fxq "  version \"$version\"" "$formula"
+          grep -Fxq "  sha256 \"$digest\"" "$formula"
+          url=https://github.com/pueo-labs/fortransformer
+          grep -Fxq "  url \"$url/releases/download/v$version/fortransformer-source.tar.gz\"" "$formula"
+          grep -Fxq "\"$version\" = {git=\"$url\", tag=\"v$version\"}" "$registry"
+
       - name: Verify the offline registry archive without an upload
         shell: bash
         run: |
