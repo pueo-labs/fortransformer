@@ -22,6 +22,7 @@ program test_kernels_ref
   call test_softmax()
   call test_gqa_attention()
   call test_silu_swiglu_residual()
+  call check_saturation()
   call test_argmax_ties()
 
   print '(a)', "test_kernels_ref: all Wave 3 reference kernel checks passed"
@@ -318,6 +319,29 @@ contains
 
     deallocate (q, out_all, out_h, q_h, k_lay, v_lay, kh, vh, scores, probs)
   end subroutine check_mha_control
+
+  subroutine check_saturation()
+    use, intrinsic :: ieee_exceptions, only: ieee_overflow, ieee_get_flag, ieee_set_flag
+    use ft_math_portable, only: ft_exp_portable
+    real(real32) :: lo, hi, x(5), y(5), up(5)
+    logical :: raised
+
+    hi = transfer(int(z'42B17218',int32),0.0_real32)
+    lo = nearest(hi,-1.0_real32)
+    call ieee_set_flag(ieee_overflow,.false.)
+    if (.not. ieee_is_finite(ft_v_expf_sse2_ref(lo))) error stop "early saturation"
+    if (.not. ieee_is_finite(ft_exp_portable(lo))) error stop "early portable saturation"
+    if (ieee_is_finite(ft_v_expf_sse2_ref(hi))) error stop "late saturation"
+    if (ieee_is_finite(ft_exp_portable(hi))) error stop "late portable saturation"
+    x = [-hi,-huge(hi),-90.0_real32,-100.0_real32,-hi]
+    up = 1.0_real32
+    call ft_silu_f32_ref(y,x,5)
+    if (any(transfer(y,[0_int32]) /= transfer(-0.0_real32,0_int32))) error stop "SiLU signed zero"
+    call ft_swiglu_f32_ref(y,x,up,5)
+    if (any(transfer(y,[0_int32]) /= transfer(-0.0_real32,0_int32))) error stop "SwiGLU signed zero"
+    call ieee_get_flag(ieee_overflow,raised)
+    if (raised) error stop "spurious activation overflow"
+  end subroutine check_saturation
 
   subroutine test_silu_swiglu_residual()
     real(real32) :: x(7), g(7), ys(7), ysw(7), h(4), d(4)
