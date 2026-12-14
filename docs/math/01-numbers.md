@@ -197,3 +197,24 @@ A tensor of $`N`$ elements in a type with block size $`B`$ elements and $`b`$ by
 The first array index is GGUF's `ne[0]`, the contiguous axis (llama.cpp `ggml/src/gguf.cpp` lines 668 to 679 and 754 to 756; see [research.md](../research.md)); stories260K's `attn_k.weight` is listed as `ne = [64, 32]`, i.e. Fortran `W(64, 32)`.
 
 Reading uses standard stream I/O; `int32`, `int64`, `real32` and `real64` values are read directly in a little-endian file and byte-swapped otherwise with `mvbits` or `ishftc` on the integer image (no `convert=` extension). `uint32` is held in `int64`; `uint64` counts and lengths are read into `int64` and rejected when negative, and every count and length is checked against the file size before anything is allocated. The GGUF specification says big-endian files cannot be detected from the header, so the detection rule is an explicit decision documented in [#5](https://github.com/pueo-labs/fortransformer/issues/5). Oracle: `gguf_dump.py` field for field on every fixture, including the big-endian and split variants and truncated or corrupt files (clean error, never a crash).
+
+## Binary32 exponential saturation on the activation path
+
+The largest finite IEEE binary32 value is (2 - 2^-23) 2^127. In round-to-nearest
+mode the overflow boundary for positive results is the midpoint 2^128 - 2^103.
+Its natural logarithm lies between consecutive binary32 inputs
+`0x42b17217` (88.72283172607422) and `0x42b17218` (88.72283935546875).
+Return the positive infinity bit pattern starting at the latter. For x <= -104,
+exp(x) is below half the least subnormal, so returning zero is safe. Intermediate
+underflow in the subnormal band remains possible and is distinct from overflow.
+
+This matters for SwiGLU. At a finite gate of -90, the reference binary32
+denominator 1 + exp(90) rounds to infinity. Dividing by that infinity gives
+negative zero. A mathematically equivalent reformulation could give a tiny
+nonzero value and change subsequent rounding. We retain the reference zero
+and avoid overflowing the range reduction or scale multiply. `test_kernels_ref`
+checks the adjacent inputs, signed zeros, scalar tails and the IEEE overflow flag.
+A Windows gfortran 16.2 Qwen3-0.6B-Q4_K_M handoff comparison with
+`-O2 -ffp-contract=off -ffpe-trap=invalid,overflow,zero` originally stopped
+inside `ft_v_expf_sse2_ref`. All three cases completed after the guard with the
+same decisions and prompt/output counts as the [untrapped study](../../samples/handoff_investigator/README.md).

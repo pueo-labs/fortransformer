@@ -277,6 +277,12 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - Reconstruct exact read spans, budgets and stall decisions. Reject old checkpoints (#66).
 - Check the [methods corpus and neutral agent study](samples/handoff_investigator/README.md) with frozen queries, full rendered prompts, ordering controls and an offline GGUF comparison (#67, #68).
 
+## Wave 25. Activation range, prefill study and release qualification
+
+- Guard [binary32 exponential saturation](docs/math/01-numbers.md#binary32-exponential-saturation-on-the-activation-path) in vector blocks, scalar tails and deterministic code (#77).
+- Compare two real quantized models at four tile widths, with packed projection controls. Keep the default ceiling and size the scratch to the actual prompt ([study](docs/prefill-study.md), #71).
+- Qualify downloaded release artifacts in fresh jobs on Linux, Windows and macOS, including a generated model, checksum and missing-input checks (#35).
+
 ## Open items
 
 - **NVIDIA DGX Spark (GB10, `cc121`) unified-memory run ([#13](https://github.com/pueo-labs/fortransformer/issues/13)):** Full-engine RTX 4090 (`cc89`) GPU validation is complete (`nvfortran 26.11-0`, CUDA `13.4`, all 11 GGUFs + `nsys`); an optional GB10 unified-memory (`-gpu=cc121,mem:unified`) run remains open to eliminate discrete-GPU PCIe decode transfers.
