@@ -102,28 +102,28 @@ description or the archive. Prefix allocation and actual listing are separate.
 
 This directory contains draft recipes for external package ecosystems
 that require review against upstream requirements. The conda and Homebrew
-templates use the named [1.2.0 source archive](https://github.com/pueo-labs/fortransformer/releases/download/v1.2.0/fortransformer-source.tar.gz)
-with SHA-256 `b7be8cb6281ca690646a9a43ab5e99a182dcd5fc0d2a75cab97a16ba688063a4`.
+templates use the named [1.3.0 source archive](https://github.com/pueo-labs/fortransformer/releases/download/v1.3.0/fortransformer-source.tar.gz)
+with SHA-256 `66210719f3c404ed01a46fc61c8a9d2d47aadac9c2a43707394bfecc7e860591`.
 The automatically generated GitHub source links have different archive bytes.
 No external package listing is implied.
 
-The [1.2.0 release run](https://github.com/pueo-labs/fortransformer/actions/runs/49398496483)
+The [1.3.0 release run](https://github.com/pueo-labs/fortransformer/actions/runs/49409549429)
 tested the offline workbench and ran each CLI on a fresh host, including
 synthetic inference, selective retrieval, abstention, checkpoint restore,
 source reattachment and still SVG export. All six
 asset digests matched GitHub. The five entries in `SHA256SUMS.txt`
-matched their downloads and all 194 archived files matched their Git
-blobs at `e3664b98035baaddcdd079743b1803ecee802703`. The tag contains the
-previous draft package digests. Use the recipes on main for 1.2.0.
+matched their downloads and all 204 archived files matched their Git
+blobs at `dcb616fe96fdbb235db7cac48a47373d39f172e0`. The tag contains the
+previous draft package digests. Use the recipes on main for 1.3.0.
 The named source digest becomes available only after publication.
 An offline CI check compares the draft formula, recipe and registry pins.
 It cannot confirm upstream availability.
 
 | Check | Observed result |
 |---|---|
-| Windows x86_64, fpm 0.14.0, GCC 16.2.0 UCRT64 | A fresh 1.2.0 Git dependency resolved to the tagged commit and printed the banner, retrieved the correct line and rejected the other line as a citation under `-fcheck=all`. |
+| Windows x86_64, fpm 0.14.0, GCC 16.2.0 UCRT64 | A fresh 1.3.0 Git dependency resolved to the tagged commit and predicted `right` with the [two-class head](../docs/decisions.md#fortran-api) under `-fcheck=all`. |
 | Windows and Linux x86_64 downloads | Both gave the same eight-token continuation as the mandatory Radeon build on the generated `release_fixture` model with `hello world`. |
-| Linux x86_64 conda, rattler-build 0.81.0 | The 1.2.0 recipe built from the named source with conda-forge gfortran 16.2.0 and fpm 0.14.0. The offline suite, CLI, doctor, module and archive checks and a separately linked Fortran consumer passed. |
+| Linux x86_64 conda, rattler-build 0.81.0 | The 1.3.0 recipe built from the named source with conda-forge gfortran 16.2.0 and fpm 0.14.0. The offline suite, CLI, doctor, module and archive checks and a [separately linked Fortran consumer](conda-forge/consumer.f90) passed. The consumer fitted a head and checked both the class index and label. |
 | Homebrew | Source URL and digest checked. Native formula audit and install remain open. |
 
 To reproduce the Linux package test from the repository root, run

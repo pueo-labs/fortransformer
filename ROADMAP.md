@@ -391,6 +391,10 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - [Use final normalized features directly](docs/decisions.md#feature-only-prefill) for training and decisions. Require bit equality for single-token extensions, prefix reuse and batched prefill. Check that generation scores are cleared.
 - Ship the decision library, offline examples and Qwen4 layout check in 1.3.0.
 
+## Wave 44. Check the installed decision API
+
+- Verify the 1.3.0 assets, [test the public decision API](packaging/README.md#upstream-package-manager-recipes) from an external fpm project and qualify the installed library separately in the local Linux conda package.
+
 ## Open items
 
 - **[CPU prefill](https://github.com/pueo-labs/fortransformer/issues/95)** still needs measurement of alternative packed activation layouts, register pressure and fused projection dispatch.
