@@ -1,15 +1,12 @@
 # Homebrew formula for fortransformer (tap or homebrew-core submission)
-# Before submitting:
-#   1. Update `url` and `version` to the final release tag (e.g. v1.0.0).
-#   2. Compute the tarball SHA-256:
-#        curl -fsSL https://github.com/pueo-labs/fortransformer/archive/refs/tags/v1.0.0.tar.gz | shasum -a 256
-#   3. Replace REPLACE_WITH_RELEASE_TARBALL_SHA256 with the computed hex digest.
+# Digest covers the named source asset attached to the release.
 
 class Fortransformer < Formula
   desc "Zero-dependency transformer inference engine in 100% standard Fortran 2018"
   homepage "https://github.com/pueo-labs/fortransformer"
-  url "https://github.com/pueo-labs/fortransformer/archive/refs/tags/v1.0.0.tar.gz"
-  sha256 "REPLACE_WITH_RELEASE_TARBALL_SHA256"
+  url "https://github.com/pueo-labs/fortransformer/releases/download/v1.0.0/fortransformer-source.tar.gz"
+  version "1.0.0"
+  sha256 "555ed6fbff6d1b6de037ebcd3246247744e1045129618360a9e3f4dbb8ff6791"
   license "Apache-2.0"
   head "https://github.com/pueo-labs/fortransformer.git", branch: "main"
 
@@ -24,7 +21,9 @@ class Fortransformer < Formula
   end
 
   test do
-    assert_match "fortransformer", shell_output("#{bin}/fortransformer --version")
-    assert_match "host_endian", shell_output("#{bin}/fortransformer doctor")
+    assert_path_exists include/"fortransformer.mod"
+    assert_path_exists lib/"libfortransformer.a"
+    assert_match "fortransformer 1.0.0", shell_output("#{bin}/fortransformer --version")
+    assert_match "language_rule", shell_output("#{bin}/fortransformer doctor")
   end
 end

@@ -51,8 +51,20 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 ## Upstream package manager recipes
 
 This directory contains draft recipes for external package ecosystems
-that require review against upstream requirements and the release tarball
-SHA-256. These are local templates. No external package listing is implied.
+that require review against upstream requirements. The conda and Homebrew
+templates use the named [1.0.0 source archive](https://github.com/pueo-labs/fortransformer/releases/download/v1.0.0/fortransformer-source.tar.gz)
+with SHA-256 `555ed6fbff6d1b6de037ebcd3246247744e1045129618360a9e3f4dbb8ff6791`.
+The automatically generated GitHub source links have different archive bytes.
+No external package listing is implied.
+
+The [tagged release run](https://github.com/pueo-labs/fortransformer/actions/runs/49317973990)
+tested the offline workbench and ran each CLI in a fresh job. On Windows,
+a separate fpm 0.14.0 consumer resolved the public tag to
+`1d52a02c2e431fb95e624dc06e141ad8bca75c79` and ran a banner and exponential
+check. A rebuild of the named archive with `fpm install --profile release`
+provided the CLI, library and modules. A second consumer linked against those
+installed files and passed the same check. The compiler was gfortran 16.2.0 UCRT64. The recipes still need native
+package manager testing.
 
 1. **Fortran registry**. Follow the [fpm publishing guide](https://fpm.fortran-lang.org/registry/publish.html).
    `fpm publish --show-package-version` reads the local manifest. Publication

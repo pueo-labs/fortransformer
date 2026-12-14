@@ -289,11 +289,16 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - Exercise installable modules, compare a same-budget control, and run a scripted walkthrough on Linux, macOS and Windows.
 - Link compiler runtimes into the binaries, ship source and checksums, and separate [release evidence](CHANGELOG.md) from package listings (#35).
 
+## Wave 27. Device measurement checks and package receipts
+
+- Keep the [standalone probe](docs/benchmarks.md#gpu-offload-spikes-from-unchanged-fortran-2018-issues-13-14-15) synchronized with the three production procedures. Reject nonfinite results and any bit difference. Exercise every tail and signed ULP distances under checked CPU execution (#80).
+- Verify the 1.0.0 Git dependency, published assets and source archive. Record the digest in the draft [package recipes](packaging/README.md) (#35).
+
 ## Open items
 
 - **NVIDIA DGX Spark (GB10, `cc121`) unified-memory run ([#13](https://github.com/pueo-labs/fortransformer/issues/13)):** Full-engine RTX 4090 (`cc89`) GPU validation is complete (`nvfortran 26.11-0`, CUDA `13.4`, all 11 GGUFs + `nsys`); an optional GB10 unified-memory (`-gpu=cc121,mem:unified`) run remains open to eliminate discrete-GPU PCIe decode transfers.
 - **AMD and Intel GPU hardware spikes ([#14](https://github.com/pueo-labs/fortransformer/issues/14), [#15](https://github.com/pueo-labs/fortransformer/issues/15)):** Record minimum `amdflang` / ROCm (`-fopenmp -fdo-concurrent-to-openmp=device --offload-arch=<gfx>`) and `ifx` / oneAPI (`-fiopenmp -fopenmp-targets=spir64 -fopenmp-target-do-concurrent`) compiler and driver floors once hardware runs complete.
-- **External package registries ([#35](https://github.com/pueo-labs/fortransformer/issues/35)):** Verify the stable tag and source checksum. Registry listings require separate publication and acceptance. See [packaging](packaging/README.md).
+- **External package registries ([#35](https://github.com/pueo-labs/fortransformer/issues/35)):** The stable tag and source checksum are verified. Registry listings require separate publication and acceptance. See [packaging](packaging/README.md).
 - **Clean idle-host benchmark re-runs:** Re-measure the shared-host 16T rows in [docs/benchmarks.md](docs/benchmarks.md) on an idle machine for tight memory-bandwidth saturation numbers.
 
 *(Resolved from earlier open items: compiler floor set to `gfortran 15+` / `flang 23+`; compile-only `do concurrent` host lowering verified on `flang 23.1.7` `-fopenmp -fdo-concurrent-to-openmp=host`; language rule enforced automatically on every commit by `test/test_language_rule.f90` across core, CLI, tests, examples and samples; parity oracle pinned and verified at `llama.cpp` `b13043` / `6606b17d`.)*

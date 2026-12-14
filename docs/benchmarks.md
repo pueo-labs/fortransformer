@@ -166,6 +166,8 @@ Wave 15 tested four pure-Fortran 2018 performance hypotheses empirically on `fla
 
 ### 2.7 Wave 10 NVIDIA RTX 4090 GPU Offload Spike (Issue #13)
 
+These are historical traces. The [earlier driver](https://github.com/pueo-labs/fortransformer/blob/v1.0.0/docs/spikes/gpu_offload_spike.f90) used different kernel names and timed identical inputs. Repeating the commands with the updated driver requires fresh traces.
+
 Measured live on an **NVIDIA GeForce RTX 4090** (`cc89`, 128 SMs, 24 GiB GDDR6X, CUDA Driver 13.5, WSL2 Linux x86-64) using **NVIDIA HPC SDK `nvfortran 26.3-0`** and **Nsight Systems (`nsys`)** from unchanged standard Fortran 2018 source (zero CUDA Fortran, zero OpenACC/OpenMP directives, zero C, zero cuBLAS):
 
 ```sh
@@ -188,7 +190,7 @@ nsys profile --trace=cuda --stats=true -o /tmp/spike_cpu_nsys /tmp/spike_cpu
 | `nsys` RTX 4090 GPU kernel time: `spike_matvec_gpu_layout_89_gpu` (21 launches) | `avg 5.34 ms`, `med 5.27 ms` | **`2.10x` pure GPU kernel speedup** from coalesced layout |
 | `nsys` RTX 4090 GPU kernel time: `spike_repack_w_gpu_48_gpu` / `spike_eval_trig_exp_115_gpu` | `100.22 ms` (1 launch) / `3.14 us` (1 launch) | 46 `cuLaunchKernel` calls total |
 | `nsys` CPU-only control (`-stdpar=multicore`) | 0 CUDA kernels (`SKIPPED: no CUDA trace data`) | clean GPU vs CPU separation |
-| Device vs host `cos` / `sin` / `exp` max ULP (`1000` points) | `cos = 2 ulp`, `sin = 2 ulp`, `exp = 1 ulp` | confirms T2/T3 GPU tolerance policy |
+| Device vs host `cos` / `sin` / `exp` max ULP (`1000` points) | `cos = 2 ulp`, `sin = 2 ulp`, `exp = 1 ulp` | observed on the sampled inputs only |
 
 **Unchanged full-engine `src/` compilation findings under `nvfortran 26.3-0 -stdpar=gpu -gpu=cc89,mem:managed`:**
 - **24 of 25 core engine modules in the dependency order ahead of `ft_kernels_par.f90` compiled cleanly with zero errors** (out of 38 total `src/` modules).
@@ -267,15 +269,40 @@ Note on GCC 16 coarrays (Issue #9): tested live with `gfortran 16.2.0` (`conda-f
 
 ### GPU offload spikes from unchanged Fortran 2018 (Issues #13, #14, #15)
 
+The [standalone probe](spikes/gpu_offload_spike.f90) includes the two
+production F32 matvec procedures and the repack procedure. CI compares
+their complete source with the engine before compiling the probe independently.
+The CPU control on Windows x86_64 with gfortran 16.2, no contraction, bounds
+checking and integer overflow traps produced both exact asymmetric results
+and zero differing bits at 4096 by 4096. It checks input widths 1 through
+16 against an exact integer-valued oracle. Each timed repetition feeds one
+output into the next input. Reported GB/s divides nominal matrix, input
+and output bytes by elapsed time including that dependency. Actual memory
+traffic and device execution require profiling.
+
+The ULP check uses signed magnitudes in 64-bit integers with one shared zero.
+It refuses nonfinite values and checks both extremes, adjacent negative
+values and the two smallest opposite-sign subnormals. The synthetic grid of
+1,024 inputs describes the probe only. Collect the actual RoPE and softmax
+input distributions before extrapolating to a model.
+
+For each device attach the compiler version and lowering log, linked runtimes,
+driver, device identifier, memory mode, a trace identifying the matvec kernel
+and a host-only control. Profile the model separately. Compare unprofiled
+prompt and generation rates to the same-host oracle using matching model
+hashes, token IDs, KV precision and repetitions. Record spread, fallback
+work, transfer bytes and tolerances fixed before examining device results.
+A successful compilation alone leaves device execution unverified.
+
 ```sh
-# NVIDIA GPU full-engine build (nvfortran 26.11+, Issue #13; use -gpu=cc89,mem:separate,nofma on WSL2/discrete GPU, or -gpu=cc121,mem:unified on GB10):
+# NVIDIA standalone probe for the RTX 4090. The separate GB10 experiment remains open.
 nvfortran -O3 -Mnofma -Mbackslash -stdpar=gpu -gpu=cc89,mem:separate,nofma docs/spikes/gpu_offload_spike.f90 -o gpu_offload_spike
 
 # AMD GPU (amdflang AFAR 24.4.0+, Issue #14; add -fopenmp-force-usm & HSA_XNACK=1 on MI250X/MI300A):
-amdflang -O3 -fopenmp -fdo-concurrent-to-openmp=device --offload-arch=<gfx> docs/spikes/gpu_offload_spike.f90 -o gpu_offload_spike
+amdflang -O3 -ffp-contract=off -fopenmp -fdo-concurrent-to-openmp=device --offload-arch="$GFX" docs/spikes/gpu_offload_spike.f90 -o gpu_offload_spike
 
 # Intel GPU (ifx 2026.2+, Issue #15):
-ifx -O3 -fiopenmp -fopenmp-targets=spir64 -fopenmp-target-do-concurrent docs/spikes/gpu_offload_spike.f90 -o gpu_offload_spike
+ifx -O3 -fp-model strict -fiopenmp -fopenmp-targets=spir64 -fopenmp-target-do-concurrent docs/spikes/gpu_offload_spike.f90 -o gpu_offload_spike
 ```
 
 ### Pinned Linux `llama.cpp` R2 parity verification
