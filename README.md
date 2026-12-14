@@ -1,8 +1,8 @@
 # fortransformer
 
-A transformer inference engine, interpretability workbench, and local agent runtime written in 100% standard Fortran 2018: a deeply crafted passion project honoring seven decades of numerical Fortran with a modern take. Continuously verified against current `llama.cpp` for feature and numerical parity (and extending beyond it with native interpretability, post-quantum integrity, and local agent tooling), parallelized from one unchanged source with standard `do concurrent`, and kept clean enough to read end to end.
+Run a local GGUF model, inspect its logits and attention, or embed inference in a numerical program. The engine, CLI and five examples under [samples/](samples/) use standard Fortran 2018. The core has no package dependencies. The [parity record](docs/parity.md) names the exact models and upstream revisions used in each comparison. Daily tests use offline fixtures.
 
-**Latest release: [`v1.0.0-rc6`](https://github.com/pueo-labs/fortransformer/releases/tag/v1.0.0-rc6)** (pre-built Linux x86_64, macOS arm64, and standalone Windows x86_64 binaries with `SHA256SUMS.txt`; 32 core + 4 companion offline test suites passing in CI).
+**[Version 1.0.0](https://github.com/pueo-labs/fortransformer/releases/tag/v1.0.0)** includes Linux x86_64, macOS arm64 and Windows x86_64 binaries, source archives and SHA-256 checksums. Read the [release notes](CHANGELOG.md) and [numerical review](docs/review.md).
 
 ```
 > be FORTRAN
@@ -22,7 +22,7 @@ Download a pre-built binary from [GitHub Releases](https://github.com/pueo-labs/
 fpm build && fpm test && fpm run
 ```
 
-Every workflow runs 100% offline with `NO_COLOR`-aware styling, typo hints, and smart `--par` + auto chat-template defaults:
+Inference runs locally with `NO_COLOR`-aware styling, typo hints, and smart `--par` + auto chat-template defaults:
 
 ```sh
 # 1. Zero-ceremony chat or one-shot prompt
@@ -48,7 +48,14 @@ Embed directly as a zero-dependency `fpm` library in any Fortran codebase (see [
 
 ```toml
 [dependencies]
-fortransformer = { git = "https://github.com/pueo-labs/fortransformer" }
+fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.0.0" }
+```
+
+Try a [source review](samples/chat_workbench/README.md) without downloading weights. The lead proposes a draft, a verifier checks the original record, and you decide how to resolve the challenge.
+
+```sh
+cd samples/chat_workbench
+fpm run --profile strict
 ```
 
 ## Why Fortran
@@ -71,9 +78,9 @@ The history, with sources and its limits, lives in [docs/heritage.md](docs/herit
 ## Highlights and measurements
 
 - **Real models, 260K to 6.92B Sparse MoE:** Runs `llama`, `qwen2`, `qwen3`, `smollm3`, `olmo2`, `olmoe`, and `qwen3moe` across 9 quantization formats (`F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q5_0`, `Q4_K`, `Q5_K`, `Q6_K`), plus `F32`/`F16`/`Q8_0` (`3.76x`) KV caches, YaRN RoPE, draft and `--lookup` speculative decoding, modern sampling (DRY, XTC, Top-N-Sigma, Typical-P, Mirostat v2), Gated DeltaNet recurrent kernels, and Safetensors v1 inspection.
-- **Certified parity against `llama.cpp` (latest verified: `b13043` R2):** Exact greedy agreement on `stories260K` (`48/48`, `KL=2.24e-13`), `stories15M` (`48/48`, T0), `Qwen3-0.6B-Q4_K_M` & `Q8_0` (`32/32`), `SmolLM3-3B` (`16/16`), and `OLMoE-1B-7B` (T3 certified tie pass), with cross-compiler CPU bit-identity (`gfortran 16 == flang 23`). Each verification pass records the upstream commit for auditability and advances as `llama.cpp` evolves; full receipts live in [docs/parity.md](docs/parity.md).
+- **Recorded parity against `llama.cpp` (latest verified: `b13043` R2):** Exact greedy agreement on `stories260K` (`48/48`, `KL=2.24e-13`), `stories15M` (`48/48`, T0), `Qwen3-0.6B-Q4_K_M` & `Q8_0` (`32/32`), `SmolLM3-3B` (`16/16`), and `OLMoE-1B-7B` (T3 certified tie pass), with cross-compiler CPU bit-identity (`gfortran 16 == flang 23`). Each verification pass records the upstream commit for auditability and advances as `llama.cpp` evolves; full receipts live in [docs/parity.md](docs/parity.md).
 - **Multi-core CPU & live NVIDIA RTX 4090 GPU offload from unchanged source:** Scales `4.1x-6.2x` on 16 CPU cores under LLVM `flang 23` (`Qwen3-0.6B-Q4_K_M` `55.0 pp32 / 32.3 tg32`, `Qwen3-0.6B-Q8_0` `140.6 pp32 / 32.7 tg32`, `OLMoE-1B-7B` `21.5 pp32 / 17.9 tg32`). On an NVIDIA RTX 4090 (`nvfortran 26.11-0 -stdpar=gpu -gpu=cc89,mem:separate,nofma`), all 41 modules and 29 `do concurrent` kernels run natively as `nsys`-verified CUDA kernels across all 11 open-weight GGUFs up to 6.92B `OLMoE-1B-7B` (`stories15M-q8_0` `1641.9 pp64`, `Qwen3-0.6B-Q4_K_M` `92.4 pp64`, `Qwen3-0.6B-Q8_0` `89.4 pp64 / 58.14 GB/s`; optional GB10 / AMD / Intel hardware spikes: [#13](https://github.com/pueo-labs/fortransformer/issues/13), [#14](https://github.com/pueo-labs/fortransformer/issues/14), [#15](https://github.com/pueo-labs/fortransformer/issues/15)). Full compiler matrices and host-load notes live in [docs/benchmarks.md](docs/benchmarks.md).
-- **Workbench, PQC provenance, and local agents:** Native `ppl`, `probs --logit-lens`, `attn`, `imatrix`, `embed`, `diff`, `bench --compare`, `doctor`, CNSA 2.0 `SHA-512` / FIPS 202 `SHA3-512` / NIST FIPS 205 `SLH-DSA` signing (`sign`/`verify`), ReAct `agent`, `team`, CSR Fortran ontology `graph`, `pi` DAG REPL, `stdio` `mcp`/`a2a` servers, and 4 standalone offline companion packages under `samples/` ([maintenance_extract](samples/maintenance_extract/README.md), [corpus_preflight](samples/corpus_preflight/README.md), [handoff_investigator](samples/handoff_investigator/README.md), [model_foundry](samples/model_foundry/README.md)).
+- **Workbench, PQC provenance, and local agents:** Native `ppl`, `probs --logit-lens`, `attn`, `imatrix`, `embed`, `diff`, `bench --compare`, `doctor`, CNSA 2.0 `SHA-512` / FIPS 202 `SHA3-512` / NIST FIPS 205 `SLH-DSA` signing (`sign`/`verify`), ReAct `agent`, `team`, CSR Fortran ontology `graph`, `pi` DAG REPL, `stdio` `mcp`/`a2a` servers, and 5 standalone offline companion packages under `samples/` ([maintenance_extract](samples/maintenance_extract/README.md), [corpus_preflight](samples/corpus_preflight/README.md), [handoff_investigator](samples/handoff_investigator/README.md), [model_foundry](samples/model_foundry/README.md), [chat_workbench](samples/chat_workbench/README.md)).
 
 ![fortransformer v1.0.0-rc6 modern 2026+ CLI UI/X, zero-ceremony shorthand, typo suggestions and interactive chat REPL](docs/screenshots/wave21-modern-cli-rc6.svg)
 

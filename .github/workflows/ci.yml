@@ -159,6 +159,11 @@ jobs:
           end program consumer_smoke
           EOF
           (cd /tmp/ft_consumer && fpm run --flag "-std=f2018 -Wall -Wextra -Werror")
+          prefix=$(mktemp -d)
+          fpm install --profile release --prefix "$prefix"
+          "$prefix/bin/fortransformer" --version
+          (cd /tmp/ft_consumer && gfortran -std=f2018 -Wall -Wextra -Werror -I"$prefix/include" \
+            app/*.f90 -L"$prefix/lib" -lfortransformer -o installed && ./installed)
           rm -rf /tmp/ft_consumer
 
       - name: External fpm sample consumer (Issue #42)

@@ -283,14 +283,20 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - Compare two real quantized models at four tile widths, with packed projection controls. Keep the default ceiling and size the scratch to the actual prompt ([study](docs/prefill-study.md), #71).
 - Qualify downloaded release artifacts in fresh jobs on Linux, Windows and macOS, including a generated model, checksum and missing-input checks (#35).
 
+## Wave 26. Local workbench and stable distribution
+
+- Keep the default terminal experience single-agent. Add an opt-in [chat workbench](samples/chat_workbench/README.md) with scoped threads, explicit export and source checks (#69, #70).
+- Exercise installable modules, compare a same-budget control, and run a scripted walkthrough on Linux, macOS and Windows.
+- Link compiler runtimes into the binaries, ship source and checksums, and separate [release evidence](CHANGELOG.md) from package listings (#35).
+
 ## Open items
 
 - **NVIDIA DGX Spark (GB10, `cc121`) unified-memory run ([#13](https://github.com/pueo-labs/fortransformer/issues/13)):** Full-engine RTX 4090 (`cc89`) GPU validation is complete (`nvfortran 26.11-0`, CUDA `13.4`, all 11 GGUFs + `nsys`); an optional GB10 unified-memory (`-gpu=cc121,mem:unified`) run remains open to eliminate discrete-GPU PCIe decode transfers.
 - **AMD and Intel GPU hardware spikes ([#14](https://github.com/pueo-labs/fortransformer/issues/14), [#15](https://github.com/pueo-labs/fortransformer/issues/15)):** Record minimum `amdflang` / ROCm (`-fopenmp -fdo-concurrent-to-openmp=device --offload-arch=<gfx>`) and `ifx` / oneAPI (`-fiopenmp -fopenmp-targets=spir64 -fopenmp-target-do-concurrent`) compiler and driver floors once hardware runs complete.
-- **External package registries ([#35](https://github.com/pueo-labs/fortransformer/issues/35)):** Automated Linux/macOS/Windows GitHub Release binaries and `packaging/` recipes are complete; open upstream PRs to `fortran-lang/fpm-registry`, `conda-forge/staged-recipes`, and Homebrew once final `v1.0.0` is tagged.
+- **External package registries ([#35](https://github.com/pueo-labs/fortransformer/issues/35)):** Verify the stable tag and source checksum. Registry listings require separate publication and acceptance. See [packaging](packaging/README.md).
 - **Clean idle-host benchmark re-runs:** Re-measure the shared-host 16T rows in [docs/benchmarks.md](docs/benchmarks.md) on an idle machine for tight memory-bandwidth saturation numbers.
 
-*(Resolved from earlier open items: compiler floor set to `gfortran 15+` / `flang 23+`; compile-only `do concurrent` host lowering verified on `flang 23.1.7` `-fopenmp -fdo-concurrent-to-openmp=host`; language rule enforced automatically on every commit by `test/test_language_rule.f90` across all 77 files; parity oracle pinned and verified at `llama.cpp` `b13043` / `6606b17d`.)*
+*(Resolved from earlier open items: compiler floor set to `gfortran 15+` / `flang 23+`; compile-only `do concurrent` host lowering verified on `flang 23.1.7` `-fopenmp -fdo-concurrent-to-openmp=host`; language rule enforced automatically on every commit by `test/test_language_rule.f90` across core, CLI, tests, examples and samples; parity oracle pinned and verified at `llama.cpp` `b13043` / `6606b17d`.)*
 
 ## Later, maybe
 

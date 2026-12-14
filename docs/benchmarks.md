@@ -1,6 +1,6 @@
 # Benchmarks, Spikes and Hardware Verification
 
-How `fortransformer` measures performance, verifies parity alongside every speed number, and evaluates 100% standard Fortran 2018 across compilers and thread counts against current `llama.cpp` (latest verified pass: `b13043` / `6606b17d`).
+How `fortransformer` measures performance, verifies parity alongside every speed number, and evaluates 100% standard Fortran 2018 across compilers and thread counts against a recorded `llama.cpp` revision (latest verified pass: `b13043` / `6606b17d`).
 
 ## 0. Backend and compiler support matrix
 
@@ -9,7 +9,7 @@ How `fortransformer` measures performance, verifies parity alongside every speed
 | x86-64 CPU (1T) | `gfortran 16.2.0`, `flang 23.1.7` | `-std=f2018 -O3 -funroll-loops` / `-O3` | **verified** (`gfortran == flang == llama.cpp` R2) |
 | Multi-core CPU (`do concurrent`) | LLVM `flang 23.1.7` | `-O3 -fopenmp -fdo-concurrent-to-openmp=host` | **verified** (up to 16T, `4.1x-6.2x` scaling) |
 | NVIDIA GPU (`do concurrent`) | `nvfortran 26.11-0` (CUDA `13.4`) | `-O3 -Mnofma -Mbackslash -stdpar=gpu -gpu=cc89,mem:separate,nofma` | **verified full engine on RTX 4090** (all 41 modules, 29 CUDA kernels, all 11 real GGUFs up to 6.92B Sparse MoE, `nsys`-verified; optional GB10 `cc121` open in [#13](https://github.com/pueo-labs/fortransformer/issues/13)) |
-| macOS arm64 & Windows x86_64 CPU | `gfortran` (Homebrew GCC / MSYS2 UCRT64) | `-std=f2018 -O3 -funroll-loops` | **verified in Release CI** (`v1.0.0-rc6`, 32/32 offline suites + static Windows `.exe` & macOS arm64 binaries) |
+| macOS arm64 & Windows x86_64 CPU | `gfortran` (Homebrew GCC / MSYS2 UCRT64) | `-std=f2018 -O3 -funroll-loops` | [1.0.0 candidate verification](https://github.com/pueo-labs/fortransformer/actions/runs/49314320782) with clean-host inference and static compiler runtimes |
 | Coarrays | `gfortran 16`, `ifx`, `nvfortran` | `-fcoarray=lib -lcaf_shmem`; `-parallel`; `-stdpar=multicore` | spike tested (`-fcoarray=single`); multi-image runs planned |
 | AMD / Intel GPU | `amdflang`, `ifx` | `-fdo-concurrent-to-openmp=device`; `-fopenmp-target-do-concurrent` | GPU-offload-pure source ready; open hardware spikes ([#14](https://github.com/pueo-labs/fortransformer/issues/14), [#15](https://github.com/pueo-labs/fortransformer/issues/15)) |
 

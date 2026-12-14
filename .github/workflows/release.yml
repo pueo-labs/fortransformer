@@ -319,7 +319,8 @@ jobs:
             fortransformer-linux-x86_64.sha256 \
             fortransformer-macos-arm64.sha256 \
             fortransformer-windows-x86_64.exe.sha256 \
-            > SHA256SUMS.txt
+            sources.sha256 > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
           cat SHA256SUMS.txt
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" --clobber \
@@ -334,7 +335,7 @@ jobs:
             fi
             gh release create "$TAG_NAME" \
               --title "fortransformer $TAG_NAME" \
-              --generate-notes \
+              --notes "Read the [release notes](https://github.com/$GH_REPO/blob/$TAG_NAME/CHANGELOG.md) and verify downloads against SHA256SUMS.txt." \
               $prerelease_flag \
               fortransformer-linux-x86_64 \
               fortransformer-macos-arm64 \
