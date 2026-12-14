@@ -20,7 +20,8 @@ module ft_kernels_ref
   ! First binary32 input above log of the round-to-nearest overflow midpoint.
   real(real32), parameter :: EXP_OVERFLOW = transfer(int(z'42B17218',int32), 0.0_real32)
   ! Bound even speculatively evaluated exponentials on vectorizing compilers.
-  real(real32), parameter :: EXP_LAST_FINITE = nearest(EXP_OVERFLOW, -1.0_real32)
+  ! Specify the predecessor as bits. A folded NEAREST can lose the last bit.
+  real(real32), parameter :: EXP_LAST_FINITE = transfer(int(z'42B17217',int32), 0.0_real32)
   integer(int32), parameter :: INF_BITS = int(z'7F800000',int32)
   public :: ft_v_expf_sse2_ref
   public :: ft_embed_f32_ref
