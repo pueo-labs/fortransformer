@@ -50,7 +50,7 @@ module hi_packet
     character(len=64) :: packet_digest = ""
     integer :: n_docs = 0
     integer :: n_edges = 0
-    type(hi_doc_t) :: docs(HI_MAX_DOCS) = hi_doc_t()
+    type(hi_doc_t), allocatable :: docs(:)
     type(hi_edge_t) :: edges(HI_MAX_EDGES) = hi_edge_t()
   end type hi_packet_t
 
@@ -72,6 +72,7 @@ module hi_packet
   end type hi_neighbor_hit_t
 
   public :: hi_build_synthetic_p17_packet, hi_load_packet_dir
+  public :: finalize_packet_digests, add_doc, add_edge
   public :: hi_find_doc, hi_doc_is_superseded, hi_edge_valid_as_of
   public :: hi_bm25_search, hi_read_lines, hi_graph_neighbors
   public :: hi_rel_parse, hi_rel_str, hi_lower_ascii, hi_contains_ci, hi_is_valid_date
@@ -323,7 +324,7 @@ contains
   subroutine hi_build_synthetic_p17_packet(pkt)
     type(hi_packet_t), intent(out) :: pkt
 
-    pkt = hi_packet_t()
+    allocate(pkt%docs(HI_MAX_DOCS))
 
     call add_doc(pkt, "MAN-P17", "r3", "manual", "2026-01-15", [character(len=HI_LINE_LEN) :: &
       "Equipment Manual: Centrifugal Feed Pump P-17 (Cooling Loop B).", &
@@ -396,7 +397,10 @@ contains
     integer(int64) :: fsz
     integer(int8), allocatable :: raw(:)
 
-    pkt%loaded = .false.; pkt%packet_digest = ""; pkt%n_docs = 0; pkt%n_edges = 0
+    allocate(pkt%docs(HI_MAX_DOCS), stat=astat)
+    if (astat /= 0) then
+      status = ft_status_err(FT_ERR_LIMIT, "packet allocation failed"); return
+    end if
     status = ft_status_ok()
     docs_tsv = trim(dir_path) // "/packet_docs.tsv"
     edges_tsv = trim(dir_path) // "/packet_edges.tsv"
@@ -808,7 +812,7 @@ contains
     integer, intent(out) :: n_hits
 
     character(len=32) :: frontier(32), next_f(32)
-    integer :: nf, nnf, hop, h_lim, e, f, k
+    integer :: nf, nnf, hop, h_lim, e, f, k, source_idx
     logical :: seen_edge(HI_MAX_EDGES), matched, dup
     character(len=32) :: other
 
@@ -825,6 +829,9 @@ contains
       do e = 1, pkt%n_edges
         if (seen_edge(e)) cycle
         if (.not. hi_edge_valid_as_of(pkt%edges(e), as_of_date)) cycle
+        source_idx = hi_find_doc(pkt,pkt%edges(e)%evidence_doc,pkt%edges(e)%evidence_rev)
+        if (source_idx <= 0) cycle
+        if (pkt%docs(source_idx)%effective_date > as_of_date) cycle
         matched = .false.; other = ""
         do f = 1, nf
           if (trim(pkt%edges(e)%src_entity) == trim(frontier(f))) then

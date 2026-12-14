@@ -1,6 +1,6 @@
 # handoff_investigator (Issue #53)
 
-Offline Fortran 2018 maintenance handoff investigator companion over the public `fortransformer` library API. Demonstrates BM25 lexical retrieval, explicit provenance-backed typed graph traversal (`part_of`, `supersedes`, `blocks`) with `as_of` temporal filtering, a host-validated typed agent loop (`search`, `read`, `neighbors`, `submit`, `abstain`), versioned checkpoint journaling (`FTAGJ001`), token-budgeted context construction with ID-only logging, and separate host-verifier vs fixture-oracle scoring.
+Offline Fortran 2018 maintenance handoff investigator companion over the public `fortransformer` library API. Demonstrates BM25 lexical retrieval, explicit provenance-backed typed graph traversal (`part_of`, `supersedes`, `blocks`) with `as_of` temporal filtering, a host-validated typed agent loop (`search`, `read`, `neighbors`, `submit`, `abstain`), versioned checkpoint journaling (`FTAGJ002`), token-budgeted context construction with ID-only logging, and separate host-verifier vs fixture-oracle scoring.
 
 **Advisory boundary:** This companion **never authorizes equipment operation** (`authorization_granted` is enforced `false` by the host verifier).
 
@@ -21,7 +21,73 @@ Supply `--packet <dir>` containing:
 - `packet_docs.tsv`: `doc_id<TAB>rev<TAB>doc_type<TAB>effective_date<TAB>rel_path` (UTF-8 files <= 64 KiB, strictly relative paths).
 - `packet_edges.tsv` (optional): `src_entity<TAB>relation<TAB>dst_entity<TAB>evidence_doc<TAB>evidence_rev<TAB>evidence_line<TAB>effective_date`.
 
-## Measured ablation (`benchmark_version=1.0`, `Qwen3-0.6B-Q4_K_M.gguf`)
+## Recovery and budget contract
+
+A scripted checkpoint binds the packet, target, goal, as-of date and budget. Supply the same
+committed prefix to resume. The harness reconstructs read-only observations, checks each
+canonical step including its requested span, costs and observation digest, then continues
+with the next action. Version 1 journals lack spans and are refused. Store checkpoints
+locally as private data. They include action arguments and are neither encrypted nor
+authenticated. An interrupted write can invalidate the file. Recovery rejects a partial file.
+
+`hi_build_context` counts the whole rendered candidate including wrappers, labels, special
+tokens and BOS with the live tokenizer. The scripted path labels estimates explicitly.
+Contradictions take priority over current records, then superseded history. A conflict
+that cannot fit stops the turn. The model gets a neutral list of choices, the number
+of hits and neighbors and an unread ID. `hi_commit_action` executes and records a typed
+action, with separate step, prompt and no-progress limits. Replay is for scripted actions.
+The optional live model selects a route. The host still constructs and verifies the verdict.
+
+## Neutral action selection (benchmark 2.0)
+
+Windows x86_64, gfortran 16.2, fpm release, `--par`, context 512, default budgets,
+model SHA-256 `ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a`,
+template skeleton SHA-256 `56ff96b9a1dc16ea7902fdce0875bc10ccfce47be2a450e7912db8762027963e`.
+The skeleton substitutes placeholders for the evidence context, ID and counts.
+One local run of `--compare --model ... --par` gave these results.
+
+| Query | Lexical | Rules with graph | GGUF result | Prompt / output tokens | Seconds |
+|---|---|---|---|---:|---:|
+| P-17 | Miss | 2 verified citations | False abstention | 119 / 3 | 17.459 |
+| V-04 | 1 citation | 1 citation | False abstention | 230 / 2 | 33.323 |
+| P-99 | Abstain | Abstain | Correct abstention | 107 / 3 | 16.543 |
+
+The graph and rules rows share an implementation. Keep that deterministic default.
+The older routing instructions below gave the model the next action, so those scores
+cannot establish independent planning. The compiler also reported floating-point
+overflow and underflow flags on process exit. This run measures decisions only.
+
+## Numerical methods retrieval experiment
+
+Run `fpm test test_methods --profile strict`. Six documents include the compiled
+`hi_methods.f90` source, immutable notes, competing updates and a small outline.
+At x=1 the centered sine derivative has leading truncation error proportional to h^2.
+The test checks the error ratio when h goes from 0.01 to 0.005. At h=2^-56 both
+abscissas round to 1 in binary64 and the computed derivative vanishes. This makes the
+changed caveat testable. Only a supporting line counts. The oracle never drives retrieval.
+
+Nine fixed probes cover historical and updated guidance, a same-date disagreement,
+a paraphrase, duplicate headings, a changed condition reached by exact reference,
+a lexical hit, a stale reference and an absent concept. Each route gets up to four
+source-line reads per question. Separate simulated import dates and reversed input
+orders produce identical decisions. Times below are a single Windows gfortran 16.2
+strict run in both orders. Packet construction took 1.748 and 0.866 ms.
+
+| Route | Correct / 9 | Supported stops / 3 | Reads | Evidence bytes | Estimated tokens | Query ms |
+|---|---:|---:|---:|---:|---:|---:|
+| BM25 | 4 | 2 | 8 | 445 | 112 | 1.098 / 1.052 |
+| BM25 and outline | 5 | 2 | 9 | 487 | 122 | 1.173 / 1.169 |
+| Outline and typed two-hop links | 9 | 3 | 15 | 930 | 233 | 1.284 / 1.314 |
+
+Bytes count the consumed evidence lines before framing. Estimates divide by four and
+round up. The index scan is included in query time. Local references suffice for the
+within-document cases. The graph supplies time-sensitive cross-document support.
+The fixture uses explicit rule lines and treats competing active rules conservatively
+as conflict. It cannot establish general semantic retrieval quality. No embedding
+checkpoint is assumed. None of the questions calls for corpus-wide summaries of the
+kind studied in [GraphRAG](https://www.microsoft.com/en-us/research/publication/from-local-to-global-a-graph-rag-approach-to-query-focused-summarization/).
+
+## Historical guided ablation (`benchmark_version=1.0`, `Qwen3-0.6B-Q4_K_M.gguf`)
 
 Measured offline on `flang 23.1.7` (`-O3 -fopenmp -fdo-concurrent-to-openmp=host`, `OMP_NUM_THREADS=8`, `--par`, `max_steps=8`, model SHA-256 `ac2d97712095a558...780d524a`, peak RSS `537,288 KB`):
 

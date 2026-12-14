@@ -271,6 +271,12 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - Preserve the scalar eight-lane tree, byte detokenization and portable SHA diagnostics from the local portability pass. New device results require a new trace.
 - Refuse signature output collisions and test end-to-end verification and changed input (#73).
 
+## Wave 24. Evidence and independent oracles
+
+- Validate SLH-DSA key generation and the complete deterministic signature digest against [NIST ACVP](https://github.com/usnistgov/ACVP-Server/tree/c719d09ba78c58c8a2083f0967c23fafb2e088bc/gen-val/json-files) samples (#75).
+- Reconstruct exact read spans, budgets and stall decisions. Reject old checkpoints (#66).
+- Check the [methods corpus and neutral agent study](samples/handoff_investigator/README.md) with frozen queries, full rendered prompts, ordering controls and an offline GGUF comparison (#67, #68).
+
 ## Open items
 
 - **NVIDIA DGX Spark (GB10, `cc121`) unified-memory run ([#13](https://github.com/pueo-labs/fortransformer/issues/13)):** Full-engine RTX 4090 (`cc89`) GPU validation is complete (`nvfortran 26.11-0`, CUDA `13.4`, all 11 GGUFs + `nsys`); an optional GB10 unified-memory (`-gpu=cc121,mem:unified`) run remains open to eliminate discrete-GPU PCIe decode transfers.
