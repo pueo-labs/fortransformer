@@ -28,7 +28,8 @@ program test_phase_e
                       ft_kg_build_csr, ft_kg_query_context, ft_kg_format_json
   use ft_a2a, only: ft_a2a_agent_card_json, ft_a2a_handle_line
   use ft_pi, only: ft_session_tree_t, ft_tree_init, ft_tree_append, ft_tree_fork, &
-                   ft_tree_checkout, ft_tree_lineage, ft_tree_save_jsonl
+                   ft_tree_checkout, ft_tree_lineage, ft_tree_save_jsonl, ft_pi_repl
+  use ft_chat, only: FT_CHAT_AUTO
   use ft_fixture_gen, only: ft_gen_synthetic_qwen2_gguf
   implicit none
 
@@ -179,6 +180,8 @@ contains
     snap = ft_bb_snapshot(tres%board)
     call assert_true(index(snap, "team/source_check") > 0, "review trace records missing source")
 
+    call test_pi_resume(model,kv,ws,sp,rng)
+
     ! 4. MCP stdio JSON-RPC 2.0 protocol checks
     srv%has_model = .true.; srv%use_par = .true.; srv%max_tokens = 6
 
@@ -244,6 +247,67 @@ contains
     call ft_model_free(model)
     call delete_file(mpath)
   end subroutine test_constrained_choices_team_and_mcp
+
+  subroutine test_pi_resume(model,kv,ws,sp,rng)
+    type(ft_model_t),intent(in) :: model
+    type(ft_kv_cache_t),intent(inout) :: kv
+    type(ft_workspace_t),intent(inout) :: ws
+    type(ft_sampler_params_t),intent(in) :: sp
+    type(ft_rng_t),intent(inout) :: rng
+    integer :: u,v,rc,i
+    character(2048) :: row
+    character(:),allocatable :: transcript
+    open(newunit=u,file="pi-lab.tmp",status="new",action="write")
+    write(u,'(a)') "Aster KITE","Birch FERN","Dune MINT","Dune ROSE"
+    close(u)
+    do i=1,3
+      open(newunit=u,status="scratch",form="formatted",action="readwrite")
+      open(newunit=v,status="scratch",form="formatted",action="readwrite")
+      select case(i)
+      case(1)
+        write(u,'(a)') "/help","/add pi-lab.tmp","/grounded on","/find Dune","Dune", &
+          "Aster","/evidence","/fork 2 another","/queue-team Birch","/task","/checkout 0","/checkpoint pi-start.tmp","/quit"
+      case(2)
+        write(u,'(a)') "/open pi-start.tmp","/sources","/context","/retry","/reattach pi-lab.tmp","/retry", &
+          "/board","/trace pi-trace.tmp","/checkpoint-full pi-finish.tmp","/quit"
+      case(3)
+        write(u,'(a)') "/open pi-finish.tmp","/review 4","/tree","/checkout 2","/task","/clear-sources", &
+          "/queue Aster","/cancel","/index src/engine/ft_model.f90","/find ft_model_load","/save pi-tree.tmp","/quit"
+      end select
+      rewind(u)
+      call ft_pi_repl(model,kv,ws,sp,rng,FT_CHAT_AUTO,.true.,.false.,.true.,2,reader=u,writer=v)
+      close(u)
+      rewind(v)
+      transcript=""
+      do
+        read(v,'(a)',iostat=rc) row
+        if (rc/=0) exit
+        transcript=transcript//trim(row)//new_line("a")
+      end do
+      close(v)
+      select case(i)
+      case(1)
+        call assert_true(index(transcript,"Ambiguous sources")>0,"avoid tied evidence")
+        call assert_true(index(transcript,"Pending at #2")>0,"no generation for queue")
+        call assert_true(index(transcript,"holds its branch")>0,"queue bound to head")
+      case(2)
+        call assert_true(index(transcript,"Detached sources")>0,"no silent source access")
+        call assert_true(index(transcript,"[Unverified draft]")>0,"review failure visible")
+        call assert_true(index(transcript,"model_file_tools=F")>0,"file tools stay disabled")
+      case(3)
+        call assert_true(index(transcript,"Answer #4 on another status=unverified")>0,"failed review preserved")
+        call assert_true(index(transcript,"team/source_check")>0,"restore role evidence")
+        call assert_true(index(transcript,"[D1:L2] Birch FERN")>0,"restore matching evidence")
+        call assert_true(index(transcript,"[G1]")>0,"query restored session")
+        call assert_true(index(transcript,"checked out node #2")>0,"return to earlier branch")
+      end select
+    end do
+    call delete_file("pi-lab.tmp")
+    call delete_file("pi-start.tmp")
+    call delete_file("pi-finish.tmp")
+    call delete_file("pi-tree.tmp")
+    call delete_file("pi-trace.tmp")
+  end subroutine
 
   subroutine test_graph_a2a_and_pi_tree()
     character(len=*), parameter :: jpath = "test_phase_e_pi.jsonl.tmp"

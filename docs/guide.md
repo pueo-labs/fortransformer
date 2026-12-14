@@ -161,6 +161,10 @@ skips generation if no qualifying evidence fits.
 
 ### Saving work safely
 
+On main, [save and resume a research session](agent-sessions.md#pause-and-resume-on-main)
+with `/checkpoint` and `/open`. Use `/checkpoint-full` only when it is
+appropriate to retain source excerpts and tool observations.
+
 Use a new filename for each `--save-kv`, chat `/save`, pi `/save` or team
 trace. A collision leaves the existing file intact. Chat writes Markdown for
 `.md` and `.txt` and a binary snapshot otherwise. Use `.ftkv` for snapshots.
@@ -238,7 +242,7 @@ Every numerical step in the forward pass has a readable reference implementation
 
 ## 5. How `fortransformer` is tested
 
-- **Offline CI suite**. The 35 test programs run locally with `fpm test --profile strict`. CI also audits Fortran in examples, samples and packaging, checks the manifest and workflows, exercises IEEE traps, and requires at least 80% executable line coverage under `src/`.
+- **Offline CI suite**. The 36 test programs run locally with `fpm test --profile strict`. CI also audits Fortran in examples, samples and packaging, checks the manifest and workflows, exercises IEEE traps, and requires at least 80% executable line coverage under `src/`.
 - **Cross-compiler verification:** Tested on both GNU Fortran (`gfortran 16.2.0`) and LLVM `flang 23.1.7` (1 to 16 threads with `-fdo-concurrent-to-openmp=host`).
 - **Oracle parity ladder (`docs/parity.md`):** Measured against the pinned `llama.cpp` build (`b13043`, Decision R2) across 11 real open-weight GGUFs from `260K` parameters up to `6.92B` total parameters (`OLMoE-1B-7B` 64-expert Sparse MoE).
 

@@ -13,7 +13,7 @@ program test_session_retrieval
   character(*), parameter :: file = "ft_session_test.txt", second = "ft_session_more.txt", lf = achar(10)
   character(:), allocatable :: text, prior
   integer :: hits
-  logical :: ok
+  logical :: ok, ambiguous
 
   if (.not. ft_team_accepts(" PASS: evidence agrees")) error stop "explicit pass"
   if (ft_team_accepts("PASSAGE: unreviewed") .or. ft_team_accepts("cannot PASS: wrong units")) error stop "substring"
@@ -75,9 +75,16 @@ program test_session_retrieval
   if (hits /= 1 .or. index(text,"KITE") == 0) error stop "selective term"
   call ft_documents_search(docs,"code",512,text,hits)
   if (hits /= 2) error stop "broad search"
+  call fixture("ft_session_tie.txt","Dune code BEAR"//lf//"Dune code MINT")
+  call ft_documents_add(docs,"ft_session_tie.txt",st)
+  call remove("ft_session_tie.txt")
+  call ft_documents_search(docs,"Dune code",25,text,hits,.true.,ambiguous)
+  if (.not.ambiguous.or.hits/=1) error stop "hidden tied source"
+  call ft_documents_search(docs,"Birch code",512,text,hits,.true.,ambiguous)
+  if (ambiguous.or.hits/=1) error stop "unique source"
   call fixture(second,"cannot leak"//lf//achar(0))
   call ft_documents_add(docs,second,st)
-  if (ft_is_ok(st) .or. docs%count /= 2) error stop "partial import"
+  if (ft_is_ok(st) .or. docs%count /= 4) error stop "partial import"
   call ft_documents_search(docs,"leak",512,text,hits)
   if (hits /= 0) error stop "failed import searchable"
   call remove(second)
@@ -85,7 +92,7 @@ program test_session_retrieval
   call ft_documents_add(docs,second,st)
   if (.not. ft_is_ok(st)) error stop "UTF-8 split"
   call ft_documents_search(docs,"spectrum",512,text,hits)
-  if (hits /= 1 .or. index(text,"[D2:L1]") /= 1 .or. index(text,achar(27)) /= 0) error stop "display controls"
+  if (hits /= 1 .or. index(text,"[D3:L1]") /= 1 .or. index(text,achar(27)) /= 0) error stop "display controls"
   if (index(text,char(195)//char(169)) == 0) error stop "UTF-8 damage"
   call remove(second)
   call fixture(second,"broken"//char(255))

@@ -356,9 +356,12 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - Check the [published downloads](packaging/README.md#upstream-package-manager-recipes), compare the source tree to the tag and update the draft registry and package recipes.
 - Build a separate Fortran consumer against the tag and test selective retrieval and rejection of stale labels.
 
-## Open items
+## Wave 37. Resume local research
 
-- **[Resume research tasks](https://github.com/pueo-labs/fortransformer/issues/97)** with validated checkpoints, explicit reattachment, role budgets and a comparison against independent branches.
+- [Preserve the branch tree and pending work](docs/agent-sessions.md#pause-and-resume-on-main), verify source fingerprints on reattachment and keep tool observations separate from generated text.
+- [Compare direct, reviewed and paired answers](docs/agent-sessions.md#branch-and-conflict-trial) on missing and conflicting records. Require a clear top match for grounded document lookups.
+
+## Open items
 
 - **[Qwen4-35B-A3B text inference](https://github.com/pueo-labs/fortransformer/issues/89)** needs a dedicated `qwen4exp` model contract, recurrent and sparse attention checks, and a measured comparison on the same weights. The inspector can already enumerate this GGUF.
 

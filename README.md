@@ -96,6 +96,7 @@ returned the following relationship.
 (ft_model :module) --defines_subroutine--> (ft_model_load :subroutine) [G1]
 ```
 
+On main you can also [queue work and resume a session](docs/agent-sessions.md#pause-and-resume-on-main).
 Use `/evidence` to find the path and line behind `[G1]`. A real label can
 still point to the wrong fact.
 
@@ -162,7 +163,7 @@ Five standalone [companion projects](samples/) show how to use that API.
 - **Using it:** [docs/guide.md](docs/guide.md) (CLI flag catalog, library cookbook, equation-to-kernel tour), [packaging/README.md](packaging/README.md) (3-OS binaries & package recipes)
 - **Correctness & performance:** [docs/parity.md](docs/parity.md) (rolling oracle protocol, tolerance classes, 11-model parity receipts), [docs/benchmarks.md](docs/benchmarks.md) (support matrix, K18 roofline, scaling tables, GPU & coarray spikes)
 - **Internals & math:** [docs/architecture.md](docs/architecture.md) (module DAG, public API, safety contracts), [docs/math.md](docs/math.md) (kernel equations & error bounds), [docs/gguf.md](docs/gguf.md) (GGUF v3 wire contract)
-- **Context & roadmap:** [ROADMAP.md](ROADMAP.md) (waves 1 through 36 and remaining work), [docs/research.md](docs/research.md), [docs/heritage.md](docs/heritage.md), [docs/use-cases-and-future.md](docs/use-cases-and-future.md), [docs/screenshots.md](docs/screenshots.md)
+- **Context & roadmap:** [ROADMAP.md](ROADMAP.md) (waves 1 through 37 and remaining work), [docs/research.md](docs/research.md), [docs/heritage.md](docs/heritage.md), [docs/use-cases-and-future.md](docs/use-cases-and-future.md), [docs/screenshots.md](docs/screenshots.md)
 
 ## License
 

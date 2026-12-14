@@ -154,10 +154,21 @@ jobs:
           grep -q 'usage: /checkout' retrieval.log
           grep -q 'nodes=0/256' retrieval.log
           grep -q 'files=0 .*model_file_tools=F' retrieval.log
+          printf '/add facts.txt\n/grounded on\n/queue-team Holly\n/checkpoint pending.ftpi\n/quit\n' |
+            "$bin" pi --max-tokens 8 "$model" > staged.log
+          test -s pending.ftpi
+          printf '/open pending.ftpi\n/task\n/retry\n/reattach facts.txt\n/retry\n/cancel\n/task\n/context\n/quit\n' |
+            "$bin" pi --max-tokens 12 "$model" > resumed.log
+          grep -Fq 'Pending at #0 team=T question=Holly' resumed.log
+          grep -q 'Detached sources' resumed.log
+          grep -q 'Skipped generation' resumed.log
+          grep -q 'step_tokens=8' resumed.log
+          grep -q 'No pending task' resumed.log
+          grep -q 'files=1 .*model_file_tools=F' resumed.log
 
       - name: Exercise numerical error paths with IEEE traps enabled
         run: |
-          fpm test test_security_fuzz test_parity test_phase_e test_agent test_session_retrieval --flag \
+          fpm test test_security_fuzz test_parity test_phase_e test_agent test_session_retrieval test_checkpoint --flag \
             "-std=f2018 -O2 -ffp-contract=off -ffpe-trap=invalid,zero,overflow -Wall -Wextra -Werror"
 
       - name: Enforce language rule

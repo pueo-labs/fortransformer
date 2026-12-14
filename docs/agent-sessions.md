@@ -85,7 +85,8 @@ Use a new path for each export.
   one passage any searchable term can match. The graph requires a whole
   identifier. When graph identifiers match, document search also uses
   just those identifiers to avoid unrelated prose matching generic verbs.
-  No qualifying evidence means no generation. This can skip
+  On main, nonidentical passages tied for the best score also stop
+  generation. Inspect them with `/find`. This can skip
   legitimate broad questions and still admit irrelevant matches.
 - **Review.** `/team` runs a planner, executor and verifier sequentially
   with fresh contexts on one local model. Only the executor may call
@@ -122,8 +123,119 @@ Sources are shared across branches. `/clear-sources` forgets the searchable
 corpus and graph. Earlier answers and exports may contain excerpts.
 `/save` writes the entire conversation tree as JSONL. `/trace` writes a
 Markdown board that can contain the source text itself. Keep both private.
-These are exports. [Resumable research sessions](https://github.com/pueo-labs/fortransformer/issues/97)
-are separate work.
+Both are exports. For a resumable file use the commands below.
+
+## Pause and resume on main
+
+Build main for these commands. The 1.1.0 downloads support the earlier
+JSONL and Markdown exports. In the three-line example start with a fresh
+session and enter the following.
+
+```text
+/add lab.txt
+/grounded on
+What is the Aster calibration code? Cite its source.
+/fork 2 check
+/queue-team Which calibration code belongs to Birch? Cite its source.
+/task
+/checkpoint pending.ftpi
+/quit
+```
+
+Restart with the same model and context size. Review the saved question
+and paths before giving any approvals.
+
+```text
+/open pending.ftpi
+/tree
+/task
+/sources
+/reattach lab.txt
+/retry
+/review 4
+/checkpoint-full reviewed.ftpi
+/quit
+```
+
+- `/queue` stages one ordinary question. `/queue-team` stages one
+  team question. The branch and source set stay fixed until you run
+  `/retry` or discard the task with `/cancel`. A skipped question remains
+  queued. A completed turn clears the queue, even for an unverified draft.
+- `/open` requires a fresh conversation and checks the model name and
+  context size. A name is not a weight digest. Verify your GGUF separately.
+  The smaller of the saved and current token caps applies. The original
+  limits on rounds and steps remain in force. Model file tools stay off.
+- No source opens automatically. Type each recorded path in order after
+  `/reattach`. Changed bytes fail the SHA-256 check. To switch sources,
+  cancel any pending task, clear the sources and attach the new inputs.
+  Use relative paths for both text and graph files. Graph files are
+  limited to 4 MiB, with 64 sources in all.
+- `/review N` shows answer N, its branch, review outcome, prompt and
+  generated token counts, tool count, elapsed milliseconds, source labels
+  and the digest of the retrieved text. Full checkpoints also retain
+  excerpts, review messages and tool observations in separate fields.
+  These records are historical data. A new `/team` populates the live board.
+- Both checkpoint types store user questions and assistant answers.
+  Answers can quote private source material. Neither format encrypts
+  the file. A digest detects accidental damage, not malicious rewriting.
+  Open only trusted checkpoints. Use a fresh destination at every save.
+- Checkpoints capture turn boundaries. A power loss after a tool call
+  leaves the last explicitly saved file unchanged. On opening that file,
+  no saved commands, model replies or tool observations execute. An
+  explicit retry starts the question again and may repeat computation.
+  There is no background worker or automatic replay.
+
+In the manual Gorgon Halo test an ordinary checkpoint held a queued
+`13 * 17` request. Opening it did no work. `/retry` invoked the calculator
+once, returned 221 and used 348 prompt and 40 generated tokens. After
+saving a full checkpoint and restarting again, `/task` was empty and
+`/review 2` displayed the calculator observation separately from the
+model reply. A second test restored the pending Birch question on a
+fork, blocked execution until both text and graph were reattached,
+then saved and recovered the team review.
+
+The `FTPI0001` stream is limited to 4 MiB including a final 64-byte
+hex SHA-256 digest. Lengths and nonnegative integers use eight ASCII
+decimal digits. The reader checks sizes, node order, parent links,
+roles, stored limits and complete input consumption before replacing
+the in-memory session. Incompatible versions and overlong records fail.
+
+## Branch and conflict trial
+
+On the same Gorgon Halo CPU, add these lines to the calibration fixture.
+
+```text
+Dune chamber: the calibration code is ROSE-004, measured at 37 kelvin.
+Dune chamber: the calibration code is MINT-483, measured at 13 kelvin.
+```
+
+Use the same model, flags and affinity as below. From node 0 fork three
+branches. Ask for the Aster code, Birch temperature, Cedar code, Cedar
+temperature, Holly temperature and Dune code in that order. Use the
+templates below for the first branch and repeat with `/team` on the
+second. On the third, replace the final sentence with
+`Check all matching lines. Flag disagreements. Give the value and cite its source.`
+The paired result counts a value only if both single answers agree on
+the value and label. This is a manual comparison of separate prompts
+on the same weights.
+
+| Approach | Correct with source | Skipped | Wrong answers | False approvals | Prompt + generated tokens | Summed wall time |
+|---|---:|---:|---:|---:|---:|---:|
+| Single | 4/4 | 2/2 | 0 | No reviewer | 544 + 67 | 3.004 s |
+| Team | 4/4 | 2/2 | 0 | 0 | 1,660 + 227 | 9.850 s |
+| Two branches | 4/4 | 2/2 | 0 | 0 by agreement | 1,132 + 133 | 6.196 s |
+
+Wall times sum the model and tool loop timers for generated turns,
+excluding load, search and skipped turns. Prompt tokens count all
+rendered inputs, including any reused prefix. The whole three-branch
+process took 17.213 s, including load and a full checkpoint.
+Before the tie check every approach chose ROSE-004 and the verifier
+approved it despite the second line. Grounded mode now declines when
+different texts tie within eight floating-point spacings of the top
+BM25 score, before applying the byte budget. A tie can also mean two
+useful complementary facts. A higher-scoring record can still contradict
+a lower one. This is a conservative lookup rule, not conflict detection
+in general.
 
 ## Calibration trial
 

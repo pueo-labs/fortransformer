@@ -57,6 +57,7 @@ fortransformer/
       ft_team.f90              # Blackboard Planner -> Executor -> Verifier bot team
       ft_graph.f90             # Compressed Sparse Row (CSR) Fortran ontology/knowledge graph
       ft_retrieval.f90         # Local UTF-8 passages, BM25 and citation checks
+      ft_session_store.f90     # Bounded turn checkpoints, source approvals and receipts
       ft_pi.f90                # Branching terminal sessions, retrieval and team review
       ft_mcp.f90               # Zero-socket stdio JSON-RPC 2.0 MCP server (1 MiB chunked reader)
       ft_a2a.f90               # Linux Foundation A2A agent-card & stdio JSON-RPC 2.0 task server
@@ -102,7 +103,7 @@ Dependencies flow strictly downward from Layer 5 to Layer 0. No circular depende
 ```mermaid
 flowchart TD
   CLI["app/main.f90 (CLI)"] --> FACADE["fortransformer (Public API)"]
-  FACADE --> ENGINE["Layer 3: ft_model, ft_kv_cache, ft_forward, ft_sampler, ft_speculative, ft_constrained, ft_agent, ft_retrieval, ft_team, ft_graph, ft_pi, ft_mcp, ft_a2a"]
+  FACADE --> ENGINE["Layer 3: ft_model, ft_kv_cache, ft_forward, ft_sampler, ft_speculative, ft_constrained, ft_agent, ft_retrieval, ft_team, ft_graph, ft_session_store, ft_pi, ft_mcp, ft_a2a"]
   FACADE --> FORMAT["Layer 1: ft_gguf, ft_safetensors, ft_utf8, ft_bpe, ft_tokenizer, ft_chat"]
   FACADE --> VERIFY["Layer 4: ft_parity, ft_bench, ft_eval, ft_fixture_gen, ft_terminal_svg"]
   ENGINE --> KERNELS["Layer 2: ft_kernels_ref, ft_quant_ref, ft_kquants_ref, ft_kernels_opt, ft_kernels_par, ft_deltanet"]
