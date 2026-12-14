@@ -8,7 +8,7 @@ with the same compiler and version as the consumer. Module files are compiler-sp
 
 ```toml
 [dependencies]
-fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.2.0" }
+fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.3.0" }
 ```
 
 To install the CLI, static archive and compiler modules to a private prefix,
@@ -82,7 +82,7 @@ The official Linux executable runs without the ROCm toolchain.
 
 ## Local registry preview on main
 
-The 1.2.0 tag is usable directly and declares the `ft_` module prefix for registry checks. Availability of that custom
+The 1.3.0 tag is usable directly and declares the `ft_` module prefix for registry checks. Availability of that custom
 prefix is subject to the [registry naming rules](https://fpm.fortran-lang.org/registry/naming.html).
 The [fpm 0.14 publisher](https://github.com/fortran-lang/fpm/blob/v0.14.0/src/fpm/cmd/publish.f90)
 archives the model before dumping it. In a clean disposable Git checkout with

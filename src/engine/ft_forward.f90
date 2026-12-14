@@ -57,7 +57,7 @@ module ft_forward
 
   public :: ft_token_trace_t, ft_gen_stats_t, ft_token_cb_iface
   public :: ft_forward_token_ref, ft_forward_batch_logits, &
-            ft_project_hidden_to_logits, ft_prefill_ref, &
+            ft_project_hidden_to_logits, ft_prefill_ref, ft_prefill_features, &
             ft_generate_greedy_ref, ft_generate_sampled_ref, ft_print_token_trace
 
   !> Abstract callback invoked as each generated token decodes to UTF-8 text.
@@ -547,6 +547,59 @@ contains
     status = ft_status_ok()
   end subroutine ft_project_hidden_to_logits
 
+  !> Return the last normalized prompt feature in ws%xb without computing
+  !> vocabulary scores. Reuse only an existing prefix of the same sequence.
+  !> On success ws%logits is cleared and the logical KV ends at the new suffix.
+  subroutine ft_prefill_features(model,kv,ws,ids,status,use_opt,use_par,deterministic,start_pos0)
+    type(ft_model_t),intent(in) :: model
+    type(ft_kv_cache_t),intent(inout) :: kv
+    type(ft_workspace_t),intent(inout) :: ws
+    integer(int32),contiguous,intent(in) :: ids(:)
+    type(ft_status_t),intent(out) :: status
+    logical,intent(in),optional :: use_opt,use_par,deterministic
+    integer,intent(in),optional :: start_pos0
+    integer :: p0,i,n
+    logical :: opt,par,det
+
+    p0=0
+    if (present(start_pos0)) p0=start_pos0
+    status=ft_status_err(FT_ERR_INVALID_ARG,"features require initialized model, workspace and valid KV prefix")
+    if (.not.model%loaded.or..not.ws%initialized) return
+    if (p0<0.or.p0>kv%n_used.or.kv%n_ctx<1.or.kv%n_used>kv%n_ctx) return
+    if (size(ids,kind=int64)<1.or.size(ids,kind=int64)>kv%n_ctx-p0) then
+      status=ft_status_err(FT_ERR_LIMIT,"feature prompt must fit the active context")
+      return
+    end if
+    if (any(ids<0).or.any(ids>=model%hp%n_vocab)) then
+      status=ft_status_err(FT_ERR_INVALID_ARG,"feature token outside vocabulary")
+      return
+    end if
+    n=size(ids)
+    opt=.false.
+    par=.false.
+    det=.false.
+    if (present(use_opt)) opt=use_opt
+    if (present(use_par)) par=use_par
+    if (present(deterministic)) det=deterministic
+    if ((opt.or.par).and.n>=2) then
+      call prefill_batched(model,kv,ws,ids,status,do_opt=opt,do_par=par,do_det=det,p0=p0, &
+                           width=FT_PREFILL_TBLK,features_only=.true.)
+    else
+      do i=1,n
+        call ft_forward_token_ref(model,kv,ws,ids(i),p0+i-1,status,use_opt=opt,use_par=par, &
+                                  deterministic=det,compute_logits=.false.)
+        if (.not.ft_is_ok(status)) exit
+      end do
+      if (ft_is_ok(status)) call ft_rmsnorm_f32_ref(ws%xb,ws%x,model%output_norm,model%hp%rms_eps)
+    end if
+    if (.not.ft_is_ok(status)) then
+      kv%n_used=p0
+      return
+    end if
+    kv%n_used=p0+n
+    ws%logits=0.0_real32
+  end subroutine ft_prefill_features
+
   !> Prefill prompt_ids(1:n) at positions 0..n-1 into the KV cache.
   !> Leaves ws%logits holding the logits after the final prompt token.
   !> When use_opt or use_par is active and dump_unit is absent, processes chunks
@@ -672,7 +725,8 @@ contains
   !> Bit-identical to token-by-token prefill under use_opt / use_par while cutting
   !> DRAM weight traffic up to 8x and skipping unused non-final lm_head projections
   !> unless all_logits is requested (e.g. speculative decoding verification).
-  subroutine prefill_batched(model, kv, ws, prompt_ids, status, last_trace, do_opt, do_par, do_det, p0, width, all_logits)
+  subroutine prefill_batched(model, kv, ws, prompt_ids, status, last_trace, do_opt, do_par, do_det, p0, width, &
+                             all_logits, features_only)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
@@ -681,6 +735,7 @@ contains
     type(ft_token_trace_t), intent(out), optional :: last_trace
     logical, intent(in) :: do_opt, do_par, do_det
     integer, intent(in) :: p0, width
+    logical, intent(in), optional :: features_only
     real(real32), contiguous, intent(out), optional :: all_logits(:, :)
     integer :: n_prompt, d, n_ff, q_dim, kv_dim, n_rot, max_dim, n_q8_blk, n_qk_sb
     integer :: start_idx, nb, t, l, pos0, n_pos, win_s, tile
@@ -999,6 +1054,12 @@ contains
     if (.not. do_all_logits) then
       ! K13: final RMSNorm + logits projection ONLY on final prompt token
       call ft_rmsnorm_f32_ref(ws%xb, ws%x, model%output_norm, model%hp%rms_eps)
+      if (present(features_only)) then
+        if (features_only) then
+          status = ft_status_ok()
+          return
+        end if
+      end if
       if (do_trace) last_trace%final_norm_l2 = vec_l2_f64(ws%xb, d)
 
       if (model%hp%tied_embeddings) then

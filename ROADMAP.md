@@ -386,6 +386,11 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - [Score typed choices](docs/decisions.md) with a trained linear head and a training-free token control. Keep a deferral separate from a predicted decline.
 - [Freeze requests and scoring](docs/decision-protocol.md), compare Brier score, wrong calls and coverage across two label orders and publish the measured outcomes.
 
+## Wave 43. Skip vocabulary work on learned decisions
+
+- [Use final normalized features directly](docs/decisions.md#feature-only-prefill) for training and decisions. Require bit equality for single-token extensions, prefix reuse and batched prefill. Check that generation scores are cleared.
+- Ship the decision library, offline examples and Qwen4 layout check in 1.3.0.
+
 ## Open items
 
 - **[CPU prefill](https://github.com/pueo-labs/fortransformer/issues/95)** still needs measurement of alternative packed activation layouts, register pressure and fused projection dispatch.

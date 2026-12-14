@@ -1,7 +1,8 @@
 # Release notes
 
-## Unreleased
+## 1.3.0
 
+- Skip the vocabulary projection with `ft_prefill_features` or `decision_model --head-only` when only a learned decision is needed.
 - Add the [local decision model API and batch example](docs/decisions.md). Fit an in-memory classifier over a frozen backbone, compare next-token probabilities and defer uncertain choices.
 
 - Check one [Qwen4 BF16 layout and per-layer embedding lookup](docs/qwen4.md) without loading the whole table. Generation remains unsupported.

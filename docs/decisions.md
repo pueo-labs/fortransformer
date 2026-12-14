@@ -6,7 +6,7 @@ decline, or defer for more information. A prediction never calls a tool.
 
 ```sh
 fpm run --example decision_model -- model.gguf "Find the largest magnitude."
-fpm run --example decision_model -- model.gguf --stdin
+fpm run --example decision_model -- model.gguf --stdin --head-only
 fpm run --example decision_model -- model.gguf --eval
 ```
 
@@ -25,7 +25,7 @@ The first record names the classes in probability order and reports
 feature extraction and fit time. Each subsequent record contains
 `head` for the learned classifier and `tokens` for the vocabulary
 control. `expected` is a one-based test key, zero on live requests.
-Both results refer to the same model pass.
+Both results refer to the same model pass. With `--head-only`, the `tokens` field is omitted.
 
 - Check the status and read **label**. Empty means defer. An explicit
   `decline` is a learned outcome. Neither authorizes work.
@@ -125,8 +125,42 @@ load. Across the evaluation requests median prompt processing was
 The prompt clock includes tokenization, prefix comparison and the
 ordinary vocabulary projection used for the control. Scoring times
 alone exclude that shared work. No text is decoded. The main latency
-opportunity is avoiding the vocabulary projection in learned-only
-applications. Both runs agreed on every reported probability and label.
+cost is processing the transformer prompt. Both runs agreed on every reported probability and label.
+
+## Feature-only prefill
+
+Add `--head-only` after the request, `--stdin` or `--eval` to omit
+both the vocabulary projection and the token control. This avoids
+scanning the output weights for every decision. The GGUF loader and
+workspace still reserve the usual weights and vocabulary buffer.
+The example is built from source and is separate from the standalone CLI.
+
+In library code call
+`ft_prefill_features(model,kv,ws,ids,status,use_par=.true.)` and
+on success pass `ws%xb` to `ft_decision_predict`. This returns the
+normalized final feature and clears `ws%logits` to prevent stale scores.
+Use ordinary prefill if you need valid generation scores. For suffixes,
+set `start_pos0` to the exact count of shared IDs in the same session.
+The caller must verify those IDs. Positions past the current cache end
+are rejected. A successful rewind discards any stale logical suffix.
+
+On the same host, alternate the two modes, discard the first pair,
+and time the original protocol. Times are milliseconds. The evaluation
+column sums the 36 forward calls, excluding final classification.
+
+| Mode | Training features | Evaluation prompts |
+|---|---|---|
+| Both | 3375, 3359, 3310 | 2705, 2731, 2704 |
+| Head only | 3233, 3296, 3231 | 2647, 2628, 2631 |
+
+Median prompt time across the 36 requests in each pass was 67.07,
+67.69 and 67.32 ms with both, and 65.71, 65.00 and 64.62 ms with
+the learned head alone. The small difference is specific to this
+backbone and prompt set. All decisions and printed probabilities
+matched. For an untimed check, append `ws%xb` after every successful
+prefill to an unformatted stream. The 84 x 2048 little-endian
+binary32 features agreed byte for byte. Both SHA-256 digests were
+`157f2a21b225edeef1bb0d0a6ddd1b5fdf9235aa6550ce1b82a33815660c4675`.
 
 ### Related systems
 
