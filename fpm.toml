@@ -11,6 +11,7 @@ implicit-external = false
 source-form = "free"
 
 [build]
+module-naming = "ft"
 auto-executables = true
 auto-tests = true
 auto-examples = true

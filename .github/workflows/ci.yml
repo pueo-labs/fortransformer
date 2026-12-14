@@ -47,6 +47,24 @@ jobs:
       - name: fpm build
         run: fpm build
 
+      - name: Verify the offline registry archive without an upload
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$PWD"
+          # fpm 0.14 expects the model at archive time. Always regenerate it.
+          fpm build --show-model --dump fpm_model.json > /dev/null
+          test -s fpm_model.json
+          fpm publish --show-upload-data > build/preview.txt
+          archive=$(sed -n 's/.*tarball=@"\([^"]*\)".*/\1/p' build/preview.txt)
+          test -s "$archive"
+          tar -xOf "$archive" fpm.toml | cmp - fpm.toml
+          tar -xOf "$archive" fpm_model.json > build/archive-model.json
+          grep -Eq '"module-prefix"[[:space:]]*:[[:space:]]*"ft"' build/archive-model.json
+          tar -tzf "$archive" > build/archive-files.txt
+          if grep -Ei '\.(gguf|ggml|bin|safetensors)$' build/archive-files.txt; then exit 1; fi
+          rm fpm_model.json
+
       - name: fpm test
         run: fpm test
 
@@ -207,3 +225,22 @@ jobs:
           grep -F 'WO-209@r2:L2 HOLD ACTIVE' transcript.tmp
           grep -F 'done | advisory only' transcript.tmp
           if grep -F $'\033' transcript.tmp; then exit 1; fi
+
+      - name: Require 80 percent library line coverage from offline tests
+        shell: bash
+        env:
+          FPM_BUILD_DIR: build/coverage
+        run: |
+          set -euo pipefail
+          fpm test --flag "-std=f2018 -O0 --coverage -ffp-contract=off" --link-flag "--coverage"
+          mapfile -t notes < <(find "$FPM_BUILD_DIR" -type f -name 'src*.gcno' | sort)
+          test "${#notes[@]}" -eq "$(find src -type f -name '*.f90' | wc -l)"
+          gcov --stdout "${notes[@]}" | awk -F: '
+            $1 ~ /^[[:space:]]*[1-9][0-9]*\*?$/ { hit++ }
+            $1 ~ /^[[:space:]]*([=#]+|0)$/ { miss++ }
+            END {
+              total = hit + miss
+              if (!total) exit 1
+              printf "Library line coverage %d/%d (%.2f%%)\n", hit, total, 100*hit/total
+              if (100*hit < 80*total) exit 1
+            }'
