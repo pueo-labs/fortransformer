@@ -1,5 +1,9 @@
 # Release notes
 
+## Unreleased
+
+- Check one [Qwen4 BF16 layout and per-layer embedding lookup](docs/qwen4.md) without loading the whole table. Generation remains unsupported.
+
 ## 1.2.0
 
 - Speed up [attention over longer contexts](docs/attention-tiles.md) in the parallel F32, F16 and Q8 cache paths. Expand projection checks across input tile boundaries.

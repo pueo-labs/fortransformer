@@ -377,11 +377,15 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - [Verify the published binaries and source archive](packaging/README.md#upstream-package-manager-recipes), use the exact tag in a clean fpm consumer and refresh the package drafts.
 - [Compare host settings](docs/gorgon-halo.md#120-release-check) on one grounded task and exercise checkpoint tests with mandatory Radeon offload.
 
+## Wave 41. Check Qwen4 BF16 layout and gather text embeddings
+
+- [Check the December file](docs/qwen4.md) without allocating the weights. Verify all 882 tensor descriptors and 16 row addresses per token, including sequence boundaries and corrupt metadata.
+
 ## Open items
 
 - **[CPU prefill](https://github.com/pueo-labs/fortransformer/issues/95)** still needs measurement of alternative packed activation layouts, register pressure and fused projection dispatch.
 
-- **[Qwen4-35B-A3B text inference](https://github.com/pueo-labs/fortransformer/issues/89)** needs a dedicated `qwen4exp` model contract, recurrent and sparse attention checks, and a measured comparison on the same weights. The inspector can already enumerate this GGUF.
+- **[Qwen4-35B-A3B text inference](https://github.com/pueo-labs/fortransformer/issues/89)** needs position, routing, recurrent and sparse attention parity after the BF16 layout and embedding checks, then a measured comparison on the same weights.
 
 - **NVIDIA DGX Spark (GB10, `cc121`) unified-memory run ([#13](https://github.com/pueo-labs/fortransformer/issues/13)):** Full-engine RTX 4090 (`cc89`) GPU validation is complete (`nvfortran 26.11-0`, CUDA `13.4`, all 11 GGUFs + `nsys`); an optional GB10 unified-memory (`-gpu=cc121,mem:unified`) run remains open to eliminate discrete-GPU PCIe decode transfers.
 - **[AMD Instinct](https://github.com/pueo-labs/fortransformer/issues/14) and [Intel GPU](https://github.com/pueo-labs/fortransformer/issues/15)** are deferred pending access. On Gorgon Halo, reduce per-loop runtime copies and measure sustained throughput across longer prompts. Retain CPU and HIP controls.
