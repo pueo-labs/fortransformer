@@ -50,6 +50,7 @@ module ft_team
     logical :: verified = .false.
     integer :: total_tool_calls = 0
     integer :: total_generated = 0
+    integer :: total_prompts = 0
     real(real64) :: elapsed_secs = 0.0_real64
     character(len=:), allocatable :: verdict
     character(len=:), allocatable :: final_answer
@@ -220,6 +221,7 @@ contains
                       use_opt=do_opt, use_par=do_par, deterministic=do_det, allow_tools=.false.)
     if (.not. ft_is_ok(status)) return
     res%total_generated = res%total_generated + ar_p%total_generated
+    res%total_prompts = res%total_prompts + sum(ar_p%steps%prompt_tokens)
     plan_txt = ar_p%final_answer
     call ft_bb_post(res%board, 0, "planner", "plan", plan_txt, 0, ar_p%total_generated)
 
@@ -248,6 +250,7 @@ contains
       if (.not. ft_is_ok(status)) return
       res%total_tool_calls = res%total_tool_calls + ar_e%n_tool_calls
       res%total_generated = res%total_generated + ar_e%total_generated
+      res%total_prompts = res%total_prompts + sum(ar_e%steps%prompt_tokens)
       draft_txt = ar_e%final_answer
 
       ! Capture exact tool outputs into blackboard evidence
@@ -279,6 +282,7 @@ contains
                         use_opt=do_opt, use_par=do_par, deterministic=do_det, allow_tools=.false.)
       if (.not. ft_is_ok(status)) return
       res%total_generated = res%total_generated + ar_v%total_generated
+      res%total_prompts = res%total_prompts + sum(ar_v%steps%prompt_tokens)
       critique_txt = ar_v%final_answer
       call ft_bb_post(res%board, r, "verifier", "verdict", critique_txt, 0, ar_v%total_generated)
 

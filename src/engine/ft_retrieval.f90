@@ -5,6 +5,7 @@ module ft_retrieval
                        FT_ERR_FORMAT, FT_ERR_LIMIT, FT_ERR_IO
   use ft_utf8, only: ft_utf8_decode_strict
   use ft_agent, only: path_is_safe_relative
+  use ft_sha256, only: ft_sha256_string
   implicit none
   private
   public :: ft_citations_valid, ft_evidence_instruction
@@ -19,6 +20,7 @@ module ft_retrieval
   type :: ft_documents_t
     integer :: files=0, count=0, total_words=0
     character(240) :: paths(max_files)=""
+    character(64) :: digests(max_files)=""
     type(passage_t), allocatable :: parts(:)
   end type
 contains
@@ -108,10 +110,12 @@ contains
     end do
   end function
 
-  subroutine ft_documents_add(docs, path, st)
+  subroutine ft_documents_add(docs, path, st, expected_sha)
     type(ft_documents_t), intent(inout) :: docs
     character(*), intent(in) :: path
     type(ft_status_t), intent(out) :: st
+    character(*), intent(in), optional :: expected_sha
+    character(64) :: sha
     integer(int64) :: bytes
     integer :: u, ios, i, first, n, line, j, nwords, added, words
     integer(int32) :: cp, step
@@ -145,6 +149,13 @@ contains
     if (ios /= 0) then
       st = ft_status_err(FT_ERR_IO, "cannot read document")
       return
+    end if
+    call ft_sha256_string(buf,sha)
+    if (present(expected_sha)) then
+      if (expected_sha /= sha) then
+        st = ft_status_err(FT_ERR_FORMAT, "source changed since checkpoint")
+        return
+      end if
     end if
     ! Stage beyond the committed prefix. No failed import can become searchable.
     if (.not. allocated(docs%parts)) allocate(docs%parts(max_parts))
@@ -196,18 +207,20 @@ contains
     end if
     docs%files = docs%files+1
     docs%paths(docs%files) = path
+    docs%digests(docs%files) = sha
     docs%total_words = docs%total_words+words
     docs%count = docs%count+added
     st = ft_status_ok()
   end subroutine
 
-  subroutine ft_documents_search(docs, query, budget, context, matches, selective)
+  subroutine ft_documents_search(docs, query, budget, context, matches, selective, ambiguous)
     type(ft_documents_t), intent(in) :: docs
     character(*), intent(in) :: query
     integer, intent(in) :: budget
     character(:), allocatable, intent(out) :: context
     integer, intent(out) :: matches
     logical, optional, intent(in) :: selective
+    logical, optional, intent(out) :: ambiguous
     character(64) :: keys(max_terms)
     character(24) :: label
     character(:), allocatable :: buf, word, record
@@ -216,6 +229,7 @@ contains
     real(real64), allocatable :: score(:)
     real(real64) :: avg, idf, norm
     matches = 0
+    if (present(ambiguous)) ambiguous=.false.
     context = ""
     n = docs%count
     if (n == 0 .or. budget < 1) return
@@ -272,6 +286,16 @@ contains
       if (selective .and. n > 1) then
         do i = 1,n
           if (.not. any(tf(:,i) > 0 .and. df(:nkeys) < n)) score(i) = 0
+        end do
+      end if
+    end if
+    ! Check before packing: a short budget can otherwise hide the second record.
+    if (present(ambiguous)) then
+      best=maxloc(score,dim=1)
+      if (score(best)>0) then
+        do i=1,n
+          if (abs(score(i)-score(best))>8*spacing(score(best))) cycle
+          if (docs%parts(i)%text/=docs%parts(best)%text) ambiguous=.true.
         end do
       end if
     end if

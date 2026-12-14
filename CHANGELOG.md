@@ -1,5 +1,10 @@
 # Release notes
 
+## Unreleased
+
+- [Pause and resume local research](docs/agent-sessions.md#pause-and-resume-on-main). Inspect queued work, verify files before reattaching and review each branch's source labels and inference costs.
+- Skip tied document matches in grounded mode. Graph imports in `pi` now use bounded relative paths.
+
 ## 1.1.0
 
 - Add [local document and graph retrieval](docs/agent-sessions.md) to branching `pi` conversations. Inspect excerpts and team reviews, require evidence before generation and export the board.
