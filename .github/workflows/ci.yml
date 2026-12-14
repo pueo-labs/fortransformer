@@ -125,6 +125,13 @@ jobs:
           "$decision" routing-smoke.gguf --eval > decisions.jsonl
           test "$(grep -c '"head":' decisions.jsonl)" = 36
           test "$(grep -c '"tokens":' decisions.jsonl)" = 36
+          "$decision" routing-smoke.gguf --eval --head-only > fast.jsonl
+          test "$(grep -c '"head":' fast.jsonl)" = 36
+          if grep -Fq '"tokens":' fast.jsonl; then exit 1; fi
+          sed -n 's/.*"head":\(.*\),"tokens":.*/\1/p' decisions.jsonl | sed 's/"ms":[^,]*,//' > full.out
+          sed -n 's/.*"head":\(.*\)}$/\1/p' fast.jsonl | sed 's/"ms":[^,]*,//' > fast.out
+          test "$(wc -l < full.out)" = 36
+          cmp full.out fast.out
           printf 'Measure peak\nRMS please\n' | "$decision" routing-smoke.gguf --stdin > batch.jsonl
           test "$(grep -c '"head":' batch.jsonl)" = 2
           printf '%01025d\n' 0 > long-request.txt

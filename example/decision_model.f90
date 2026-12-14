@@ -5,6 +5,7 @@ program decision_model
   use fortransformer, only: int32,int64,real32,real64,ft_model_t,ft_workspace_t,ft_model_load,ft_model_free, &
     ft_workspace_init,ft_workspace_free,ft_kv_cache_t,ft_kv_cache_init,ft_kv_cache_free,FT_KV_F16, &
     ft_status_t,ft_is_ok,ft_chat_msg_t,ft_chat_format_tokens,FT_CHAT_CHATML,ft_prefill_ref,ft_tokenizer_encode, &
+    ft_prefill_features, &
     ft_json_real64,ft_decision_head_t,ft_decision_result_t,ft_decision_fit,ft_decision_predict,ft_decision_tokens
   implicit none
   character(8),parameter :: names(*)=[character(8):: "mean","rms","peak","decline"]
@@ -67,10 +68,17 @@ program decision_model
   integer :: truth(count_train),i,j,k,r,n,rc
   integer(int64) :: hz,a,b,c,d
   character(:),allocatable :: path,query
-  logical :: evaluate
+  logical :: evaluate,head_only
+  character(16) :: option
   character(1025) :: line
 
-  if (command_argument_count()/=2) error stop "usage: decision_model QWEN3.gguf REQUEST|--stdin|--eval"
+  if (command_argument_count()<2.or.command_argument_count()>3) &
+    error stop "usage: decision_model QWEN3.gguf REQUEST|--stdin|--eval [--head-only]"
+  head_only=command_argument_count()==3
+  if (head_only) then
+    call get_command_argument(3,option,status=rc)
+    if (rc/=0.or.option/="--head-only") error stop "expected --head-only"
+  end if
   call get_command_argument(1,length=n)
   allocate(character(n)::path)
   call get_command_argument(1,path)
@@ -165,7 +173,11 @@ contains
       shared=pos
     end do
     kv%n_used=shared
-    call ft_prefill_ref(model,kv,ws,ids(shared+1:),st,use_par=.true.,start_pos0=shared)
+    if (head_only) then
+      call ft_prefill_features(model,kv,ws,ids(shared+1:),st,use_par=.true.,start_pos0=shared)
+    else
+      call ft_prefill_ref(model,kv,ws,ids(shared+1:),st,use_par=.true.,start_pos0=shared)
+    end if
     call check()
     call move_alloc(ids,prev)
   end subroutine
@@ -179,6 +191,11 @@ contains
     call ft_decision_predict(head,ws%xb,learned,st)
     call check()
     call system_clock(c)
+    if (head_only) then
+      write(*,'(a,i0,a,i0,a)') '{"case":',num,',"expected":',key,',"order":"'//codes//'","forward_ms":'//ms(b-a)// &
+        ',"head":'//report(learned,c-b)//'}'
+      return
+    end if
     call ft_decision_tokens(ws%logits,menu,names,baseline,st)
     call check()
     call system_clock(d)

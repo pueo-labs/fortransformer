@@ -81,7 +81,7 @@ module fortransformer
   use ft_forward, only: ft_token_trace_t, ft_gen_stats_t, ft_token_cb_iface, &
                         ft_forward_token_ref, ft_forward_batch_logits, &
                         ft_project_hidden_to_logits, &
-                        ft_prefill_ref, ft_generate_greedy_ref, &
+                        ft_prefill_ref, ft_prefill_features, ft_generate_greedy_ref, &
                         ft_generate_sampled_ref, ft_print_token_trace
   use ft_speculative, only: ft_spec_stats_t, ft_generate_speculative, &
                             ft_generate_prompt_lookup
@@ -224,7 +224,7 @@ module fortransformer
             ft_workspace_free
   public :: ft_token_trace_t, ft_gen_stats_t, ft_token_cb_iface, &
             ft_forward_token_ref, ft_forward_batch_logits, &
-            ft_project_hidden_to_logits, ft_prefill_ref, &
+            ft_project_hidden_to_logits, ft_prefill_ref, ft_prefill_features, &
             ft_generate_greedy_ref, ft_generate_sampled_ref, ft_print_token_trace
   public :: ft_spec_stats_t, ft_generate_speculative, ft_generate_prompt_lookup
   public :: FT_AGENT_MAX_MEM, FT_AGENT_MAX_STEPS, &
@@ -303,7 +303,7 @@ module fortransformer
             ft_ui_looks_like_model_path, ft_ui_ends_with_ci, &
             ft_ui_resolve_model_env
 
-  character(len=*), parameter :: version = "1.2.0"
+  character(len=*), parameter :: version = "1.3.0"
 
 contains
 

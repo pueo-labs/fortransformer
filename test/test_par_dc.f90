@@ -44,7 +44,7 @@ program test_par_dc
   use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_init, ft_kv_cache_reset, ft_kv_cache_free
   use ft_model, only: ft_model_t, ft_workspace_t, ft_model_load, ft_model_free, &
                       ft_workspace_init, ft_workspace_free
-  use ft_forward, only: ft_prefill_ref, ft_forward_token_ref
+  use ft_forward, only: ft_prefill_ref, ft_forward_token_ref, ft_prefill_features
   use ft_fixture_gen, only: ft_gen_synthetic_llama_f32_gguf, &
                             ft_gen_synthetic_llama_quant_gguf, &
                             ft_gen_synthetic_qwen2_gguf
@@ -519,7 +519,7 @@ contains
     type(ft_kv_cache_t) :: kv
     type(ft_workspace_t) :: ws
     type(ft_status_t) :: st
-    real(real32), allocatable :: l_opt(:), l_seq(:)
+    real(real32), allocatable :: l_opt(:), l_seq(:), feature(:)
     integer(int32) :: prompt(11)
     integer :: i
 
@@ -561,7 +561,35 @@ contains
     l_seq = ws%logits
     call assert_bits_eq(l_opt, l_seq, "FAIL: batched prefill != sequential forward for " // label)
 
-    deallocate (l_opt, l_seq)
+    allocate(feature(m%hp%n_embd))
+    feature=ws%xb
+    call ft_kv_cache_reset(kv)
+    call ft_prefill_features(m,kv,ws,prompt,st,use_par=.true.,start_pos0=1)
+    if (ft_is_ok(st)) error stop "accepted missing prefix"
+    call ft_prefill_features(m,kv,ws,prompt(:0),st)
+    if (ft_is_ok(st)) error stop "accepted empty features"
+    call ft_prefill_features(m,kv,ws,[-1_int32],st)
+    if (ft_is_ok(st)) error stop "accepted bad token"
+    call ft_prefill_features(m,kv,ws,prompt,st,use_par=.true.)
+    if (.not.ft_is_ok(st).or.kv%n_used/=size(prompt)) error stop "feature batch"
+    call assert_bits_eq(feature,ws%xb,"batch features "//label)
+    if (any(abs(ws%logits)>0)) error stop "stale vocabulary scores"
+    call ft_prefill_features(m,kv,ws,prompt(:4),st,use_opt=.true.)
+    if (.not.ft_is_ok(st).or.kv%n_used/=4) error stop "feature rewind"
+    call ft_prefill_features(m,kv,ws,prompt(5:10),st,use_par=.true.,start_pos0=4)
+    if (.not.ft_is_ok(st).or.kv%n_used/=10) error stop "feature extend"
+    call ft_prefill_features(m,kv,ws,prompt(11:),st,use_par=.true.,start_pos0=10)
+    if (.not.ft_is_ok(st)) error stop "single cached feature"
+    call assert_bits_eq(feature,ws%xb,"cached features "//label)
+    call ft_kv_cache_reset(kv)
+    call ft_prefill_ref(m,kv,ws,prompt,st)
+    if (.not.ft_is_ok(st)) error stop "feature reference"
+    feature=ws%xb
+    call ft_kv_cache_reset(kv)
+    call ft_prefill_features(m,kv,ws,prompt,st)
+    if (.not.ft_is_ok(st)) error stop "scalar features"
+    call assert_bits_eq(feature,ws%xb,"scalar features "//label)
+    deallocate (l_opt, l_seq, feature)
     call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(m)
   end subroutine check_par_eq_opt
 
