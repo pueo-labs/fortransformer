@@ -1,11 +1,12 @@
 # Research notes
 
-First written 5 December 2026; refined 7 December 2026 (Pacific time). Everything here is from public sources, linked inline. Things I did not verify are labeled **unverified**. This is a living document: wrong or stale claims should be fixed, not defended.
+Updated 14 December 2026. [The CPU comparison and numerical tool experiment](inference-comparison.md) separate local observations from published results.
 
 ## 1. Prior art: LLM inference in Fortran
 
 | Project | What it is | State (from its GitHub page) | Source |
 |---|---|---|---|
+| **qwen3.8-27B** | MLX 8-bit model, including a plain Fortran `do concurrent` backend compiled by LFortran for CUDA. | The authors report 119.0 tokens/s median decode on H200 NVL versus 120.5 for their CUDA backend. Different model, format and hardware. No local reproduction. | [Project and measurements](https://github.com/certik/qwen3.8-27B) |
 | **FortInfer** (thirawat27) | "A modern LLM inference engine written from scratch in Fortran 2023." Runs GGUF files. CPU via OpenMP, NVIDIA GPU via the CUDA driver API with hand-written tensor-core kernels. Many quantization types, several architectures, tokenizers, chat templates, forward-only LoRA training, a C API. | Created 2 December 2026, last push 3 December 2026, GPL-3.0. Reports its own benchmarks against llama.cpp on a laptop RTX 4050 and a Ryzen 7 8845HS. | https://github.com/thirawat27/FortInfer |
 | **llm.f90** (rbitr, formerly llama2.f90) | "Hackable large language model inference in pure Fortran." Its README claims a ~100 KB executable, zero external dependencies, and GGUF loading. It reports single-thread F32 speed on par with llama.cpp, tested on one Intel machine with a 1.1B TinyLlama-openhermes F32 file. That number was not reproduced here. A side branch reports 7.3 tok/s against llama.cpp's 7.4, but that branch calls a C SIMD routine, which its README says is "not actually pure Fortran". The `master` branch is single-core only. | MIT, last push 30 May 2024, about 68 stars. Built with a Makefile. | https://github.com/rbitr/llm.f90 |
 | **ferrite** (rbitr) | "Simple, lightweight transformers in Fortran", the sibling of llm.f90. | MIT, last push 17 November 2023. | https://github.com/rbitr/ferrite |
@@ -16,18 +17,18 @@ First written 5 December 2026; refined 7 December 2026 (Pacific time). Everythin
 | **neural-fortran** (modern-fortran) | "A parallel framework for deep learning": dense, convolutional and other layers, training and inference, uses coarrays for parallelism. Not an LLM engine. | MIT, last push 30 October 2026, about 480 stars. | https://github.com/modern-fortran/neural-fortran |
 | llama2.c (Karpathy) | The C reference many Fortran ports start from. Not Fortran. | n/a | https://github.com/karpathy/llama2.c |
 
-How this was searched: GitHub repository search for combinations of "fortran" with llm, llama, llama2, gguf, transformer, inference, language model, qwen, safetensors, mamba, gpt2, tinystories and llama.cpp, plus web search. Only the projects above turned up as relevant (fastGPT, Fiats and FTorch were added on 6 December from a second review of the literature). **Unverified:** private repositories, gists, forks, papers, and projects that never mention the word "Fortran" in their description cannot be ruled out. I read FortInfer's README and file tree and the llm.f90 README. I did not read their source code, build them, or reproduce any benchmark number.
+The search included Fortran, GGUF, Qwen, transformer inference and compiler offload across GitHub and the public web. This is a sample of public work. It cannot establish priority or an absolute ranking.
 
 ### What this means for this project
 
-The honest summary is that "an LLM engine in Fortran" is **not new**. FortInfer in particular is a serious, very recent, much larger project, and it already covers GGUF, quantization, OpenMP and GPU. Duplicating that would be pointless. What this project can still do differently:
+Several other engines implement inference in Fortran. Here are the questions this project investigates.
 
-1. **A certified parity ladder.** Tokenizer, per-op dumps, logits and KL divergence, then greedy decoding with an explicit numerical-tie rule, published next to every speed number. llm.f90 reports a single-machine F32 speed comparison and does not describe a protocol like this.
+1. **A parity ladder.** Track tokenization, intermediate activations, logits, KL divergence and greedy decisions, including numerical ties.
 2. **The no-C rule, including the build and the fast path.** FortInfer's tree contains a CUDA C++ source file (`gpu/kernels.cu`), a C API, and CMake, make and PowerShell build paths next to its fpm manifest. llm.f90 builds with a Makefile and its fast branch calls C. Here the default build is standard Fortran only, and fpm is the only build system. **Unverified:** whether FortInfer's `.cu` file is needed to build the shipped binary or only to regenerate embedded PTX. Its README says the binary has "no CUDA runtime".
 3. **A published compiler matrix.** The same GGUF, on the same machine, for gfortran, Flang, and ifx or nvfortran when they are available, compared with llama.cpp, with parity status on every row. That is something the existing projects do not appear to emphasize (**unverified**).
 4. **Standard-language parallelism as the research question.** FortInfer uses OpenMP for the CPU, and Fiats' parallel example is also built with OpenMP-spelled flags. This project uses only `do concurrent` and coarrays in the source (compile-only flags that parallelize them are allowed) and measures what that costs. Compiler status makes this a real experiment rather than a foregone conclusion (see section 2).
 5. **Readable, privacy-first, one source for every backend.** CPU and GPU from the same standard-Fortran source (GPU only through compile-only flags, section 8), no C API, no training. The source stays small enough that one person can read it end to end, with a hard rule of no network access and no telemetry. The spirit is deep craft and a modern take on Fortran that honors its history: verified up the parity ladder, creatively engineered, and honestly measured across compilers and backends.
-6. **Fun.** The README is allowed to be greentext. That is the one thing no prior project is competing on.
+6. **Embedding in numerical programs.** Keep arrays local, measure prefix reuse and check the selected operation independently from its arithmetic.
 
 Things this project will **not** claim as new: parsing GGUF in Fortran, a Fortran BPE tokenizer, a Fortran sampler, or being close to llama.cpp on CPU. FortInfer already ships an NVIDIA GPU path; what this project adds is the same source on several vendors' GPUs through compiler flags only. llm.f90 in particular has already claimed single-thread F32 speed on par with llama.cpp.
 
@@ -61,7 +62,7 @@ Things this project will **not** claim as new: parsing GGUF in Fortran, a Fortra
 
 ### LFortran
 
-- Latest release as of December 2026: **v0.69.0** (10 November 2026).
+- Tested [v0.70.0](https://github.com/lfortran/lfortran/releases) on Gorgon Halo. [HIP probe and full build blocker](inference-comparison.md#gpu-compiler-experiment).
 - User guide: https://docs.lfortran.org/en/usage/. It describes itself as alpha. It documents partial Fortran 2023 support through `--std=f23`, including conditional expressions and conditional arguments. Releases: https://github.com/lfortran/lfortran/releases.
 - Consequence: treat it as a stretch target. Success there means a note in the roadmap, not a blocker.
 

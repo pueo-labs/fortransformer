@@ -74,7 +74,7 @@ llama.cpp uses two different integer roundings, and the difference is the likeli
 | Where | C | Rule | Fortran |
 |---|---|---|---|
 | Q8_0 activation quantization (`ggml-quants.c:273-296`) | `roundf` | ties away from zero | `nint(x)` |
-| Q8_K activation quantization (`nearest_int`, `ggml-quants.c:630-635`) | add $`1.5\cdot2^{23}`$, subtract | ties to even (current rounding mode) | `ieee_rint(x)` from `ieee_arithmetic` |
+| Q8_K activation quantization (`nearest_int`, `ggml-quants.c:630-635`) | add $`1.5\cdot2^{23}`$, subtract | ties to even (current rounding mode) | `transfer(bias + x, 0_int32) - bias_bits` (checked against `ieee_rint`) |
 | Q4_0 and Q4_K weight *encoding* (`ggml-quants.c:138`) | `(int8_t)(x + 8.5f)` | truncation of a positive value: round half up | not needed by the engine |
 
 Checked (gfortran 14.2): `nint(2.5)`$`=3`$, `nint(-2.5)`$`=-3`$, `nint(0.5)`$`=1`$; `ieee_rint(2.5)`$`=2`$, `ieee_rint(3.5)`$`=4`$, `ieee_rint(-2.5)`$`=-2`$. The magic-number trick is exact for $`\lvert x\rvert < 2^{22}`$, which covers $`127\cdot\lvert x\rvert/\max\lvert x\rvert`$.

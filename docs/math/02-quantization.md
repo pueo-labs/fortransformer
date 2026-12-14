@@ -56,7 +56,22 @@ Weights multiply an activation that llama.cpp first converts to the weight's `ve
 
 **Q8_0** (`ggml-quants.c:273-296`), per block of 32: $`a=\max\lvert x_i\rvert`$, $`d = a/127`$ in float, $`\mathrm{id} = 1/d`$ (zero if $`d=0`$), $`q_i = \mathrm{roundf}(x_i\cdot\mathrm{id})`$, and $`d`$ stored as binary16. Fortran: `nint(x(i) * id)`; the scale is stored through the encoder of [section 1.5](01-numbers.md#15-binary16-and-bfloat16). This matches the R2 generic build bit for bit; native x86 AVX/AVX2 (`arch/x86/quants.c:330-346`: `id = 127/amax`, ties to even) and ARM NEON (`arch/arm/quants.c:63-72`: `id = 1/d`, ties to even) differ on exact ties (~0.006% to 0.007% of random Gaussian blocks), so T2/T3 checks against native builds expect occasional one-step differences.
 
-**Q8_K** (`ggml-quants.c:2784-2815`), per block of 256: let $`x_m`$ be the element of largest magnitude (signed), $`\mathrm{iscale} = -127/x_m`$, $`q_i = \min(127, \mathrm{nint_{even}}(\mathrm{iscale}\cdot x_i))`$, $`d = 1/\mathrm{iscale}`$ (stored as float, not binary16), and $`\mathrm{bsums}_j = \sum_{i\in\text{group }j}q_i`$ for 16 groups of 16. Fortran: `int(ieee_rint(iscale * x(i)))`. The sign convention ($`x_m`$ signed, so the extreme element maps to exactly $`-127`$) and the tie rule differ from Q8_0.
+**Q8_K** (`ggml-quants.c:2784-2815`), per block of 256: let $`x_m`$ be the element of largest magnitude (signed), $`\mathrm{iscale} = -127/x_m`$, $`q_i = \min(127, \mathrm{nint_{even}}(\mathrm{iscale}\cdot x_i))`$, $`d = 1/\mathrm{iscale}`$ (stored as float, not binary16), and $`\mathrm{bsums}_j = \sum_{i\in\text{group }j}q_i`$ for 16 groups of 16. Both activation paths use `ft_quantize_q8_k_block`. The sign convention ($`x_m`$ signed, so the extreme element maps to exactly $`-127`$) and the tie rule differ from Q8_0.
+
+First clamp the binary32 product to [-128,127]. Adding the result to
+`bias = 1.5 * 2**23` keeps the sum in [2^23,2^24), where adjacent
+binary32 values are exactly one apart. The bias is even. In nearest
+mode the addition therefore rounds half steps to the even integer.
+Subtract the integer encoding of the bias from the encoding of the
+sum to recover that signed integer. The product must round separately
+before the addition. Avoid reassociation and contraction. The test
+oracle still uses `ieee_rint`.
+
+An extreme of magnitude at most `31.75 * tiny(1.0_real32)` would require
+a reciprocal scale of magnitude at least 2^128. Emit a zero block there
+and for a nonfinite extreme. Individual nonfinite lanes map to zero.
+Tests include both neighbors of signed half steps and the first usable
+magnitude above the cutoff, with an overflow flag check.
 
 **Oracle (T0).** `d` bits, every `q`, and every `bsums` equal the reference quantizer's output on captured activation rows. Synthetic rows: exact $`.5`$ products on both sides of zero, ties for the maximum magnitude, an all-zero block, a block dominated by negative values (Q8_K sign), and a block with $`d`$ a binary16 subnormal.
 
