@@ -28,6 +28,7 @@ program test_kquants
   implicit none
 
   call test_q8_k_ties_to_even_and_bsums()
+  call test_q8_k_rounding_boundaries()
   call test_kquant_dots_vs_dequant_f64()
   call test_q6_k_extreme_signed_scales()
   call test_q4_k_m_and_q5_k_end_to_end()
@@ -92,6 +93,59 @@ contains
     if (transfer(sc(1), 0_int32) /= transfer(-1.0_real32, 0_int32)) error stop "FAIL: Q8_K signed d=-1"
     if (q(1) /= -127_int8 .or. q(2) /= 10_int8) error stop "FAIL: Q8_K sign convention"
   end subroutine test_q8_k_ties_to_even_and_bsums
+
+  ! Compare against the original IEEE intrinsic, independent of either production path.
+  subroutine test_q8_k_rounding_boundaries()
+    use, intrinsic :: ieee_arithmetic, only: ieee_rint
+    use, intrinsic :: ieee_exceptions, only: ieee_overflow, ieee_get_flag, ieee_set_flag
+    real(real32) :: x(FT_QK_K), sc(1), midpoint, inv, cutoff, scaled
+    integer(int8) :: q(FT_QK_K)
+    integer(int32) :: bs(16), expected(FT_QK_K)
+    integer :: side, k, g, trial
+    logical :: raised
+
+    do trial = 1, 5
+      select case (trial)
+      case (1:3)
+        x(1) = -127.0_real32
+        side = trial - 2
+        do k = 2, FT_QK_K
+          midpoint = real(k - 129, real32) + 0.5_real32
+          x(k) = midpoint
+          if (side /= 0) x(k) = nearest(midpoint, real(side,real32))
+        end do
+        x(FT_QK_K) = 127.0_real32
+      case (4:5)
+        do k = 1, FT_QK_K
+          x(k) = real(mod(113*k, 317) - 158,real32) / 51.0_real32
+        end do
+        x(1) = merge(3.7_real32, -4.625_real32, trial == 4)
+      end select
+      inv = -127.0_real32 / x(1)
+      call ft_quantize_q8_k_ref(x, FT_QK_K, sc, q, bs)
+      if (transfer(sc(1),0_int32) /= transfer(1.0_real32/inv,0_int32)) error stop "Q8_K signed scale"
+      do k = 1, FT_QK_K
+        scaled = inv * x(k)
+        expected(k) = int(ieee_rint(scaled),int32)
+      end do
+      if (any(int(q,int32) /= expected)) error stop "Q8_K IEEE rounding mismatch"
+      do g = 1, 16
+        if (bs(g) /= sum(expected(16*g-15:16*g))) error stop "Q8_K rounded group sum"
+      end do
+    end do
+
+    ! Exactly 2**128 cannot be represented. One step above the cutoff
+    ! has a representable reciprocal and must retain the signed extreme.
+    cutoff = 31.75_real32 * tiny(1.0_real32)
+    call ieee_set_flag(ieee_overflow, .false.)
+    x = cutoff
+    call ft_quantize_q8_k_ref(x, FT_QK_K, sc, q, bs)
+    if (transfer(sc(1),0_int32) /= 0 .or. any(q /= 0) .or. any(bs /= 0)) error stop "Q8_K scale overflow guard"
+    x = nearest(cutoff, 1.0_real32)
+    call ft_quantize_q8_k_ref(x, FT_QK_K, sc, q, bs)
+    call ieee_get_flag(ieee_overflow, raised)
+    if (raised .or. sc(1) >= 0.0_real32 .or. any(q /= -127_int8)) error stop "Q8_K finite boundary"
+  end subroutine test_q8_k_rounding_boundaries
 
   !> Verify Q4_K, Q5_K, and Q6_K fused 8-lane K6 dots match independent real64
   !> dequantized dot products on 512-element (2-superblock) rows, LE == BE.

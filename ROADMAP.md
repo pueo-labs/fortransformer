@@ -323,6 +323,12 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - Print unusually large benchmark rates and spreads in scientific notation within the existing table width.
 - Verify the 1.0.2 distribution, pin the [named source digest](packaging/README.md#upstream-package-manager-recipes) and test a fresh Git dependency. Keep downstream registry publication separate (#35).
 
+## Wave 33. CPU inference and local numerical tools
+
+- Share Q8_K activation rounding, check representable boundaries and compare complete logits before and after optimization on two Q4_K_M models.
+- [Measure native CPU inference](docs/inference-comparison.md) against llama.cpp and test a bounded one-token router over an in-memory Fortran array.
+- Follow up on [LFortran HIP compatibility](https://github.com/pueo-labs/fortransformer/issues/92) and [matched service and routing trials](https://github.com/pueo-labs/fortransformer/issues/93).
+
 ## Open items
 
 - **[Qwen4-35B-A3B text inference](https://github.com/pueo-labs/fortransformer/issues/89)** needs a dedicated `qwen4exp` model contract, recurrent and sparse attention checks, and a measured comparison on the same weights. The inspector can already enumerate this GGUF.

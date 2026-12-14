@@ -4,13 +4,13 @@
 !>   - Raw byte storage with explicit offset arithmetic (no sequence derived types).
 !>   - Explicit sequential loops only (zero matmul/dot_product/sum intrinsics).
 !>   - Q8_K activation quantization: ggml-quants.c:2784-2815, signed extreme x_m,
-!>     ieee_rint (ties-to-even), binary32 scale d, 16 int32 bsums of 16 quants.
+!>     binary32 rounding (ties-to-even), binary32 scale d, 16 int32 bsums of 16 quants.
 !>   - Exact 8-lane int32 accumulators (all lanes < 2**24, exact in binary32) and
 !>     exact float-step order from Issue #21 (quants.c:735-940):
 !>       per superblock: sums(l) += d * aux32(l); sumf -= dmin * sumi
 !>       after last superblock: sumf += sums(0..7) in ascending lane order.
 module ft_kquants_ref
-  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite, ieee_rint
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use ft_kinds, only: int8, int32, int64, real32
   use ft_bytes, only: ft_i8_from_u8
   use ft_f16, only: ft_f16_decode_bytes, ft_f16_encode_bytes
@@ -19,7 +19,7 @@ module ft_kquants_ref
 
   public :: FT_QK_K, FT_Q4_K_BYTES, FT_Q5_K_BYTES, FT_Q6_K_BYTES
   public :: ft_get_scale_min_k4
-  public :: ft_quantize_q8_k_ref
+  public :: ft_quantize_q8_k_ref, ft_quantize_q8_k_block
   public :: ft_dequant_q4_k_row_ref, ft_dequant_q5_k_row_ref, ft_dequant_q6_k_row_ref
   public :: ft_pack_q4_k_block_ref, ft_pack_q5_k_block_ref, ft_pack_q6_k_block_ref
   public :: ft_vec_dot_q4_k_q8_k_ref, ft_vec_dot_q5_k_q8_k_ref, ft_vec_dot_q6_k_q8_k_ref
@@ -64,9 +64,8 @@ contains
     real(real32), contiguous, intent(out) :: q_scales(:)
     integer(int8), contiguous, intent(out) :: q_vals(:)
     integer(int32), contiguous, intent(out) :: q_bsums(:)
-    integer :: n_sb, b, k, g, base, bs_base, j
-    integer(int32) :: iv, gsum
-    real(real32) :: amax, xm, av, iscale
+    integer :: n_sb, b, k, base, bs_base
+    real(real32) :: amax, xm, av
 
     n_sb = n_elem / FT_QK_K
     do b = 1, n_sb
@@ -82,39 +81,52 @@ contains
         end if
       end do
 
-      if (.not. (amax > 0.0_real32 .and. ieee_is_finite(amax))) then
-        q_scales(b) = 0.0_real32
-        do k = 1, FT_QK_K
-          q_vals(base + k) = 0_int8
-        end do
-        do g = 1, 16
-          q_bsums(bs_base + g) = 0_int32
-        end do
-        cycle
-      end if
-
-      iscale = -127.0_real32 / xm
-      q_scales(b) = 1.0_real32 / iscale
-      do k = 1, FT_QK_K
-        if (ieee_is_finite(x(base + k))) then
-          iv = int(ieee_rint(iscale * x(base + k)), int32)
-          if (iv < -128_int32) iv = -128_int32
-          if (iv > 127_int32) iv = 127_int32
-          q_vals(base + k) = int(iv, int8)
-        else
-          q_vals(base + k) = 0_int8
-        end if
-      end do
-
-      do g = 1, 16
-        gsum = 0_int32
-        do j = 1, 16
-          gsum = gsum + int(q_vals(base + (g - 1) * 16 + j), int32)
-        end do
-        q_bsums(bs_base + g) = gsum
-      end do
+      call ft_quantize_q8_k_block(x(base+1:base+FT_QK_K), xm, q_scales(b), &
+                                q_vals(base+1:base+FT_QK_K), q_bsums(bs_base+1:bs_base+16))
     end do
   end subroutine ft_quantize_q8_k_ref
+
+  !> Finish a Q8_K block after selecting the first signed extreme xm.
+  !> The reference and fused RMSNorm paths must use the same scale and rounding.
+  pure subroutine ft_quantize_q8_k_block(x, xm, scale, q, bsums)
+    real(real32), intent(in) :: x(FT_QK_K), xm
+    real(real32), intent(out) :: scale
+    integer(int8), intent(out) :: q(FT_QK_K)
+    integer(int32), intent(out) :: bsums(16)
+    real(real32), parameter :: bias = 1.5_real32 * 2.0_real32**23
+    integer(int32), parameter :: bias_bits = transfer(bias, 0_int32)
+    real(real32) :: iscale, scaled
+    integer :: k, g, j
+    integer(int32) :: iv, gsum
+
+    ! At or below 127 * 2**(-128), -127/xm overflows binary32.
+    if (abs(xm) <= 31.75_real32 * tiny(1.0_real32) .or. .not. ieee_is_finite(xm)) then
+      scale = 0.0_real32
+      q = 0_int8
+      bsums = 0_int32
+      return
+    end if
+    iscale = -127.0_real32 / xm
+    scale = 1.0_real32 / iscale
+    do g = 1, 16
+      gsum = 0_int32
+      do j = 1, 16
+        k = (g - 1) * 16 + j
+        iv = 0_int32
+        if (ieee_is_finite(x(k))) then
+          ! Clamp the rounded product before adding the bias. Throughout
+          ! [bias-128,bias+127] adjacent binary32 encodings are one unit
+          ! apart. The addition rounds in the active mode, including ties
+          ! to even under round-to-nearest. Subtract the encoding of zero.
+          scaled = max(-128.0_real32, min(127.0_real32, iscale * x(k)))
+          iv = transfer(bias + scaled, 0_int32) - bias_bits
+        end if
+        q(k) = int(iv, int8)
+        gsum = gsum + iv
+      end do
+      bsums(g) = gsum
+    end do
+  end subroutine ft_quantize_q8_k_block
 
   !> K2: Decode one Q4_K row (multiple of 256 elements) from raw bytes at 1-based row_off.
   pure subroutine ft_dequant_q4_k_row_ref(out, raw, row_off, n_elem, is_le)

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Accelerate Q8_K activation conversion and prevent reciprocal overflow
+  for tiny blocks. Fused normalization and reference conversion now
+  share the same cutoff. Extremely small inputs may change results.
+- Add a [numerical tool example](example/route_numerics.f90) and
+  [native CPU measurements](docs/inference-comparison.md).
+
 - Display large token rates and standard deviations in scientific notation
   when fixed decimals would overflow a benchmark column.
 

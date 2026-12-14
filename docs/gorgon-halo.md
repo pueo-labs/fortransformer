@@ -12,6 +12,11 @@ llama.cpp HIP at 22.25. Use the CPU build here for interactive Fortran
 inference. Mandatory offload and traces confirm that GPU kernels execute.
 The runtime requests substantial copies on every decode step.
 
+The tables below preserve the original measurements. For newer Q4_K_M
+CPU results, see the [native CPU comparison](inference-comparison.md).
+It measures a revised Q8_K activation kernel against CPU-only llama.cpp.
+The HIP and Q8_0 rows below remain separate experiments.
+
 ## December model baseline
 
 [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) is from the

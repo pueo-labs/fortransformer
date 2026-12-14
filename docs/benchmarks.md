@@ -18,6 +18,8 @@ On main, large token rates or standard deviations switch to scientific notation 
 
 The [December 2026 comparison](gorgon-halo.md) separates the Qwen4-35B-A3B server baseline from matched Fortran and llama.cpp runs on supported architectures. It includes hashes, timing spread, first divergences and transfer counts.
 
+The [native CPU comparison](inference-comparison.md) measures the revised Q8_K conversion on two Q4_K_M models, including a 128-step run and a numerical tool example.
+
 ## 1. Measurement rules (K18, docs/math/05-cost.md)
 
 1. **No speed number without parity status:** `ft_bench_print_table` rejects any row whose `parity_status` is empty, and `fortransformer bench --compare` computes live full-vocabulary `max|dlogit|`, `RMS(dlogit)`, `1 - cos(u,v)`, `KL(p_ref || p_test)`, and `top-1` margin for the last prompt position. Uncompared rows, including decode, say `not checked`. Treat the older screenshots as historical, not as evidence of measured parity.
