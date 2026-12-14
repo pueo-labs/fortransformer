@@ -5,8 +5,8 @@ schema_version: 1
 
 context:
   name: fortransformer
-  version: "1.0.0"
-  tag: "v1.0.0"
+  version: "1.0.1"
+  tag: "v1.0.1"
 
 package:
   name: ${{ name|lower }}
@@ -14,7 +14,7 @@ package:
 
 source:
   url: https://github.com/pueo-labs/fortransformer/releases/download/${{ tag }}/fortransformer-source.tar.gz
-  sha256: 555ed6fbff6d1b6de037ebcd3246247744e1045129618360a9e3f4dbb8ff6791
+  sha256: bf4069e350cad1d1e777a28b4b89cee27a2eaa718ab3c695bbc7abbc6c794227
 
 build:
   number: 0

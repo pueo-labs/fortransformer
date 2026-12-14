@@ -306,6 +306,12 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - Preserve the caller's IEEE environment while reporting calculator overflow, including nonfinite intermediates (#85).
 - Build with the activated conda compiler and verify the installed library with an independent Fortran consumer (#35).
 
+## Wave 30. Verify the published 1.0.1 archives
+
+- Compare every source file with the tag, check all six downloads against the release digests, and run the Windows and Linux binaries on the same real fixture.
+- Rebuild the named source, test installed modules and the public Git dependency, and refresh the [downstream recipes and verification results](packaging/README.md#upstream-package-manager-recipes) (#35).
+- Build the Linux conda package directly from the published archive. Keep Homebrew audit and external registry acceptance separate from local package checks.
+
 ## Open items
 
 - **NVIDIA DGX Spark (GB10, `cc121`) unified-memory run ([#13](https://github.com/pueo-labs/fortransformer/issues/13)):** Full-engine RTX 4090 (`cc89`) GPU validation is complete (`nvfortran 26.11-0`, CUDA `13.4`, all 11 GGUFs + `nsys`); an optional GB10 unified-memory (`-gpu=cc121,mem:unified`) run remains open to eliminate discrete-GPU PCIe decode transfers.

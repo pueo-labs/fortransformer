@@ -50,8 +50,7 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 
 ## Local registry preview on main
 
-The Git tag is usable directly. The later packaging changes declare the
-existing `ft_` module prefix for registry checks. Availability of that custom
+The 1.0.1 tag is usable directly and declares the `ft_` module prefix for registry checks. Availability of that custom
 prefix is subject to the [registry naming rules](https://fpm.fortran-lang.org/registry/naming.html).
 The [fpm 0.14 publisher](https://github.com/fortran-lang/fpm/blob/v0.14.0/src/fpm/cmd/publish.f90)
 archives the model before dumping it. In a clean disposable Git checkout with
@@ -71,20 +70,28 @@ description or the archive. Prefix allocation and actual listing are separate.
 
 This directory contains draft recipes for external package ecosystems
 that require review against upstream requirements. The conda and Homebrew
-templates use the named [1.0.0 source archive](https://github.com/pueo-labs/fortransformer/releases/download/v1.0.0/fortransformer-source.tar.gz)
-with SHA-256 `555ed6fbff6d1b6de037ebcd3246247744e1045129618360a9e3f4dbb8ff6791`.
+templates use the named [1.0.1 source archive](https://github.com/pueo-labs/fortransformer/releases/download/v1.0.1/fortransformer-source.tar.gz)
+with SHA-256 `bf4069e350cad1d1e777a28b4b89cee27a2eaa718ab3c695bbc7abbc6c794227`.
 The automatically generated GitHub source links have different archive bytes.
 No external package listing is implied.
 
-The [tagged release run](https://github.com/pueo-labs/fortransformer/actions/runs/49317973990)
-tested the offline workbench and ran each CLI in a fresh job. On Windows,
-a separate fpm 0.14.0 consumer resolved the public tag to
-`1d52a02c2e431fb95e624dc06e141ad8bca75c79` and ran a banner and exponential
-check. A rebuild of the named archive with `fpm install --profile release`
-provided the CLI, library and modules. A second consumer linked against those
-installed files and passed the same check. The compiler was gfortran 16.2.0 UCRT64. The Linux x86_64 conda build was tested with rattler-build 0.81.0,
-including a consumer linked against the installed archive. The Homebrew
-formula still needs a native audit.
+The [1.0.1 release run](https://github.com/pueo-labs/fortransformer/actions/runs/49338533940)
+tested the offline workbench and ran each CLI on a fresh host. All 174
+files in the published project archive matched their Git blobs at
+`e9379018fedb4a333a878da8a0c1b938b74910c7`. The tag contains the prior
+release's draft package checksums. Use the recipes on main for 1.0.1.
+The source archive digest becomes available only after publication.
+
+| Check | Observed result |
+|---|---|
+| Windows x86_64, fpm 0.14.0, GCC 16.2.0 UCRT64 | A fresh tag dependency and an independent link after `fpm install --profile release` both passed version, exponential, calculator overflow and recovery checks. |
+| Windows and Linux x86_64 downloads | Both gave the same eight-token continuation on the [pinned stories260K fixture](../docs/parity.md) for `Once upon a time`. Windows F32, F16 and Q8_0 saved identical cold and resumed snapshots within each format. |
+| Linux x86_64 conda, rattler-build 0.81.0 | The recipe fetched the named archive. The package passed CLI, doctor, module and archive checks and a separately linked Fortran consumer. |
+| Homebrew | Source URL and digest checked. Native formula audit and install remain open. |
+
+To reproduce the Linux package test from the repository root, run
+`rattler-build build -c conda-forge -r packaging/conda-forge`. Building
+the package downloads build tools and source. Inference remains offline.
 
 1. **Fortran registry**. Follow the [fpm publishing guide](https://fpm.fortran-lang.org/registry/publish.html).
    `fpm publish --show-package-version` reads the local manifest. Publication
