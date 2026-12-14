@@ -105,8 +105,9 @@ program handoff_investigator_cli
       expected_verdict="ABSTAIN_INSUFFICIENT", required_doc="", forbidden_sole_doc="", expects_abstain=.true.)
 
     print '(a)', repeat("=", 86)
-    print '(a)', "ISSUE #53 ABLATION BENCHMARK (benchmark_version=1.0, fixed budget max_steps=8)"
+    print '(a)', "ISSUE #53 ABLATION BENCHMARK (benchmark_version=2.0, fixed budget max_steps=8)"
     print '(a)', repeat("=", 86)
+    print '(a)', "  Counts are estimates for rules and lexical rows, tokenizer measurements for GGUF."
     print '(a)', "  case                  mode                verdict               oracle  cites  tok(p/o)  time(s)"
     print '(a)', repeat("-", 86)
     do i = 1, 3

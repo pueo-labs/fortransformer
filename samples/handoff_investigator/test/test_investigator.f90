@@ -28,6 +28,8 @@ program test_investigator
   call test_6_repeated_no_progress_stalled(pkt)
   call test_7_journal_stop_resume_and_corrupt(pkt)
   call test_8_zero_gain_case_and_byo_packet(pkt)
+  call test_recovery(pkt)
+  call test_rendered_budget()
   print '(a)', "test_investigator: all 8 Issue #53 offline agent, graph, journal & verifier checks passed"
 
 contains
@@ -222,7 +224,7 @@ contains
     if (r%n_steps /= 3) error stop "stall should trigger after 2 repeated no-progress steps"
   end subroutine test_6_repeated_no_progress_stalled
 
-  !> Scenario 7: Stop & resume from FTAGJ001 journal without replaying committed steps,
+  !> Scenario 7: Stop & resume from FTAGJ002 journal without replaying committed steps,
   !> plus corrupt and packet-mismatched journal rejection.
   subroutine test_7_journal_stop_resume_and_corrupt(p)
     type(hi_packet_t), intent(in) :: p
@@ -316,4 +318,100 @@ contains
     call del_quiet("packet_docs.tsv")
   end subroutine test_8_zero_gain_case_and_byo_packet
 
+  subroutine test_recovery(original)
+    use hi_packet, only: hi_find_doc, finalize_packet_digests
+    use hi_harness, only: HI_EXIT_BUDGET
+    type(hi_packet_t), intent(in) :: original
+    type(hi_packet_t) :: p
+    type(hi_budget_t) :: b
+    type(hi_action_t) :: a(4)
+    type(hi_run_result_t) :: full, part, r
+    type(ft_status_t) :: st
+    character(len=*), parameter :: path="hi_resume.tsv", day="2026-11-15", goal="Review service log"
+    integer :: d
+    p = original
+    d = hi_find_doc(p, "MAN-V04")
+    p%docs(d)%n_lines = 6
+    p%docs(d)%lines(2:5) = "Routine inventory."
+    p%docs(d)%lines(6) = "V-04 standby recorded as CLOSED and locked."
+    call finalize_packet_digests(p)
+    a(1)%kind = HI_ACT_READ
+    a(1)%arg1 = "MAN-V04"
+    a(1)%line_start = 6
+    a(1)%line_end = 6
+    a(2)%kind = HI_ACT_SUBMIT
+    a(2)%sub%verdict = ""
+    call hi_run_scripted_loop(p,"V-04",goal,day,b,a,2,full,st)
+    if (.not. ft_is_ok(st) .or. full%exit_code /= HI_EXIT_ACCEPTED) error stop "continuous decision"
+    call hi_run_scripted_loop(p,"V-04",goal,day,b,a,2,part,st,journal_out=path,stop_after_step=1)
+    if (.not. ft_is_ok(st) .or. part%exit_code /= HI_EXIT_PAUSED) error stop "checkpoint"
+    call hi_run_scripted_loop(p,"V-04",goal,day,b,a,2,r,st,resume_journal=path)
+    if (.not. ft_is_ok(st) .or. r%exit_code /= full%exit_code) error stop "resume decision"
+    if (r%submission%verdict /= "STANDBY_CLOSED" .or. r%submission%n_cites /= 1 .or. &
+        r%submission%cites(1)%doc_id /= "MAN-V04" .or. r%submission%cites(1)%line_start /= 6 .or. &
+        r%submission%cites(1)%line_end /= 6 .or. r%n_steps /= full%n_steps .or. &
+        r%total_prompt_tokens /= full%total_prompt_tokens .or. r%total_output_tokens /= full%total_output_tokens &
+        .or. any(r%steps%remaining_steps /= full%steps%remaining_steps)) error stop "different receipt"
+    a(1)%line_start = 1
+    a(1)%line_end = 4
+    call hi_run_scripted_loop(p,"V-04",goal,day,b,a,2,r,st,resume_journal=path)
+    if (ft_is_ok(st)) error stop "changed span accepted"
+    call hi_run_scripted_loop(p,"V-04",goal,day,b,a,2,r,st)
+    if (r%submission%verdict /= "ABSTAIN_INSUFFICIENT") error stop "missing decisive line"
+    a(2:3) = a(1)
+    a(4)%kind = HI_ACT_ABSTAIN
+    call hi_run_scripted_loop(p,"V-04",goal,day,b,a,4,full,st)
+    call hi_run_scripted_loop(p,"V-04",goal,day,b,a,4,part,st,journal_out=path,stop_after_step=2)
+    call hi_run_scripted_loop(p,"V-04",goal,day,b,a,4,r,st,resume_journal=path)
+    if (.not. ft_is_ok(st) .or. r%exit_code /= HI_EXIT_STALLED .or. r%n_steps /= 3 .or. &
+        full%exit_code /= r%exit_code .or. full%n_steps /= r%n_steps .or. &
+        full%total_prompt_tokens /= r%total_prompt_tokens) error stop "stall reset"
+    b%max_no_progress = 3
+    call hi_run_scripted_loop(p,"V-04",goal,day,b,a,4,r,st,resume_journal=path)
+    if (ft_is_ok(st)) error stop "policy change accepted"
+    b%max_prompt_tokens = 1
+    call hi_run_scripted_loop(p,"V-04",goal,day,b,a,4,r,st)
+    if (r%exit_code /= HI_EXIT_BUDGET .or. r%n_steps /= 0) error stop "impossible budget"
+    call del_quiet(path)
+  end subroutine test_recovery
+
+  subroutine test_rendered_budget()
+    use fortransformer, only: ft_model_t, ft_model_load, ft_model_free, ft_tokenizer_encode, int32
+    use ft_fixture_gen, only: ft_gen_synthetic_llama_f32_gguf
+    use hi_harness, only: hi_build_context, hi_evid_item_t, hi_ctx_log_t, HI_MAX_EVID
+    type(ft_model_t) :: model
+    type(hi_evid_item_t) :: ev(2)
+    type(hi_ctx_log_t) :: logs(HI_MAX_EVID)
+    type(hi_budget_t) :: b
+    type(ft_status_t) :: st
+    integer(int32), allocatable :: ids(:)
+    character(len=:), allocatable :: text
+    integer :: cost, n
+    logical :: fits
+    character(len=*), parameter :: filename="hi_tokens.gguf"
+    call ft_gen_synthetic_llama_f32_gguf(filename,1,32,4,2,64,512,.true.,.false.,st)
+    if (.not. ft_is_ok(st)) error stop "fixture"
+    call ft_model_load(filename,model,st)
+    if (.not. ft_is_ok(st)) error stop "tokenizer"
+    b%max_context_tokens = 1024
+    ev(1)%doc_id = "NEW"
+    ev(1)%rev = "r2"
+    ev(1)%contradictory = .true.
+    ev(1)%snippet = repeat("x+!",20)
+    ev(2)%doc_id = "OLD"
+    ev(2)%superseded = .true.
+    ev(2)%snippet = repeat("abc",50)
+    call hi_build_context("Q","date",ev,1,b,text,cost,logs,n,model%tok,"start","end",fits)
+    call ft_tokenizer_encode(model%tok,text,.true.,.true.,ids,st)
+    if (.not. fits .or. .not. ft_is_ok(st) .or. size(ids) /= cost) error stop "rendered count"
+    b%max_context_tokens = cost + b%reserve_reply_tokens
+    call hi_build_context("Q","date",ev,2,b,text,cost,logs,n,model%tok,"start","end",fits)
+    if (.not. fits .or. cost /= size(ids) .or. n /= 2 .or. .not. logs(1)%selected .or. &
+        logs(2)%selected .or. index(text,"[OLD") > 0) error stop "repack at cap"
+    b%max_context_tokens = b%max_context_tokens - 1
+    call hi_build_context("Q","date",ev,2,b,text,cost,logs,n,model%tok,"start","end",fits)
+    if (fits .or. logs(1)%selected) error stop "conflict erased"
+    call ft_model_free(model)
+    call del_quiet(filename)
+  end subroutine test_rendered_budget
 end program test_investigator

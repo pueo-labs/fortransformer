@@ -94,6 +94,7 @@ program test_language_rule
     call check_file("test/test_security_fuzz.f90", "src", violations, files_checked)
     call check_file("test/test_wave15_perf.f90", "src", violations, files_checked)
     call check_file("test/test_wave16_pqc_sci.f90", "src", violations, files_checked)
+    call check_file("test/test_slh_acvp.f90", "src", violations, files_checked)
     call check_file("test/test_wave17_llama_utils.f90", "src", violations, files_checked)
     call check_file("test/test_wave18_hardening_roadmap.f90", "src", violations, files_checked)
     call check_file("test/test_ui.f90", "src", violations, files_checked)
