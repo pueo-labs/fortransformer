@@ -11,7 +11,7 @@ conversion used by K-quant weights. It does not accelerate Q8_0 weights.
 | Existing numerical Fortran application, local arrays, fixed menu of read-only tools | Embed fortransformer. Test the tool selection and the numerical result independently. If the caller already knows the operation, call the routine directly. |
 | Single CPU stream, supported small Q4_K_M model, little new context | Try the native host build. Sustained decode was close to CPU llama.cpp on MCP Dispatch. Measure the actual prompts. |
 | Large fresh prompts or maximum Radeon throughput | Start with llama.cpp. Its CPU prompt processing won at 64 tokens on both models. Its HIP path also leads the [earlier Radeon trials](gorgon-halo.md#matched-fortran-and-llamacpp-runs). |
-| Qwen4-35B-A3B or managed local service | Use a runtime with the required model and API. [Native Qwen4](https://github.com/pueo-labs/fortransformer/issues/89) is open. A [matched Ollama comparison](https://github.com/pueo-labs/fortransformer/issues/93) is pending. |
+| Qwen4-35B-A3B or managed local service | Use a runtime with the required model and API. [Native Qwen4](https://github.com/pueo-labs/fortransformer/issues/89) is open. See the [matched llama.cpp and Ollama trial](runtime-trial.md) for measured CPU service performance and wrong calls on MCP Dispatch. |
 
 ## Routing over a resident array
 
