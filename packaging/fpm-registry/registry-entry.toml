@@ -5,4 +5,5 @@
 [fortransformer]
 "1.0.0" = {git="https://github.com/pueo-labs/fortransformer", tag="v1.0.0"}
 "1.0.1" = {git="https://github.com/pueo-labs/fortransformer", tag="v1.0.1"}
+"1.0.2" = {git="https://github.com/pueo-labs/fortransformer", tag="v1.0.2"}
 "latest" = {git="https://github.com/pueo-labs/fortransformer"}

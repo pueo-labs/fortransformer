@@ -51,8 +51,10 @@ from the next experiment. Do not compute cross-table speedups.
 
 ## Matched Fortran and llama.cpp runs
 
-The first two GGUFs are **November fine-tunes** on older Qwen3 bases.
-Their release dates describe the tuned weights. Qwen3-8B is a separate
+The first three GGUFs are **November fine-tunes** on older Qwen3 bases.
+The Gyde adapter appeared on 2 November and its merged GGUF on 11 December.
+[Six routing cases](#a-task-check-on-recent-weights) test it on its intended task.
+Qwen3-8B Q8_0 is a separate
 scale control. The small stories fixtures isolate regressions. This shared
 four-word input measures execution and token agreement, not task accuracy.
 
@@ -63,6 +65,7 @@ HIP and R2 refer to the pinned llama.cpp GPU and generic CPU builds.
 
 | Model | Fortran host | Fortran offload | llama.cpp HIP | vs HIP | vs R2 |
 |---|---:|---:|---:|---:|---:|
+| Gyde vehicle complaint triage 8B Q4_K_M | 9.28 ± 0.01 / 7.68 ± 0.02 | 4.107 ± 0.004 / 1.765 ± 0.002 | 113.52 ± 0.30 / 40.15 ± 0.06 | 1 | 9 |
 | Lovecraft 0.6B Q4_K_M | 60.50 ± 0.38 / 50.34 ± 0.17 | 12.24 ± 0.03 / 5.95 ± 0.03 | 446.41 ± 8.67 / 211.83 ± 0.58 | 3 | 3 |
 | MCP Dispatch 1.7B Q4_K_M | 31.03 ± 0.11 / 25.33 ± 0.06 | 9.73 ± 0.07 / 4.76 ± 0.02 | 303.64 ± 3.57 / 128.35 ± 0.28 | 17 | 6 |
 | Qwen3-8B Q8_0 | 24.26 ± 0.03 / 12.97 ± 0.004 | 3.96 ± 0.03 / 1.218 ± 0.003 | 92.84 ± 0.17 / 22.25 ± 0.36 | 17 | 17 |
@@ -70,7 +73,7 @@ HIP and R2 refer to the pinned llama.cpp GPU and generic CPU builds.
 | stories260K F32 | 34352 ± 1391 / 14705 ± 290 | 1707 ± 1253 / 296 ± 271 | 9743 ± 299 / 2970 ± 63 | 17 | 17 |
 | Qwen2.5-0.5B Instruct Q4_K_M | 73.92 ± 0.28 / 63.13 ± 0.07 | 23.33 ± 0.24 / 8.60 ± 0.03 | 587.82 ± 3.28 / 283.61 ± 0.80 | 17 | 17 |
 
-The Fortran builds produced the same 17 greedy IDs on all six rows.
+The Fortran builds produced the same 17 greedy IDs on all seven rows.
 For llama.cpp, re-tokenize the original prompt concatenated with the
 raw continuation and check the entire prompt prefix and length before
 comparing. These are reconstructed IDs. Avoid prompt-cache options that
@@ -88,6 +91,7 @@ errors agreed to the precision shown. KL uses `D_KL(R2 || Fortran)` in nats.
 
 | Model | Vocabulary | Host max error | Device max error | Device limit (rounded) | Device KL |
 |---|---:|---:|---:|---:|---:|
+| Gyde 8B | 151936 | 0.868522 | 0.868522 | 1.73704 | 0.00215809 |
 | Lovecraft | 151936 | 0.672135 | 0.672135 | 1.34427 | 0.00288620 |
 | MCP Dispatch | 151936 | 1.392982 | 1.392982 | 2.78596 | 0.0109375 |
 | Qwen3-8B | 151936 | 0.248660 | 0.248660 | 0.49732 | 0.000243229 |
@@ -95,6 +99,11 @@ errors agreed to the precision shown. KL uses `D_KL(R2 || Fortran)` in nats.
 | stories260K | 512 | 4.76837e-6 | 4.76837e-6 | 9.53674e-6 | 9.47090e-15 |
 | Qwen2.5 | 151936 | 0.521137 | 0.521137 | 1.04227 | 0.00190899 |
 
+- Gyde 8B diverged from HIP at ID 2 (1052 versus 304). There is no
+  HIP logit dump for that position. Against R2 it first differed at ID 10
+  (10245 versus 572). A fresh prefill of `Once upon a time, there was a young man named Alex who`
+  reproduced the two choices. R2's margin was 0.18067 and the Fortran
+  maximum error was 0.61904. This batched replay meets the tie rule.
 - Lovecraft diverged at generated ID 4, Fortran 2525 versus 1012 on both
   external paths. Replaying the shared prefix `Once upon a time the man had`
   as a single batch gave R2 top two 1012 and 2525, margin 0.12639 and
@@ -105,6 +114,55 @@ errors agreed to the precision shown. KL uses `D_KL(R2 || Fortran)` in nats.
   selected 13638 on both R2 and Fortran. Changing the batch changed the
   result. The streamed divergence remains unclassified. Replaying a
   prefix cannot certify a tie in the original decode.
+
+### A task check on recent weights
+
+[Gyde's 11 December 8B GGUF](https://huggingface.co/Gydeai/vehicle-complaint-triage-us-nhtsa-GGUF/tree/52e4f27be93081d5d9b1eab964895193d1e1af60)
+merges a November complaint classifier into Qwen3-8B. We used six
+synthetic complaints and manually chosen expected labels. No customer
+records were used. The [inputs and replies](gorgon-halo-routing.json)
+preserve formatting, including Markdown fences when returned.
+
+Both Fortran paths and llama.cpp HIP returned byte-identical JSON on
+each case. The rendered prompt token IDs agreed, the model emitted one
+object with just the `component` key, and each value matched the expected
+label. The earlier story prompt shows how choosing a different next token
+can matter in open-ended generation even when a narrow task is stable.
+
+| Case | 8B input tokens | Expected and all three 8B replies | Qwen4 with label list |
+|---|---:|---|---|
+| I turn the steering wheel and hear a loud clunk inside the steering column. | 61 | STEERING | STEERING |
+| The passenger side window will not go up. I can hear the window motor when I press the switch. | 66 | VISIBILITY | ELECTRICAL SYSTEM |
+| Both low beam headlights blink for a minute every time I turn them on at night. | 62 | EXTERIOR LIGHTING | EXTERIOR LIGHTING |
+| The seat belt buckle on the rear bench no longer latches. | 58 | SEAT BELTS | SEAT BELTS |
+| Two of the alloy wheel rims developed cracks in the spokes. | 57 | WHEELS | WHEELS |
+| My driver seat back slips into the reclined position every few days. | 59 | SEATS | SEATS |
+
+**Protocol.** Use the system and user messages on the
+[model card](https://huggingface.co/Gydeai/vehicle-complaint-triage-us-nhtsa-GGUF#use)
+with each synthetic text. Fortran used `run --par --chat chatml --no-think
+--system "$system" --temp 0 --seed 42 --ctx 256 --max-tokens 20 --json`.
+For HIP, render ChatML with an empty thinking block before the answer
+and use the completion command below with `-n 20`. Check the token list
+using `tokenize --special --ids` and `llama-tokenize --ids`. Strip the
+completion CLI's final end-of-text marker and terminal line breaks.
+Leave JSON unconstrained. Parse the entire response before comparing
+keys and exact values.
+
+We also sent the same message contents to the existing Qwen4 server's
+chat endpoint with thinking disabled, temperature zero, seed 42, no
+prompt cache and a 40-token ceiling. With no list, Qwen4 supplied
+descriptive component names outside the required vocabulary. Three
+responses also included Markdown fences. For the second run we appended
+the following instruction using the [published labels](https://huggingface.co/Gydeai/vehicle-complaint-triage-us-nhtsa/blob/main/labels.json).
+
+> Use exactly one of these component labels, preserving capitalization: AIR BAGS, BACK OVER PREVENTION, ELECTRICAL SYSTEM, ENGINE, EXTERIOR LIGHTING, FORWARD COLLISION AVOIDANCE, FUEL/PROPULSION SYSTEM, POWER TRAIN, SEAT BELTS, SEATS, SERVICE BRAKES, STEERING, STRUCTURE, SUSPENSION, VEHICLE SPEED CONTROL, VISIBILITY, WHEELS. Do not include Markdown or commentary.
+
+All six second-run replies used the required schema and a listed label.
+Five matched the expected value. A window motor problem plausibly spans
+both visibility and electrical systems. These cases test the interface
+and prompt sensitivity. They cannot estimate real-world accuracy or rank
+a general model against a specialist trained on this taxonomy.
 
 ### What ran on the GPU
 
@@ -124,13 +182,14 @@ matrix products, fused QKV and gate/up operations and grouped-query
 attention. The 8B trace included 576 calls each to fused QKV, gate/up
 and single-step attention. File reads, tokenization, orchestration,
 sampling and output stayed on the host. HIP verbose controls reported
-7/7, 29/29, 29/29 and 37/37 layers on ROCm for the models below.
+7/7, 29/29, 29/29, 37/37 and 37/37 layers on ROCm for the models below.
 
 | Fortran CLI, 17 IDs | Dispatches incl. init | H2D calls | D2H calls | Logical bytes per decode step |
 |---|---:|---:|---:|---:|
 | stories15M | 546 | 3765 | 3764 | 36,407,776 |
 | Lovecraft | 2482 | 25073 | 20032 | 906,862,240 |
 | MCP Dispatch | 2482 | 25073 | 20032 | 2,331,340,032 |
+| Gyde 8B | 3186 | 32217 | 25736 | 9,520,328,000 |
 | Qwen3-8B | 3186 | 22245 | 22244 | 16,261,309,440 |
 
 Use `rocprofv3 --kernel-trace --memory-copy-trace -f csv --` before
@@ -208,6 +267,8 @@ passed the original bit checks, including `test_par_dc` and `test_kernels_ref`.
 Also run on device were `test_opt_bench`, `test_parity`, `test_moe`,
 `test_wave15_perf`, `test_f16_bf16_kv` and `test_forward`. Coverage of this
 hardware is manual and separate from the default offline CI suite.
+The same eight tests and a synthetic CLI generation also passed on a fresh
+device build from [v1.0.2](https://github.com/pueo-labs/fortransformer/releases/tag/v1.0.2).
 
 ## Model identities
 
@@ -216,6 +277,7 @@ against these SHA-256 digests.
 
 | Model and revision | SHA-256 |
 |---|---|
+| [Gyde vehicle complaint triage](https://huggingface.co/Gydeai/vehicle-complaint-triage-us-nhtsa), [Q4_K_M](https://huggingface.co/Gydeai/vehicle-complaint-triage-us-nhtsa-GGUF/tree/52e4f27be93081d5d9b1eab964895193d1e1af60) | `5a8d4c07643330bbde6643fd1c4940d8b5ba61aa2e49452c7d29030782f25eea` |
 | [Lovecraft](https://huggingface.co/IzonIcty/qwen3-0.6b-lovecraft), [Q4_K_M](https://huggingface.co/mradermacher/qwen3-0.6b-lovecraft-GGUF/tree/393ff64ebbefdf6bb05c0783a9479e95c6e3578e) | `8ee51ed05fd2bb7794c4378ba8a37b411d8f6036c2aa36701cdf7ccf07a93156` |
 | [MCP Dispatch](https://huggingface.co/vivekparikh-ideas/mcp-dispatch-qwen3-1.7b), [Q4_K_M](https://huggingface.co/mradermacher/mcp-dispatch-qwen3-1.7b-GGUF/tree/d116d04007e53bda5b853dd2027210a2c66f7121) | `ac7d14b22b92630f6cfde261490a2109432ccc76e066788650059af3151d77cb` |
 | [Qwen3-8B Q8_0](https://huggingface.co/unsloth/Qwen3-8B-GGUF/tree/a6adef130ffb23ddaf1a62fec9dced968c9bc482) | `0cfbf745760f07a76ddeb358dd025a27f2e11d1ca9c9a4169a373d52990fe86e` |

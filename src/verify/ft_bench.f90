@@ -415,6 +415,7 @@ contains
     integer :: i
     character(len=14) :: lbl_col, tst_col, par_col
     character(len=5) :: pub_tag
+    character(len=16) :: rates
 
     if (n_rows <= 0 .or. size(rows) < n_rows) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "no benchmark rows to print")
@@ -451,8 +452,16 @@ contains
       else
         pub_tag = " [n5]"
       end if
-      write (unit, '(2x,a14,1x,a7,1x,f8.1,a,f6.1,1x,f6.2,1x,f5.1,a,1x,f5.2,1x,a12,a)') &
-        lbl_col, tst_col, rows(i)%mean_tok_s, "+-", rows(i)%stdev_tok_s, &
+      ! Keep the receipt width even on very fast, high-variance fixtures.
+      write (rates, '(f8.1,a,f6.1)') rows(i)%mean_tok_s, "+-", rows(i)%stdev_tok_s
+      if (index(rates, "*") /= 0) then
+        write (rates, '(ss,es7.1e2,a,es7.1e2)') rows(i)%mean_tok_s, "+-", rows(i)%stdev_tok_s
+        if (index(rates, "*") /= 0) then
+          write (rates, '(ss,es7.0e3,a,es7.0e3)') rows(i)%mean_tok_s, "+-", rows(i)%stdev_tok_s
+        end if
+      end if
+      write (unit, '(2x,a14,1x,a7,1x,a16,1x,f6.2,1x,f5.1,a,1x,f5.2,1x,a12,a)') &
+        lbl_col, tst_col, rates, &
         rows(i)%achieved_gb_s, rows(i)%bw_fraction * 100.0_real64, "%", &
         rows(i)%intensity_flop_b, par_col, trim(pub_tag)
     end do

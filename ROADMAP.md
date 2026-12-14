@@ -317,6 +317,12 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - Measure supported models on one machine with host and mandatory device builds, full prompt logits, greedy IDs, trace counts and comparable llama.cpp HIP timings. Keep the [December Qwen4 server baseline](docs/gorgon-halo.md) separate.
 - Correct the softmax tail and guard activation overflow without weakening bit-level tests. Limit benchmark agreement claims to measured positions (#88).
 
+## Wave 32. December 8B task evaluation and release checks
+
+- Run the 11 December 8B Q4_K_M fine-tune on both Fortran paths and llama.cpp HIP. [Record the six routing cases](docs/gorgon-halo.md#a-task-check-on-recent-weights), including the effect of supplying Qwen4 the label list.
+- Print unusually large benchmark rates and spreads in scientific notation within the existing table width.
+- Verify the 1.0.2 distribution, pin the [named source digest](packaging/README.md#upstream-package-manager-recipes) and test a fresh Git dependency. Keep downstream registry publication separate (#35).
+
 ## Open items
 
 - **[Qwen4-35B-A3B text inference](https://github.com/pueo-labs/fortransformer/issues/89)** needs a dedicated `qwen4exp` model contract, recurrent and sparse attention checks, and a measured comparison on the same weights. The inspector can already enumerate this GGUF.

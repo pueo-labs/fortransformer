@@ -1,5 +1,10 @@
 # Release notes
 
+## Unreleased
+
+- Display large token rates and standard deviations in scientific notation
+  when fixed decimals would overflow a benchmark column.
+
 ## 1.0.2
 
 - Benchmark labels describe what was checked. The comparison uses stable
