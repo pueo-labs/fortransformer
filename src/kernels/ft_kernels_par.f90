@@ -883,7 +883,7 @@ contains
         sum_d = sum_d + real(p01 + p23, real64)
       end do
       do t = n4 + 1, n_win
-        v0 = exp(scores_2d(t, h) - vmax)
+        v0 = real(exp(real(scores_2d(t, h) - vmax, real64)), real32)
         probs_2d(t, h) = v0
         sum_d = sum_d + real(v0, real64)
       end do
@@ -967,7 +967,7 @@ contains
         sum_d = sum_d + real(p01 + p23, real64)
       end do
       do t = n4 + 1, n_win
-        v0 = exp(scores_2d(t, h) - vmax)
+        v0 = real(exp(real(scores_2d(t, h) - vmax, real64)), real32)
         probs_2d(t, h) = v0
         sum_d = sum_d + real(v0, real64)
       end do
@@ -1060,7 +1060,7 @@ contains
         sum_d = sum_d + real(p01 + p23, real64)
       end do
       do t = n4 + 1, n_win
-        v0 = exp(scores_2d(t, h) - vmax)
+        v0 = real(exp(real(scores_2d(t, h) - vmax, real64)), real32)
         probs_2d(t, h) = v0
         sum_d = sum_d + real(v0, real64)
       end do
@@ -1146,7 +1146,7 @@ contains
         sum_d = sum_d + real(p01 + p23, real64)
       end do
       do t = n4 + 1, n_win
-        v0 = exp(work_3d(t, h, tb) - vmax)
+        v0 = real(exp(real(work_3d(t, h, tb) - vmax, real64)), real32)
         work_3d(t, h, tb) = v0
         sum_d = sum_d + real(v0, real64)
       end do
@@ -1229,7 +1229,7 @@ contains
         sum_d = sum_d + real(p01 + p23, real64)
       end do
       do t = n4 + 1, n_win
-        v0 = exp(work_3d(t, h, tb) - vmax)
+        v0 = real(exp(real(work_3d(t, h, tb) - vmax, real64)), real32)
         work_3d(t, h, tb) = v0
         sum_d = sum_d + real(v0, real64)
       end do
@@ -1321,7 +1321,7 @@ contains
         sum_d = sum_d + real(p01 + p23, real64)
       end do
       do t = n4 + 1, n_win
-        v0 = exp(work_3d(t, h, tb) - vmax)
+        v0 = real(exp(real(work_3d(t, h, tb) - vmax, real64)), real32)
         work_3d(t, h, tb) = v0
         sum_d = sum_d + real(v0, real64)
       end do
