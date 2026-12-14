@@ -1,6 +1,6 @@
 # Research notes
 
-Updated 14 December 2026. The [three-runtime trial](runtime-trial.md) measures prefix reuse, incorrect tool choices and longer generation. [The CPU comparison and numerical tool experiment](inference-comparison.md) separate local observations from published results.
+Updated 14 December 2026. See [local decision heads](decisions.md#related-systems) for Jev, related projects and the paired trial. The [three-runtime trial](runtime-trial.md) measures prefix reuse, incorrect tool choices and longer generation. [The CPU comparison and numerical tool experiment](inference-comparison.md) separate local observations from published results.
 
 ## 1. Prior art: LLM inference in Fortran
 

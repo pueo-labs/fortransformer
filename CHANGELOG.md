@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add the [local decision model API and batch example](docs/decisions.md). Fit an in-memory classifier over a frozen backbone, compare next-token probabilities and defer uncertain choices.
+
 - Check one [Qwen4 BF16 layout and per-layer embedding lookup](docs/qwen4.md) without loading the whole table. Generation remains unsupported.
 
 ## 1.2.0

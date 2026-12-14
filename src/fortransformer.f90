@@ -95,6 +95,8 @@ module fortransformer
                       ft_agent_default_system_prompt, ft_parse_tool_call, &
                       ft_agent_exec_tool, ft_agent_run, ft_eval_run_suite, &
                       ft_print_agent_report, ft_print_eval_suite_report
+  use ft_decision, only: ft_decision_head_t, ft_decision_result_t, ft_decision_fit, &
+                         ft_decision_predict, ft_decision_tokens
   use ft_constrained, only: ft_choice_result_t, ft_json_fsm_t, ft_nml_fsm_t, &
                             ft_json_fsm_init, ft_json_fsm_can_accept, &
                             ft_json_fsm_step, ft_json_fsm_is_done, &
@@ -235,6 +237,7 @@ module fortransformer
             ft_agent_default_system_prompt, ft_parse_tool_call, &
             ft_agent_exec_tool, ft_agent_run, ft_eval_run_suite, &
             ft_print_agent_report, ft_print_eval_suite_report
+  public :: ft_decision_head_t, ft_decision_result_t, ft_decision_fit, ft_decision_predict, ft_decision_tokens
   public :: ft_choice_result_t, ft_json_fsm_t, ft_nml_fsm_t, &
             ft_json_fsm_init, ft_json_fsm_can_accept, &
             ft_json_fsm_step, ft_json_fsm_is_done, &

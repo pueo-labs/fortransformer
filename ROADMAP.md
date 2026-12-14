@@ -26,7 +26,7 @@ examples](samples/).
 
 **How progress is judged.** A build counts only if it passes the parity ladder against llama.cpp. Once parity is proven, we publish an honest compiler-matrix table for the same GGUF on the same machine, with columns for this engine across each compiler tested, llama.cpp, and peers such as llm.f90 where they can load the same file. If a peer engine cannot load a given file, that is noted neutrally and a shared comparison file is also reported so every comparison stays fair. The README quotes only numbers the published table supports.
 
-**Where it has to run.** Current, useful open-weight models, chosen at the time of the work (licenses checked; names are not fixed here, because the field moves). The first design point is a large-RAM CPU box, such as a machine with 192 GB, where weights plus the KV cache must fit in host memory. The same source is then tested on every supported GPU backend (NVIDIA, AMD and Intel, each through its own compiler's compile-only flags), with the published table gaining GPU rows. The default build has no `mmap`, no C, and no GPU flags; GPU builds differ from it only in the flags passed to the compiler. There is no training.
+**Where it has to run.** Current, useful open-weight models, chosen at the time of the work (licenses checked; names are not fixed here, because the field moves). The first design point is a large-RAM CPU box, such as a machine with 192 GB, where weights plus the KV cache must fit in host memory. The same source is then tested on every supported GPU backend (NVIDIA, AMD and Intel, each through its own compiler's compile-only flags), with the published table gaining GPU rows. The default build has no `mmap`, no C, and no GPU flags; GPU builds differ from it only in the flags passed to the compiler. The inference engine keeps transformer weights frozen. A separate [decision head](docs/decisions.md) learns from labeled features.
 
 **How the waves get there.** Fixture models stay small, so parity can run on every commit. K-quant weights (Wave 7), single-core speed (Wave 8) and multi-core (Wave 9) make useful models practical to measure. The GPU spikes (Wave 10) find out which backends offload unchanged standard Fortran at all. Wave 13 brings everything together: a current useful model measured honestly across a large-RAM CPU box and every passing GPU backend.
 
@@ -380,6 +380,11 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 ## Wave 41. Check Qwen4 BF16 layout and gather text embeddings
 
 - [Check the December file](docs/qwen4.md) without allocating the weights. Verify all 882 tensor descriptors and 16 row addresses per token, including sequence boundaries and corrupt metadata.
+
+## Wave 42. Fit small local decision models
+
+- [Score typed choices](docs/decisions.md) with a trained linear head and a training-free token control. Keep a deferral separate from a predicted decline.
+- [Freeze requests and scoring](docs/decision-protocol.md), compare Brier score, wrong calls and coverage across two label orders and publish the measured outcomes.
 
 ## Open items
 

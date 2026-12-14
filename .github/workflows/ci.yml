@@ -117,10 +117,19 @@ jobs:
           bin=$(find "$PWD/build" -type f -name fortransformer -perm -111 -print -quit)
           fixture=$(find "$PWD/build" -type f -name release_fixture -perm -111 -print -quit)
           measure=$(find "$PWD/build" -type f -name measure_prompt -perm -111 -print -quit)
+          decision=$(find "$PWD/build" -type f -name decision_model -perm -111 -print -quit)
           qwen4=$(find "$PWD/build" -type f -name inspect_qwen4 -perm -111 -print -quit)
           router=$(find "$PWD/build" -type f -name measure_routing -perm -111 -print -quit)
           cd "$(mktemp -d)"
           "$fixture" --routing
+          "$decision" routing-smoke.gguf --eval > decisions.jsonl
+          test "$(grep -c '"head":' decisions.jsonl)" = 36
+          test "$(grep -c '"tokens":' decisions.jsonl)" = 36
+          printf 'Measure peak\nRMS please\n' | "$decision" routing-smoke.gguf --stdin > batch.jsonl
+          test "$(grep -c '"head":' batch.jsonl)" = 2
+          printf '%01025d\n' 0 > long-request.txt
+          if "$decision" routing-smoke.gguf --stdin < long-request.txt > rejected.txt 2>&1; then exit 1; fi
+          grep -Fq 'request exceeds 1024 bytes' rejected.txt
           test -x "$qwen4"
           if "$qwen4" routing-smoke.gguf > mismatch.txt 2>&1; then exit 1; fi
           grep -Fq 'expected architecture qwen4exp' mismatch.txt
@@ -208,7 +217,7 @@ jobs:
 
       - name: Exercise numerical error paths with IEEE traps enabled
         run: |
-          fpm test test_security_fuzz test_parity test_phase_e test_agent test_session_retrieval test_checkpoint test_qwen4 --flag \
+          fpm test test_security_fuzz test_parity test_phase_e test_agent test_session_retrieval test_checkpoint test_qwen4 test_decision --flag \
             "-std=f2018 -O2 -ffp-contract=off -ffpe-trap=invalid,zero,overflow -Wall -Wextra -Werror"
 
       - name: Enforce language rule

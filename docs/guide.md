@@ -213,6 +213,7 @@ fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v
 
 Two complete runnable examples ship in `example/`:
 - [example/minimal_generate.f90](../example/minimal_generate.f90): load a GGUF, tokenize, run greedy decode, and detokenize.
+- [example/decision_model.f90](../example/decision_model.f90) fits a small classifier on labeled prompt features. Use `--stdin` to process requests in one session or `--eval` to [compare probabilities and deferrals](decisions.md).
 - [example/measure_routing.f90](../example/measure_routing.f90) emits JSON Lines with prompts, IDs, decisions and timings. Use a Qwen3 GGUF and add `--long` for a 512-token continuation trial. See the [service comparison](runtime-trial.md) and [shorter prompts and KV options](attention-tiles.md#reproduction-and-boundary-checks).
 - [example/route_numerics.f90](../example/route_numerics.f90) checks prefix reuse, optional proposal review and scale-safe signal statistics. See [measured tradeoffs](inference-comparison.md#reviewing-numerical-requests).
 - [example/stream_and_probs.f90](../example/stream_and_probs.f90): inspect next-token probabilities (`ft_eval_probs`) and stream generated tokens via the `on_token` callback (`ft_generate_sampled_ref`).
