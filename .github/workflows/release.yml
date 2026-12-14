@@ -88,7 +88,11 @@ jobs:
         run: |
           fpm test
           rm -rf build
-          fpm build --profile release --link-flag "-static-libgfortran -static-libgcc"
+          # Darwin can find the Homebrew dylib before the static archive.
+          mkdir -p quadmath
+          cp "$(gfortran -print-file-name=libquadmath.a)" quadmath/
+          fpm build --profile release --link-flag \
+            "-static-libgfortran -static-libgcc -L$PWD/quadmath -Wl,-search_paths_first -Wl,-dead_strip_dylibs"
           mkdir -p dist
           bin=$(find build -type f -name fortransformer -perm +111 | head -n 1)
           test -n "$bin"
@@ -112,6 +116,7 @@ jobs:
           persist-credentials: false
 
       - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        id: msys
         with:
           msystem: UCRT64
           update: true
@@ -123,6 +128,10 @@ jobs:
         with:
           fpm-version: latest
           github-token: ${{ github.token }}
+
+      - name: Select the freshly installed UCRT64 compiler
+        shell: pwsh
+        run: Add-Content -Path $env:GITHUB_PATH -Value '${{ steps.msys.outputs.msys2-location }}\ucrt64\bin'
 
       - name: Build and verify release binary
         shell: bash
