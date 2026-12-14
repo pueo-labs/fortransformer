@@ -19,6 +19,9 @@ module ft_kernels_ref
 
   ! First binary32 input above log of the round-to-nearest overflow midpoint.
   real(real32), parameter :: EXP_OVERFLOW = transfer(int(z'42B17218',int32), 0.0_real32)
+  ! Bound even speculatively evaluated exponentials on vectorizing compilers.
+  ! Specify the predecessor as bits. A folded NEAREST can lose the last bit.
+  real(real32), parameter :: EXP_LAST_FINITE = transfer(int(z'42B17217',int32), 0.0_real32)
   integer(int32), parameter :: INF_BITS = int(z'7F800000',int32)
   public :: ft_v_expf_sse2_ref
   public :: ft_embed_f32_ref
@@ -354,7 +357,7 @@ contains
   !>   - manual max over x(1:n)
   !>   - blocks of 4: ft_v_expf_sse2_ref(x - mx), 4-lane binary32 sum
   !>     (v0 + v1) + (v2 + v3) added into real64 accumulator
-  !>   - scalar tail: libm exp(x - mx) added into real64 accumulator
+  !>   - scalar tail: binary32 difference, binary64 exp, binary32 result
   !>   - inv = real(1.0_real64 / acc, real32), y(t) = y(t) * inv
   pure subroutine ft_softmax_f32_ref(y, x, n)
     real(real32), contiguous, intent(out) :: y(:)
@@ -387,7 +390,8 @@ contains
     end do
 
     do t = nb + 1, n
-      e0 = exp(x(t) - mx)
+      ! Match the device tail even when host and device expf differ by a bit.
+      e0 = real(exp(real(x(t) - mx, real64)), real32)
       y(t) = e0
       acc = acc + real(e0, real64)
     end do
@@ -605,11 +609,8 @@ contains
 
   pure real(real32) function exp_tail(x) result(y)
     real(real32), intent(in) :: x
-    if (x >= EXP_OVERFLOW) then
-      y = transfer(INF_BITS,0.0_real32)
-    else
-      y = exp(x)
-    end if
+    y = exp(min(x, EXP_LAST_FINITE))
+    if (x >= EXP_OVERFLOW) y = transfer(INF_BITS,0.0_real32)
   end function exp_tail
 
   !> K11: SiLU matching x86-64 R2 ggml_vec_silu_f32 (vec.cpp:469-472):
@@ -623,7 +624,8 @@ contains
 
     nb = n - mod(n, 4)
     do i = 1, nb
-      e_neg = ft_v_expf_sse2_ref(-x(i))
+      e_neg = ft_v_expf_sse2_ref(min(-x(i), EXP_LAST_FINITE))
+      if (-x(i) >= EXP_OVERFLOW) e_neg = transfer(INF_BITS,0.0_real32)
       y(i) = x(i) / (1.0_real32 + e_neg)
     end do
     do i = nb + 1, n
@@ -643,7 +645,8 @@ contains
 
     nb = n - mod(n, 4)
     do i = 1, nb
-      e_neg = ft_v_expf_sse2_ref(-gate(i))
+      e_neg = ft_v_expf_sse2_ref(min(-gate(i), EXP_LAST_FINITE))
+      if (-gate(i) >= EXP_OVERFLOW) e_neg = transfer(INF_BITS,0.0_real32)
       s_val = gate(i) / (1.0_real32 + e_neg)
       y(i) = s_val * up(i)
     end do

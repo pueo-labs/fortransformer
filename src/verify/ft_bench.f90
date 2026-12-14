@@ -21,6 +21,7 @@ module ft_bench
                           FT_QK5_0, FT_Q5_0_BYTES
   use ft_kquants_ref, only: FT_QK_K, FT_Q4_K_BYTES, FT_Q5_K_BYTES, FT_Q6_K_BYTES
   use ft_kv_cache, only: FT_KV_F16, FT_KV_Q8_0, FT_KV_Q8_BLK
+  use ft_parity, only: ft_compare_logits, ft_logit_stats_t
   use ft_model, only: ft_model_t, ft_weight_2d_t
   implicit none
   private
@@ -520,96 +521,56 @@ contains
     real(real64), intent(in) :: speedup
     type(ft_dist_drift_t), intent(out) :: drift
     integer :: i
-    integer(int32) :: r_top1, t_top1
-    real(real32) :: r_m1, t_m1, t_m2, rv, tv
-    real(real64) :: d, max_d, sum_sq, dot_uv, norm_u, norm_v, cos_uv
-    real(real64) :: max_r, max_t, zr, zt, pr, pt, kl
-    logical :: have_r, have_t, have_t2
+    type(ft_logit_stats_t) :: comparison
+    real(real32) :: t_m1, t_m2, rv, tv
+    real(real64) :: d, sum_sq, dot_uv, norm_u, norm_v, cos_uv, margin
 
     drift%label = label
     drift%speedup = speedup
-    if (n <= 0) return
+    ! An invalid input cannot be reported as two identical distributions.
+    drift%max_abs = huge(1.0_real64)
+    drift%rms = huge(1.0_real64)
+    drift%kl_div = huge(1.0_real64)
+    drift%one_minus_cos = huge(1.0_real64)
+    if (n <= 0 .or. n > size(ref_logits) .or. n > size(test_logits)) return
+    call ft_compare_logits(test_logits(:n), ref_logits(:n), 0.0_real64, comparison)
+    if (comparison%ours_top1 < 0) return
 
-    max_d = 0.0_real64
     sum_sq = 0.0_real64
     dot_uv = 0.0_real64
     norm_u = 0.0_real64
     norm_v = 0.0_real64
-    max_r = -huge(1.0_real64)
-    max_t = -huge(1.0_real64)
-    r_top1 = 0_int32; r_m1 = -huge(1.0_real32)
-    t_top1 = 0_int32; t_m1 = -huge(1.0_real32); t_m2 = -huge(1.0_real32)
-    have_r = .false.; have_t = .false.; have_t2 = .false.
-
+    t_m1 = test_logits(comparison%ours_top1 + 1)
+    t_m2 = -huge(1.0_real32)
     do i = 1, n
       rv = ref_logits(i)
       tv = test_logits(i)
-      if (.not. ieee_is_finite(rv)) rv = 0.0_real32
-      if (.not. ieee_is_finite(tv)) tv = 0.0_real32
+      if (i /= comparison%ours_top1 + 1) t_m2 = max(t_m2, tv)
       d = real(tv, real64) - real(rv, real64)
-      if (abs(d) > max_d) max_d = abs(d)
       sum_sq = sum_sq + d * d
       dot_uv = dot_uv + real(rv, real64) * real(tv, real64)
       norm_u = norm_u + real(rv, real64) * real(rv, real64)
       norm_v = norm_v + real(tv, real64) * real(tv, real64)
-      if (.not. have_r .or. real(rv, real64) > max_r) then
-        max_r = real(rv, real64)
-      end if
-      if (.not. have_t .or. real(tv, real64) > max_t) then
-        max_t = real(tv, real64)
-      end if
-      if (.not. have_r .or. rv > r_m1) then
-        r_m1 = rv; r_top1 = int(i - 1, int32); have_r = .true.
-      end if
-      if (.not. have_t) then
-        t_m1 = tv; t_top1 = int(i - 1, int32); have_t = .true.
-      else if (tv > t_m1) then
-        t_m2 = t_m1; have_t2 = .true.
-        t_m1 = tv; t_top1 = int(i - 1, int32)
-      else if (.not. have_t2 .or. tv > t_m2) then
-        t_m2 = tv; have_t2 = .true.
-      end if
     end do
-
-    zr = 0.0_real64; zt = 0.0_real64
-    do i = 1, n
-      rv = ref_logits(i); if (.not. ieee_is_finite(rv)) rv = -huge(1.0_real32) * 0.5_real32
-      tv = test_logits(i); if (.not. ieee_is_finite(tv)) tv = -huge(1.0_real32) * 0.5_real32
-      zr = zr + exp(max(-700.0_real64, real(rv, real64) - max_r))
-      zt = zt + exp(max(-700.0_real64, real(tv, real64) - max_t))
-    end do
-    kl = 0.0_real64
-    if (zr > 0.0_real64 .and. zt > 0.0_real64) then
-      do i = 1, n
-        rv = ref_logits(i); if (.not. ieee_is_finite(rv)) rv = -huge(1.0_real32) * 0.5_real32
-        tv = test_logits(i); if (.not. ieee_is_finite(tv)) tv = -huge(1.0_real32) * 0.5_real32
-        pr = exp(max(-700.0_real64, real(rv, real64) - max_r)) / zr
-        if (pr > 1.0e-30_real64) then
-          pt = exp(max(-700.0_real64, real(tv, real64) - max_t)) / zt
-          if (pt > 1.0e-300_real64) then
-            kl = kl + pr * log(pr / pt)
-          end if
-        end if
-      end do
-    end if
 
     if (norm_u > 0.0_real64 .and. norm_v > 0.0_real64) then
       cos_uv = dot_uv / (sqrt(norm_u) * sqrt(norm_v))
     else
-      cos_uv = 1.0_real64
+      cos_uv = merge(1.0_real64, 0.0_real64, max(norm_u,norm_v) <= 0.0_real64)
     end if
 
-    drift%max_abs       = max_d
+    drift%max_abs       = comparison%max_abs
     drift%rms           = sqrt(sum_sq / real(n, real64))
     drift%one_minus_cos = max(0.0_real64, 1.0_real64 - cos_uv)
-    drift%kl_div        = max(0.0_real64, kl)
-    drift%top1_id       = t_top1
-    if (have_t2) then
-      drift%margin      = t_m1 - t_m2
+    drift%kl_div        = max(0.0_real64, comparison%kl_full)
+    drift%top1_id       = comparison%ours_top1
+    if (n >= 2) then
+      margin = real(t_m1,real64) - real(t_m2,real64)
+      drift%margin = real(min(margin,real(huge(1.0_real32),real64)),real32)
     else
-      drift%margin      = huge(1.0_real32)
+      drift%margin = huge(1.0_real32)
     end if
-    drift%top1_match    = (t_top1 == r_top1)
+    drift%top1_match = comparison%top1_agree
   end subroutine ft_compute_logit_drift
 
   !> Print live logit & KL-divergence parity matrix alongside speedup vs reference.

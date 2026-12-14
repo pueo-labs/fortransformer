@@ -125,12 +125,12 @@ Every wave from 3 onward is checked up the same ladder, in this order. Comparing
 
 **Exit:** the Wave 8 table is extended with threads-versus-tokens-per-second curves for both variants and for llama.cpp, with the share of llama.cpp shown at every thread count, and parity re-verified for each variant and compiler. The same write-up includes a fixed-size and a growing-size series, a single-thread baseline in absolute time, and spread.
 
-## Wave 10: GPU backends from the same source (NVIDIA RTX 4090 full engine verified in #13 / Wave 22; optional GB10, #14 AMD, #15 Intel open)
+## Wave 10: GPU backends from the same source (NVIDIA RTX 4090 full engine verified in #13 / Wave 22; AMD Gorgon Halo measured in Wave 31, GB10, Instinct and Intel open)
 
 The language rule does not change. The source stays standard Fortran 2018 with `do concurrent` and coarrays. GPU support comes only from compile-only flags that make a compiler offload standard `do concurrent`: no CUDA Fortran, no OpenACC or OpenMP directives, no C, no vendor library. The flags and their sources, with what is verified and what is not, are in [docs/research.md](docs/research.md), section 8. One spike per vendor, each its own issue:
 
 - **NVIDIA ([#13](https://github.com/pueo-labs/fortransformer/issues/13)):** **Verified full engine on RTX 4090 (`cc89`)** with `nvfortran 26.11-0 -O3 -Mnofma -Mbackslash -stdpar=gpu -gpu=cc89,mem:separate,nofma`: all 41 modules and all 29 `do concurrent` kernels compile cleanly to native CUDA kernels and pass across all 11 open-weight GGUFs up to 6.92B `OLMoE-1B-7B` (`nsys`-verified in [docs/benchmarks.md](docs/benchmarks.md) section 2.7). An optional DGX Spark (GB10, `cc121`, `-gpu=mem:unified`) run remains open.
-- **AMD:** amdflang with `-fopenmp -fdo-concurrent-to-openmp=device`. The compiler is a pre-production drop and unified memory is documented for data-center parts only, so record per GPU what works, including whether a Strix Halo (gfx1151) machine does.
+- **AMD:** amdflang with `-fopenmp -fdo-concurrent-to-openmp=device`. The [Gorgon Halo run](docs/gorgon-halo.md) used Ubuntu's ROCm 10.2 distribution. Test Strix Halo and Instinct separately.
 - **Intel:** ifx with `-fiopenmp -fopenmp-targets=spir64 -fopenmp-target-do-concurrent`, on whichever Intel GPU is available.
 - **gfortran and Apple GPUs:** no supported path today (see research). Re-check each release; do not write code for either.
 
@@ -312,10 +312,17 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - Rebuild the named source, test installed modules and the public Git dependency, and refresh the [downstream recipes and verification results](packaging/README.md#upstream-package-manager-recipes) (#35).
 - Build the Linux conda package directly from the published archive. Keep Homebrew audit and external registry acceptance separate from local package checks.
 
+## Wave 31. Gorgon Halo and recent model comparisons
+
+- Measure supported models on one machine with host and mandatory device builds, full prompt logits, greedy IDs, trace counts and comparable llama.cpp HIP timings. Keep the [December Qwen4 server baseline](docs/gorgon-halo.md) separate.
+- Correct the softmax tail and guard activation overflow without weakening bit-level tests. Limit benchmark agreement claims to measured positions (#88).
+
 ## Open items
 
+- **[Qwen4-35B-A3B text inference](https://github.com/pueo-labs/fortransformer/issues/89)** needs a dedicated `qwen4exp` model contract, recurrent and sparse attention checks, and a measured comparison on the same weights. The inspector can already enumerate this GGUF.
+
 - **NVIDIA DGX Spark (GB10, `cc121`) unified-memory run ([#13](https://github.com/pueo-labs/fortransformer/issues/13)):** Full-engine RTX 4090 (`cc89`) GPU validation is complete (`nvfortran 26.11-0`, CUDA `13.4`, all 11 GGUFs + `nsys`); an optional GB10 unified-memory (`-gpu=cc121,mem:unified`) run remains open to eliminate discrete-GPU PCIe decode transfers.
-- **AMD and Intel GPU hardware spikes ([#14](https://github.com/pueo-labs/fortransformer/issues/14), [#15](https://github.com/pueo-labs/fortransformer/issues/15)):** Record minimum `amdflang` / ROCm (`-fopenmp -fdo-concurrent-to-openmp=device --offload-arch=<gfx>`) and `ifx` / oneAPI (`-fiopenmp -fopenmp-targets=spir64 -fopenmp-target-do-concurrent`) compiler and driver floors once hardware runs complete.
+- **[AMD Instinct](https://github.com/pueo-labs/fortransformer/issues/14) and [Intel GPU](https://github.com/pueo-labs/fortransformer/issues/15)** are deferred pending access. On Gorgon Halo, reduce per-loop runtime copies and measure sustained throughput across longer prompts. Retain CPU and HIP controls.
 - **External package registries ([#35](https://github.com/pueo-labs/fortransformer/issues/35)):** The stable tag and source checksum are verified. Registry listings require separate publication and acceptance. See [packaging](packaging/README.md).
 - **Clean idle-host benchmark re-runs:** Re-measure the shared-host 16T rows in [docs/benchmarks.md](docs/benchmarks.md) on an idle machine for tight memory-bandwidth saturation numbers.
 

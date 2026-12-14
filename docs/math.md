@@ -1,6 +1,6 @@
 # The math, in standard Fortran
 
-A mathematical specification for every computation in the [roadmap](../ROADMAP.md), originally written before Wave 1 and now backed by the complete Wave 1 through Wave 17 implementation: the equation and why it is correct, the error analysis, the exact llama.cpp semantics, the Fortran form, and a test oracle whose tolerance is derived from the analysis. Every kernel is hand-written in standard Fortran 2018: no BLAS, no vendor library, no borrowed kernel, no C. All kernels K0 through K18 are implemented in `src/`, covered by the offline CI suite, and benchmarked on 11 real GGUF models in [docs/benchmarks.md](benchmarks.md) (plus Wave 14-17 extensions: Sparse MoE, L1-tiled K-quants, operator fusion, FIPS 205 `SLH-DSA`, `Q8_0` KV cache, YaRN RoPE, and modern samplers). Any item still awaiting hardware validation (such as AMD/Intel GPU offload) is marked **unverified** or **open**.
+A mathematical specification for every computation in the [roadmap](../ROADMAP.md), originally written before Wave 1 and now backed by the complete Wave 1 through Wave 17 implementation: the equation and why it is correct, the error analysis, the exact llama.cpp semantics, the Fortran form, and a test oracle whose tolerance is derived from the analysis. Every kernel is hand-written in standard Fortran 2018: no BLAS, no vendor library, no borrowed kernel, no C. All kernels K0 through K18 are implemented in `src/`, covered by the offline CI suite, and benchmarked on 11 real GGUF models in [docs/benchmarks.md](benchmarks.md) (plus Wave 14-17 extensions: Sparse MoE, L1-tiled K-quants, operator fusion, FIPS 205 `SLH-DSA`, `Q8_0` KV cache, YaRN RoPE, and modern samplers). Any item still awaiting hardware validation (such as Intel GPU offload) is marked **unverified** or **open**.
 
 **Reference semantics** are cited at llama.cpp `b13043` (commit `6606b17dd38199a6320ea788536ab14007ebe60c`) as `path:line` relative to its repository root. The line numbers are facts about that commit; the parity work pins its own ([#7](https://github.com/pueo-labs/fortransformer/issues/7)).
 
@@ -79,7 +79,7 @@ Also checked, outside the repository (numpy, throwaway): the softmax Jacobian ei
 
 ## Kernel order
 
-Which kernel landed in which wave, and its verification status (Waves 1-9 and 11-17 are complete; Wave 10 NVIDIA RTX 4090 F32 spike is verified while quantized GPU blockers and AMD/Intel spikes remain open).
+The table tracks Waves 1 through 17. See the [support matrix](benchmarks.md) for later hardware results, including the RTX 4090 and [AMD Gorgon Halo](gorgon-halo.md).
 
 | Kernel | Section | Wave | Issue / Status | Gate |
 |---|---|---|---|---|

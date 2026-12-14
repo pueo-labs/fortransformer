@@ -209,6 +209,12 @@ contains
       call assert_bits_eq(y4(i), 0.25_real32, "softmax shift invariance")
     end do
 
+    ! expf can round this input up one bit on x86. The reciprocal of
+    ! 1 + exp(-20.465f) rounds to 1 in binary32, exposing the tail bit.
+    x9(1:2) = [0.0_real32, -20.465_real32]
+    call ft_softmax_f32_ref(y9(1:2), x9(1:2), 2)
+    call assert_bits_eq(y9(2), transfer(int(z'30B1F099',int32),0.0_real32), "softmax tail rounding")
+
     ! Block-of-4 + scalar tail + masked huge negative entry
     x9 = [1.0_real32, 2.0_real32, -1.0e9_real32, 0.5_real32, &
           -1.0_real32, 2.0_real32, 0.0_real32, -50.0_real32, 1.5_real32]
@@ -339,6 +345,11 @@ contains
     if (any(transfer(y,[0_int32]) /= transfer(-0.0_real32,0_int32))) error stop "SiLU signed zero"
     call ft_swiglu_f32_ref(y,x,up,5)
     if (any(transfer(y,[0_int32]) /= transfer(-0.0_real32,0_int32))) error stop "SwiGLU signed zero"
+    x = -lo
+    call ft_silu_f32_ref(y,x,5)
+    if (any(y >= 0.0_real32) .or. .not.all(ieee_is_finite(y))) error stop "early SiLU saturation"
+    call ft_swiglu_f32_ref(y,x,up,5)
+    if (any(y >= 0.0_real32) .or. .not.all(ieee_is_finite(y))) error stop "early SwiGLU saturation"
     call ieee_get_flag(ieee_overflow,raised)
     if (raised) error stop "spurious activation overflow"
   end subroutine check_saturation

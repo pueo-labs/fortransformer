@@ -6,6 +6,7 @@
 !>      hand-written Fortran STREAM probe, and mandatory parity-status table gate.
 program test_opt_bench
   use, intrinsic :: iso_fortran_env, only: output_unit
+  use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
   use ft_kinds, only: int8, int32, int64, real32, real64
   use ft_status, only: ft_status_t, ft_is_ok, FT_ERR_INVALID_ARG
   use ft_f16, only: ft_f16_encode_bytes, ft_bf16_encode_bytes, &
@@ -449,6 +450,21 @@ contains
 
     call ft_model_free(m)
     call remove_if_exists(P_ACC)
+
+    ! Even a candidate probability that underflows to zero has a finite log.
+    lr = [0.0_real32, -1000.0_real32, -1000.0_real32, -1000.0_real32]
+    lt = [ -1000.0_real32, 0.0_real32, -1000.0_real32, -1000.0_real32]
+    call ft_compute_logit_drift(lr, lt, 4, "tails", 1.0_real64, d1)
+    if (abs(d1%kl_div-1000.0_real64) > 1.0e-10_real64) error stop "KL tail lost"
+    lt = -huge(1.0_real32)
+    lt(1) = huge(1.0_real32)
+    call ft_compute_logit_drift(lr, lt, 4, "margin", 1.0_real64, d1)
+    if (d1%margin < huge(1.0_real32)) error stop "narrowed extreme margin"
+    lt(1) = ieee_value(0.0_real32, ieee_quiet_nan)
+    call ft_compute_logit_drift(lt, lt, 4, "nonfinite", 1.0_real64, d1)
+    if (d1%top1_id >= 0 .or. d1%top1_match .or. d1%max_abs <= 0) error stop "invalid logits accepted"
+    call ft_compute_logit_drift(lr, lr, 5, "extent", 1.0_real64, d1)
+    if (d1%top1_id >= 0 .or. d1%top1_match) error stop "invalid extent accepted"
   end subroutine test_k18_accounting_stats_stream_and_gate
 
 end program test_opt_bench

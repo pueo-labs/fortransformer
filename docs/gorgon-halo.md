@@ -1,0 +1,223 @@
+# Gorgon Halo inference measurements
+
+14 December 2026. AMD Ryzen AI Max+ PRO 495, Radeon 8065S (`gfx1151`),
+16 cores, 32 threads and 188 GiB of host memory visible to Linux. Ubuntu
+26.04.1 LTS, kernel 7.0.0-44-generic. One shared machine, with a separate
+model server resident. Use the numbers as a snapshot, especially on small
+fixtures where run-to-run variation is large.
+
+**What works today.** The Fortran engine generated with an 8B Q8_0 GGUF.
+Its host build decoded at 12.97 tokens/s, the offload build at 1.22 and
+llama.cpp HIP at 22.25. Use the CPU build here for interactive Fortran
+inference. Mandatory offload and traces confirm that GPU kernels execute.
+The runtime requests substantial copies on every decode step.
+
+## December model baseline
+
+[Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) is from the
+[4 December release](https://huggingface.co/blog/qwen4). The inspector read
+66 metadata entries and 882 tensors in the 111,092,612,832-byte BF16 GGUF.
+Generation returned `UNSUPPORTED` for `qwen4exp`.
+[Native text generation](https://github.com/pueo-labs/fortransformer/issues/89)
+requires new model operations and validation.
+
+These are **llama.cpp server measurements only**. Rates in tokens/s are
+arithmetic means with sample standard deviations. The [20 measured
+requests](gorgon-halo-qwen4.csv) include unrounded server times and output
+IDs. Every length had five identical continuations and zero cached tokens.
+
+| Prompt tokens | Prompt tokens/s | Generated tokens/s |
+|---:|---:|---:|
+| 4 | 43.69 ± 0.09 | 21.43 ± 0.02 |
+| 64 | 172.25 ± 0.38 | 21.43 ± 0.03 |
+| 512 | 583.19 ± 0.50 | 21.39 ± 0.02 |
+| 2048 | 716.68 ± 3.27 | 20.92 ± 0.22 |
+
+The existing single-slot server used build `b12977`
+([1579b025](https://github.com/ggml-org/llama.cpp/commit/1579b02545274244eb159d204218d8dfab37baf0)),
+`-ngl 999 -fa on -ctk f16 -ctv f16 -c 1048576`. Model SHA-256
+`6d6bad5e4c8287cef7d90342aa75720cd4eb25ea7c6c3e8a5d906d3cec9ddcbc`.
+Use the raw completion endpoint with `temperature=0`, `seed=42`,
+`cache_prompt=false`, `ignore_eos=true`, `return_tokens=true`,
+`stream=false` and `n_predict=17`. Discard one warm-up per length.
+The short prompt is `Once upon a time`. For the others tokenize the following
+sentence plus one ASCII space repeated 200 times with `add_special=false`,
+then send the first N token IDs.
+
+> The laboratory recorded the temperature every hour and checked each measurement against a calibrated reference.
+
+Server scheduling, model, precision, attention and timing boundaries differ
+from the next experiment. Do not compute cross-table speedups.
+
+## Matched Fortran and llama.cpp runs
+
+The first two GGUFs are **November fine-tunes** on older Qwen3 bases.
+Their release dates describe the tuned weights. Qwen3-8B is a separate
+scale control. The small stories fixtures isolate regressions. This shared
+four-word input measures execution and token agreement, not task accuracy.
+
+Each cell reports **prompt / decode** tokens/s with sample standard
+deviation over five measured runs after one warm-up. The last two columns
+count agreeing generated IDs **before** the first difference, out of 17.
+HIP and R2 refer to the pinned llama.cpp GPU and generic CPU builds.
+
+| Model | Fortran host | Fortran offload | llama.cpp HIP | vs HIP | vs R2 |
+|---|---:|---:|---:|---:|---:|
+| Lovecraft 0.6B Q4_K_M | 60.50 ± 0.38 / 50.34 ± 0.17 | 12.24 ± 0.03 / 5.95 ± 0.03 | 446.41 ± 8.67 / 211.83 ± 0.58 | 3 | 3 |
+| MCP Dispatch 1.7B Q4_K_M | 31.03 ± 0.11 / 25.33 ± 0.06 | 9.73 ± 0.07 / 4.76 ± 0.02 | 303.64 ± 3.57 / 128.35 ± 0.28 | 17 | 6 |
+| Qwen3-8B Q8_0 | 24.26 ± 0.03 / 12.97 ± 0.004 | 3.96 ± 0.03 / 1.218 ± 0.003 | 92.84 ± 0.17 / 22.25 ± 0.36 | 17 | 17 |
+| stories15M Q8_0 | 6974 ± 221 / 3408 ± 29 | 324 ± 297 / 88 ± 34 | 6415 ± 256 / 1842 ± 47 | 17 | 17 |
+| stories260K F32 | 34352 ± 1391 / 14705 ± 290 | 1707 ± 1253 / 296 ± 271 | 9743 ± 299 / 2970 ± 63 | 17 | 17 |
+| Qwen2.5-0.5B Instruct Q4_K_M | 73.92 ± 0.28 / 63.13 ± 0.07 | 23.33 ± 0.24 / 8.60 ± 0.03 | 587.82 ± 3.28 / 283.61 ± 0.80 | 17 | 17 |
+
+The Fortran builds produced the same 17 greedy IDs on all six rows.
+For llama.cpp, re-tokenize the original prompt concatenated with the
+raw continuation and check the entire prompt prefix and length before
+comparing. These are reconstructed IDs. Avoid prompt-cache options that
+split the last prompt token into a separate batch. In a separate
+Qwen2.5 run that changed token five.
+
+### Numerical checks
+
+Compare every last-prompt logit to the R2 vector. The device limit for
+each model was fixed at twice the measured host maximum absolute error
+before looking at the device results. The quantized limits are broad,
+calibrated on this one prompt and unsuitable for other prompts or model
+quality claims. Both Fortran paths agreed with R2 on top-1. Their measured
+errors agreed to the precision shown. KL uses `D_KL(R2 || Fortran)` in nats.
+
+| Model | Vocabulary | Host max error | Device max error | Device limit (rounded) | Device KL |
+|---|---:|---:|---:|---:|---:|
+| Lovecraft | 151936 | 0.672135 | 0.672135 | 1.34427 | 0.00288620 |
+| MCP Dispatch | 151936 | 1.392982 | 1.392982 | 2.78596 | 0.0109375 |
+| Qwen3-8B | 151936 | 0.248660 | 0.248660 | 0.49732 | 0.000243229 |
+| stories15M | 32000 | 0 | 0 | 0 | 0 |
+| stories260K | 512 | 4.76837e-6 | 4.76837e-6 | 9.53674e-6 | 9.47090e-15 |
+| Qwen2.5 | 151936 | 0.521137 | 0.521137 | 1.04227 | 0.00190899 |
+
+- Lovecraft diverged at generated ID 4, Fortran 2525 versus 1012 on both
+  external paths. Replaying the shared prefix `Once upon a time the man had`
+  as a single batch gave R2 top two 1012 and 2525, margin 0.12639 and
+  Fortran max error 0.52360. The replay is inside the
+  [tie rule](parity.md). The original sequences still disagree.
+- MCP Dispatch diverged from R2 at ID 7, Fortran and HIP 89156 versus
+  13638. A fresh prefill of `Once upon a time, in the heart of the`
+  selected 13638 on both R2 and Fortran. Changing the batch changed the
+  result. The streamed divergence remains unclassified. Replaying a
+  prefix cannot certify a tie in the original decode.
+
+### What ran on the GPU
+
+The [standalone probe](spikes/gpu_offload_spike.f90) produced both exact
+asymmetric vectors `[76,-3,8]` and `[71,31,-23]`. The two 4096 by 4096
+layouts had zero bit differences. The compiler emitted
+`__omp_offloading_*_QMgpu_spike_kernelsPft_matvec_f32_dc_l49`.
+The trace on the `gfx1151` GPU agent contained 39 original matvecs,
+39 transposed matvecs, 18 repacks, one math probe and runtime initialization.
+The CPU control had no GPU dispatch. With no visible GPU and mandatory
+offload, the program stopped with `failure of target construct while
+offloading is mandatory`. The synthetic cosine, sine and exponential grid
+had a maximum host/device difference of one ULP for each function.
+
+A separate `rocprofv3` trace of the CLI confirmed quantized matvec,
+matrix products, fused QKV and gate/up operations and grouped-query
+attention. The 8B trace included 576 calls each to fused QKV, gate/up
+and single-step attention. File reads, tokenization, orchestration,
+sampling and output stayed on the host. HIP verbose controls reported
+7/7, 29/29, 29/29 and 37/37 layers on ROCm for the models below.
+
+| Fortran CLI, 17 IDs | Dispatches incl. init | H2D calls | D2H calls | Logical bytes per decode step |
+|---|---:|---:|---:|---:|
+| stories15M | 546 | 3765 | 3764 | 36,407,776 |
+| Lovecraft | 2482 | 25073 | 20032 | 906,862,240 |
+| MCP Dispatch | 2482 | 25073 | 20032 | 2,331,340,032 |
+| Qwen3-8B | 3186 | 22245 | 22244 | 16,261,309,440 |
+
+Use `rocprofv3 --kernel-trace --memory-copy-trace -f csv --` before
+`fortransformer run --par --ctx 256 --max-tokens 17 --json MODEL "Once upon a time"`.
+Separately set `LIBOMPTARGET_INFO=32`, sum `Size` in both directions,
+subtract the one-ID run from the 17-ID run and divide by 16. These are
+logical runtime transfers on a shared-memory machine. They do not measure
+physical DRAM traffic or establish the fraction of latency spent copying.
+The [next experiment](https://github.com/pueo-labs/fortransformer/issues/14)
+should measure whether larger fused loops reduce remapping while preserving
+the arithmetic and CPU behavior.
+
+## Reproducing the comparison
+
+Use the [measured engine revision](https://github.com/pueo-labs/fortransformer/commit/f1e35ed)
+and fpm 0.14.0. Ubuntu package `amdrocm-llvm10.2` 10.2.0-2 reported
+amdflang 24.0.0git, LLVM revision `bdc35841c97ff51400273b91d7bc05c96e19c2d9`.
+Both builds use the same Fortran source. The compiler supplies runtime
+libraries including `libomp`, `libomptarget` and LLVM. The device build
+needs a working ROCm installation. XNACK remained unavailable when
+requested, so leave it unset and do not force unified shared memory.
+`-fsafe-trampoline` handles host callbacks with the non-executable stack.
+
+```sh
+export OMP_NUM_THREADS=16 OMP_DYNAMIC=false
+common="-O3 -fsafe-trampoline -ffp-contract=off -fopenmp"
+FPM_BUILD_DIR=build-host fpm build --example measure_prompt --compiler amdflang \
+  --flag "$common -fdo-concurrent-to-openmp=host" --link-flag "-fopenmp"
+export OMP_TARGET_OFFLOAD=MANDATORY
+FPM_BUILD_DIR=build-device fpm build --example measure_prompt --compiler amdflang \
+  --flag "$common -fdo-concurrent-to-openmp=device --offload-arch=gfx1151" \
+  --link-flag "-fopenmp --offload-arch=gfx1151"
+build-host/*/example/measure_prompt "$model" "$tolerance" < oracle.txt
+build-device/*/example/measure_prompt "$model" "$tolerance" < oracle.txt
+```
+
+The [driver](../example/measure_prompt.f90) accepts three list-directed
+records containing the prompt length and vocabulary size, the zero-based
+prompt IDs, and one finite binary32 logit per vocabulary entry in ID order.
+Use a trusted local oracle file. Start with a generous finite tolerance on
+the host for calibration, then freeze twice that observed error before
+running the GPU. A gate failure exits nonzero. Top-1 agreement is printed
+separately. The example requires no network or external library.
+
+Use [llama.cpp b13043](https://github.com/ggml-org/llama.cpp/tree/6606b17dd38199a6320ea788536ab14007ebe60c)
+for both external builds. For the [generic R2 settings](math.md), use
+`llama-eval-callback -m MODEL -p "Once upon a time" -c 256 -t 1 -fa off -ctk f32 -ctv f32`.
+The diagnostic build changed only the display in `common/debug.cpp`,
+from `%12.4f` to `%.9g` with a display width of 160000 instead of 3
+for the tensor printer. Keep the input IDs and the entire final
+`result_output` row. Check the dimension before saving it. The Qwen
+prompt IDs here are `12522 5193 264 882`. For the stock HIP build set
+`GGML_HIP=ON`, `AMDGPU_TARGETS=gfx1151`, `CMAKE_HIP_ARCHITECTURES=gfx1151`,
+`GGML_NATIVE=ON`, `GGML_HIP_GRAPHS=ON`, `GGML_HIP_ROCWMMA_FATTN=OFF`.
+Use the same completion command with `-ngl 0 -t 1` for R2.
+
+```sh
+llama-completion -m "$model" -p 'Once upon a time' -n 17 --ctx-size 256 \
+  -t 16 -b 256 --seed 42 --temp 0 -fa off -ctk f32 -ctv f32 -no-cnv \
+  --no-display-prompt --verbose-prompt --perf -ngl 99
+```
+
+No profiler runs during timed trials. Fortran resets KV before each
+prefill and uses F32 KV with the model context capped at 256. The first
+ID comes from prefill. Decode times 16 subsequent forward calls and
+includes finite checks and greedy selection. HIP uses the printed prompt
+and 16 evaluation rates from separate invocations, excluding sampling
+and load. The figures describe these particular timings, not whole
+application latency. Both paths stayed inside the trained context.
+
+On v1.0.1 a mandatory offload test found six differing F16-cache attention
+values out of 128 (maximum absolute error 7.45e-9) and a spurious activation
+overflow flag. The [softmax and activation changes](math/03-forward-pass.md)
+passed the original bit checks, including `test_par_dc` and `test_kernels_ref`.
+Also run on device were `test_opt_bench`, `test_parity`, `test_moe`,
+`test_wave15_perf`, `test_f16_bf16_kv` and `test_forward`. Coverage of this
+hardware is manual and separate from the default offline CI suite.
+
+## Model identities
+
+Only metadata and measurements are stored here. Verify local GGUF bytes
+against these SHA-256 digests.
+
+| Model and revision | SHA-256 |
+|---|---|
+| [Lovecraft](https://huggingface.co/IzonIcty/qwen3-0.6b-lovecraft), [Q4_K_M](https://huggingface.co/mradermacher/qwen3-0.6b-lovecraft-GGUF/tree/393ff64ebbefdf6bb05c0783a9479e95c6e3578e) | `8ee51ed05fd2bb7794c4378ba8a37b411d8f6036c2aa36701cdf7ccf07a93156` |
+| [MCP Dispatch](https://huggingface.co/vivekparikh-ideas/mcp-dispatch-qwen3-1.7b), [Q4_K_M](https://huggingface.co/mradermacher/mcp-dispatch-qwen3-1.7b-GGUF/tree/d116d04007e53bda5b853dd2027210a2c66f7121) | `ac7d14b22b92630f6cfde261490a2109432ccc76e066788650059af3151d77cb` |
+| [Qwen3-8B Q8_0](https://huggingface.co/unsloth/Qwen3-8B-GGUF/tree/a6adef130ffb23ddaf1a62fec9dced968c9bc482) | `0cfbf745760f07a76ddeb358dd025a27f2e11d1ca9c9a4169a373d52990fe86e` |
+| Qwen2.5-0.5B Instruct Q4_K_M | `6eb923e7d26e9cea28811e1a8e852009b21242fb157b26149d3b188f3a8c8653` |
+| stories15M and stories260K | [Pinned fixture manifest](parity.md#verified-fixture-sha-256-manifest-never-committed-to-repo) |

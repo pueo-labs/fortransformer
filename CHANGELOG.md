@@ -1,5 +1,18 @@
 # Release notes
 
+## 1.0.2
+
+- Benchmark labels describe what was checked. The comparison uses stable
+  full-vocabulary KL and rejects nonfinite values. Decode timings carry
+  no inferred parity verdict.
+- Fix a host/device rounding difference in attention and prevent spurious
+  overflow in SiLU and SwiGLU. Last-bit changes to softmax tails can affect
+  close token choices. Regenerate saved caches for numerical comparisons.
+- Add a standard Fortran example for comparing a matched prompt with an
+  external logit fixture. See [Gorgon Halo measurements](docs/gorgon-halo.md)
+  for the validated compiler flags, limitations and llama.cpp baselines.
+  The downloadable binaries remain CPU builds.
+
 ## 1.0.1
 
 - **Choose new output names.** KV saves, chat transcripts, team traces and

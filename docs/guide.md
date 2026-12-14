@@ -99,6 +99,11 @@ fortransformer bench --compare --pp 32 --tg 32 --reps 5 /path/to/model.gguf
 fortransformer doctor
 ```
 
+Timing rows say `not checked` unless a comparison ran. In `bench --compare`,
+`equal logits`, `top1 match` and `top1 differs` refer only to the last
+prompt position relative to the local reference path. Decode remains
+unchecked. For an independent reference, use the [matched prompt example](gorgon-halo.md#reproducing-the-comparison).
+
 ### Pure-Fortran Agentic, Context-Engineering, Ontology, and Protocol Ecosystem
 
 ```sh
@@ -165,7 +170,7 @@ Add `fortransformer` to your project's `fpm.toml`:
 
 ```toml
 [dependencies]
-fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.0.1" }
+fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.0.2" }
 ```
 
 Two complete runnable examples ship in `example/`:
