@@ -182,7 +182,7 @@ contains
   subroutine test_kquant_variant_b_t0_and_t2()
     integer(int32), parameter :: TYPES(2) = [GGML_TYPE_Q4_K, GGML_TYPE_Q5_K]
     character(len=*), parameter :: F_GGUF = "test_w15_kquant_vb.gguf"
-    type(ft_model_t) :: m
+    type(ft_model_t), allocatable :: m
     type(ft_kv_cache_t) :: kv_ref, kv_opt, kv_par, kv_bat
     type(ft_workspace_t) :: ws_ref, ws_opt, ws_par, ws_bat
     type(ft_status_t) :: st
@@ -190,6 +190,7 @@ contains
     real(real32) :: max_diff, v1, v2
     integer :: u, it, i
 
+    allocate(m)
     prompt = [1_int32, 2_int32, 3_int32, 4_int32]
     do it = 1, 2
       call ft_gen_synthetic_llama_quant_gguf(F_GGUF, 1, 256, 8, 4, 256, 32, &

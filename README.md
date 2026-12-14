@@ -2,7 +2,7 @@
 
 Run a local GGUF model, inspect its logits and attention, or embed inference in a numerical program. The engine, CLI and five examples under [samples/](samples/) use standard Fortran 2018. The core has no package dependencies. The [parity record](docs/parity.md) names the exact models and upstream revisions used in each comparison. Daily tests use offline fixtures.
 
-**[Version 1.0.0](https://github.com/pueo-labs/fortransformer/releases/tag/v1.0.0)** includes Linux x86_64, macOS arm64 and Windows x86_64 binaries, source archives and SHA-256 checksums. Read the [release notes](CHANGELOG.md) and [numerical review](docs/review.md).
+**[Version 1.0.1](https://github.com/pueo-labs/fortransformer/releases/tag/v1.0.1)** includes Linux x86_64, macOS arm64 and Windows x86_64 binaries, source archives and SHA-256 checksums. Read the [release notes](CHANGELOG.md) and [numerical review](docs/review.md).
 
 ```
 > be FORTRAN
@@ -48,7 +48,7 @@ Embed directly as a zero-dependency `fpm` library in any Fortran codebase (see [
 
 ```toml
 [dependencies]
-fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.0.0" }
+fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.0.1" }
 ```
 
 Try a [source review](samples/chat_workbench/README.md) without downloading weights. The lead proposes a draft, a verifier checks the original record, and you decide how to resolve the challenge.

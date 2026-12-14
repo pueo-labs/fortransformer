@@ -2,11 +2,11 @@
 !>   - Git-style DAG Session Tree (ft_session_tree_t): immutable append-only nodes
 !>     supporting /tree, /fork <id> [branch], and /checkout <id> to rewind past
 !>     hallucinations or branch hypotheses without polluting the trunk context
-!>   - Append-only JSONL persistence (/save <file.jsonl>)
+!>   - JSONL export to a new file (/save <file.jsonl>)
 !>   - Integrated CSR Ontology Knowledge Graph injection (/index <file.f90>, /kg <query>)
 !>   - Sub-300-token minimal system prompt + exact local tools + KV prefix reuse
 module ft_pi
-  use, intrinsic :: iso_fortran_env, only: input_unit, output_unit, iostat_end
+  use, intrinsic :: iso_fortran_env, only: input_unit, output_unit, iostat_eor
   use ft_kinds, only: int32, int64, real32
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, FT_ERR_IO
   use ft_kv_cache, only: ft_kv_cache_t
@@ -155,21 +155,25 @@ contains
     type(ft_session_tree_t), intent(in) :: tree
     character(len=*), intent(in) :: path
     type(ft_status_t), intent(out) :: status
-    integer :: u, ios, i
+    integer :: u, ios, i, close_ios
 
-    open (newunit=u, file=path, status="replace", action="write", iostat=ios)
+    open (newunit=u, file=path, status="new", action="write", iostat=ios)
     if (ios /= 0) then
-      status = ft_status_err(FT_ERR_IO, "cannot open JSONL session file: " // trim(path))
+      status = ft_status_err(FT_ERR_IO, "choose a new writable path: " // trim(path))
       return
     end if
     do i = 1, tree%n_nodes
-      write (u, '(a,i0,a,i0,a,a,a,a,a,a,a)') &
+      if (ios == 0) write (u, '(a,i0,a,i0,a,a,a,a,a,a,a)', iostat=ios) &
         '{"id":', tree%nodes(i)%id, ',"parent":', tree%nodes(i)%parent_id, &
         ',"branch":"', ft_json_escape(tree%nodes(i)%branch), &
         '","role":"', ft_json_escape(tree%nodes(i)%role), &
         '","content":"', ft_json_escape(tree%nodes(i)%content), '"}'
     end do
-    close (u)
+    close (u, iostat=close_ios)
+    if (ios /= 0 .or. close_ios /= 0) then
+      status = ft_status_err(FT_ERR_IO, "write error saving JSONL session: " // trim(path))
+      return
+    end if
     status = ft_status_ok()
   end subroutine ft_tree_save_jsonl
 
@@ -192,7 +196,7 @@ contains
     integer, allocatable :: chain(:)
     integer :: n_chain, ios, nid, fid, sp_pos, n_m, i
     logical :: ok
-    character(len=2048) :: raw_in
+    character(len=2049) :: raw_in
     character(len=:), allocatable :: line, arg1, arg2, kg_ctx, goal_aug
 
     call ft_tree_init(tree)
@@ -208,8 +212,14 @@ contains
     do
       write (output_unit, '(a,a,a,i0,a)', advance='no') "pi[", tree%active_branch, "@#", tree%head_id, "]> "
       flush (output_unit)
-      read (input_unit, '(a)', iostat=ios) raw_in
-      if (ios == iostat_end .or. ios /= 0) exit
+      read (input_unit, '(a)', advance="no", iostat=ios) raw_in
+      if (ios == 0) then
+        ! Discard the rest of this record. Never execute a truncated command.
+        read (input_unit, '(a)', iostat=ios) raw_in
+        write (output_unit, '(a)') "Line too long. Limit 2048 bytes."
+        cycle
+      end if
+      if (ios /= iostat_eor) exit
       line = trim(adjustl(raw_in))
       if (len(line) == 0) cycle
 
@@ -221,7 +231,7 @@ contains
         write (output_unit, '(a)') "  /checkout <id>       switch active head to node <id>"
         write (output_unit, '(a)') "  /index <file.f90>    index Fortran file into knowledge graph"
         write (output_unit, '(a)') "  /kg <query>          query 2-hop knowledge graph context"
-        write (output_unit, '(a)') "  /save <file.jsonl>   save session DAG as JSONL"
+        write (output_unit, '(a)') "  /save <file.jsonl>   save session DAG to a new JSONL file"
         write (output_unit, '(a)') "  /quit or /exit       leave pi-fortran REPL"
       else if (line == "/tree") then
         call ft_tree_print(tree, output_unit)

@@ -2,7 +2,7 @@
 !> full vs -16 truncated KL divergence (#20), flip-lemma tie classifier,
 !> analytical T2 matvec bound, and 80-column parity report receipt (#7).
 program test_parity
-  use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
+  use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan, ieee_positive_inf, ieee_is_finite
   use ft_kinds, only: real32, real64
   use ft_parity, only: FT_TIE_MATCH, FT_TIE_CERTIFIED, FT_TIE_FAILURE, &
                        ft_op_diff_t, ft_logit_stats_t, ft_parity_report_t, &
@@ -14,6 +14,7 @@ program test_parity
   call test_tensor_diffs_and_drift()
   call test_logits_and_flip_lemma()
   call test_kl_truncation_16()
+  call test_shift_and_extremes()
   call test_t2_bound_and_report()
 
   print '(a)', "test_parity: all parity metrics, tie-rule and report checks passed"
@@ -114,6 +115,46 @@ contains
       error stop "FAIL: full KL should exceed -16 truncated KL when tail token shifts"
     end if
   end subroutine test_kl_truncation_16
+
+  subroutine test_shift_and_extremes()
+    type(ft_logit_stats_t) :: st
+    type(ft_op_diff_t) :: diff
+    real(real32) :: x(4), y(4), inf
+    real(real64) :: tol, expected
+    real(real32), parameter :: largest = huge(1.0_real32)
+
+    x = 2.0_real32**80
+    y = 0.0_real32
+    call ft_compare_logits(y,x,0.0_real64,st)
+    if (st%logit_gate_pass .or. st%tie_class /= FT_TIE_FAILURE) error stop "raw shift must fail"
+    if (abs(st%kl_full)>1.e-12_real64 .or. abs(st%kl_trunc16)>1.e-12_real64) error stop "uniform shift"
+    y(1) = 1.0_real32
+    expected = log((3.0_real64+exp(1.0_real64))/4.0_real64)-0.25_real64
+    call ft_compare_logits(y,x,0.0_real64,st)
+    if (abs(st%kl_full-expected)>1.e-12_real64) error stop "shifted KL"
+    x = [largest,-largest,-largest,-largest]
+    y = -x
+    call ft_compare_logits(y,x,huge(tol),st)
+    if (.not.ieee_is_finite(st%ref_margin) .or. .not.ieee_is_finite(st%kl_full)) error stop "extreme finite logits"
+    if (st%tie_class/=FT_TIE_CERTIFIED .or. st%kl_full < real(largest,real64)) error stop "wide raw margin"
+    inf = ieee_value(0.0_real32,ieee_positive_inf)
+    x(2) = inf
+    call ft_compare_logits(x,x,0.0_real64,st)
+    if (st%logit_gate_pass .or. st%tie_class/=FT_TIE_FAILURE) error stop "nonfinite logits"
+    call ft_compare_tensors("inf",0,x,x,huge(tol),diff)
+    if (diff%passed .or. diff%worst_idx/=2) error stop "infinite tensor"
+    tol = ieee_value(0.0_real64,ieee_positive_inf)
+    call ft_compare_logits(y,y,tol,st)
+    if (st%logit_gate_pass) error stop "infinite tolerance"
+    call ft_compare_tensors("inf",0,y,y,tol,diff)
+    if (diff%passed) error stop "infinite tensor tolerance"
+    call ft_compare_logits(y(1:2),y(1:3),0.0_real64,st)
+    if (st%logit_gate_pass .or. st%kl_full < 1.e30_real64) error stop "different lengths"
+    call ft_compare_logits(y(:0),y(:0),0.0_real64,st)
+    if (st%logit_gate_pass) error stop "empty logits"
+    call ft_compare_logits(y(:1),y(:1),0.0_real64,st)
+    if (.not.st%logit_gate_pass .or. st%ref_margin<largest) error stop "singleton"
+  end subroutine test_shift_and_extremes
 
   subroutine test_t2_bound_and_report()
     character(len=*), parameter :: P_REP = "ft_tmp_w3_parity_report.txt"

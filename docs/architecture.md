@@ -66,23 +66,26 @@ fortransformer/
       ft_fixture_gen.f90       # 100% Fortran synthetic dense & MoE GGUF fixture builder
       ft_terminal_svg.f90      # Pure-Fortran vector SVG renderer for validation screenshots
   app/
-    main.f90                   # Thin CLI wrapper over the public library (23 subcommands + direct shorthand)
+    main.f90                   # CLI commands and direct shorthand
   example/
     minimal_generate.f90       # Minimal fpm library embedding example
     stream_and_probs.f90       # Streaming token callback and next-token probability example
+    prefill_sweep.f90          # Prefill tile measurements
+    release_fixture.f90        # Synthetic clean-host smoke model
   packaging/
-    README.md                  # Turnkey fpm-registry, conda-forge, and Homebrew recipes (Issue #35)
+    README.md                  # Draft fpm-registry, conda-forge, and Homebrew recipes (Issue #35)
   samples/
     maintenance_extract/       # Standalone external fpm consumer package (Issue #42)
     corpus_preflight/          # Offline corpus manifest validator & weighted PPL receipt (Issue #52)
     handoff_investigator/      # Offline maintenance handoff agent with BM25, graph & journal (Issue #53)
     model_foundry/             # Opt-in standalone F32 micro-decoder trainer & GGUF exporter (Issue #54)
+    chat_workbench/            # Offline conversation and session workbench
   scripts/
     verify_oracle.sh           # Development-time Linux llama.cpp R2 oracle verifier
   test/
     check.f90                  # Offline smoke and unit test driver (zero dependencies)
-    test_language_rule.f90     # 100% Fortran static checker enforcing the language rule (79 files)
-    test_*.f90                 # 30 additional offline test suites (32 total: parity, PQC, MoE, GPU-purity, UI, fuzz)
+    test_language_rule.f90     # 100% Fortran static checker enforcing the language rule
+    test_*.f90                 # 31 additional offline test suites (33 total, parity, PQC, MoE, GPU-purity, UI, fuzz)
   docs/
     spikes/                    # Standalone Fortran 2018 spikes (coarray_tp_spike.f90, gpu_offload_spike.f90)
     *.md                       # Design, math, research, parity, guide, heritage, benchmarks, screenshots
@@ -168,6 +171,26 @@ Mandatory safety rules on all untrusted input:
 3. Verify `pos + needed_bytes <= file_size` before reading or allocating any string, metadata array or tensor buffer.
 4. Reject any `uint64` field with bit 63 set (`val < 0_int64`) cleanly with `FT_ERR_LIMIT`.
 
+### Cache and export boundaries
+
+The native-endian `FTKV0001` header occupies exactly 100 bytes. It contains
+eight magic bytes, six 32-bit integers (endian tag, format, layers, KV heads,
+head width and used positions), a 64-byte model SHA-256 string and a 32-bit
+prompt count. Exactly that many 32-bit IDs precede the K and V arrays.
+For Q8_0, two binary16 scale arrays follow the signed bytes. The loader
+checks the file length before allocating IDs and rejects exponent 31 in
+half-precision values or scales. A failed payload read invalidates active
+positions. Only positions in the matched prefix can be reused.
+
+The CLI checks the model digest. Library callers can disable this check by
+passing a blank or all-zero digest. The digest identifies the model and
+does not authenticate the cache contents. Explicit saves create new files.
+Write and close failures return I/O errors and may leave a partial file.
+
+The calculator saves the caller's IEEE environment while parsing an
+expression, checks intermediate results for finiteness and restores the
+environment before returning a status.
+
 ## 6. Fortran 2018 coding standards
 
 Every file in `src/`, `app/` and `test/` follows these rules:
@@ -189,10 +212,10 @@ Every file in `src/`, `app/` and `test/` follows these rules:
 With `fpm` v0.13.0+ and v0.14.0 (`[features]` and `[profiles]`), compiler flags stay declarative in `fpm.toml` with zero Makefiles or CMake files for the Fortran product:
 
 - **Default build (`fpm build` / `fpm test`):** standard Fortran 2018, zero dependencies, no C, no OpenMP directives, no extras module, no `-ffast-math`.
-- **Strict profile (`--profile strict`):** `-std=f2018 -Wall -Wextra -Wimplicit-interface -Wunused -Werror` (zero warnings across all 30 test suites and 38 engine modules).
+- **Strict profile (`--profile strict`):** `-std=f2018 -Wall -Wextra -Wimplicit-interface -Wunused -Werror` (warnings are fatal).
 - **Reference profile (`--profile reference`):** `-std=f2018 -O2 -ffp-contract=off -Wall -Wextra -Wimplicit-interface -Wunused -Werror`. Used to generate and verify bit-exact/T0-T1 parity runs.
 - **Release CPU profile (`--profile release`):** `-std=f2018 -O3 -Wall -Wextra` (still without `-ffast-math`; `-Warray-temporaries -Werror=array-temporaries` passes with 0 warnings).
-- **Labeled fast / multicore / GPU profiles:** opt-in profiles added in Waves 8, 9 and 10 carrying explicit compiler-only parallelization or offload flags (such as Flang's `-fopenmp -fdo-concurrent-to-openmp=host`, `ifx -parallel`, `nvfortran -stdpar=multicore` or `-stdpar=gpu`), each documented in [docs/research.md](research.md) section 8.
+- **Multicore and GPU builds** use explicit compiler flags, including `-fdo-concurrent-to-openmp=host` for Flang and `-stdpar=gpu` for NVIDIA. See the [compiler notes](research.md).
 - **Optional extras module (off by default):** if an optional extras feature is ever added later, it lives in a single clearly isolated module (`src/extras/ft_extras.f90`) enabled only by an opt-in `fpm` feature that is never part of the default build.
 
 ### Optional extras module policy (Issue #10)

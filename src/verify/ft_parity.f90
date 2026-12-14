@@ -1,7 +1,7 @@
 !> Parity verification metrics, flip-lemma tie classifier, analytical T2 bounds,
 !> and standard 80-column parity report receipt (docs/parity.md, Issues #7 and #8).
 module ft_parity
-  use, intrinsic :: ieee_arithmetic, only: ieee_is_nan
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use ft_kinds, only: int32, real32, real64
   use ft_kernels_ref, only: ft_argmax_f32_ref
   implicit none
@@ -111,7 +111,6 @@ contains
     type(ft_op_diff_t), intent(out) :: diff
     real(real64) :: d, max_d, sum_sq_d, sum_sq_r
     integer :: i, n, worst
-    logical :: has_nan
 
     diff%name = name
     diff%layer = layer
@@ -119,7 +118,7 @@ contains
     n = min(size(ours), size(ref))
     diff%n = n
 
-    if (size(ours) /= size(ref) .or. n <= 0) then
+    if (size(ours) /= size(ref) .or. n <= 0 .or. .not. ieee_is_finite(tol)) then
       diff%max_abs = huge(1.0_real64)
       diff%rel_l2 = huge(1.0_real64)
       diff%worst_idx = 0
@@ -131,27 +130,22 @@ contains
     sum_sq_d = 0.0_real64
     sum_sq_r = 0.0_real64
     worst = 1
-    has_nan = .false.
     do i = 1, n
+      if (.not. ieee_is_finite(ours(i)) .or. .not. ieee_is_finite(ref(i))) then
+        diff%max_abs = huge(1.0_real64)
+        diff%rel_l2 = huge(1.0_real64)
+        diff%worst_idx = i
+        diff%passed = .false.
+        return
+      end if
       d = abs(real(ours(i), real64) - real(ref(i), real64))
-      if (ieee_is_nan(d)) then
-        if (.not. has_nan) worst = i
-        has_nan = .true.
-      else if (d > max_d .and. .not. has_nan) then
+      if (d > max_d) then
         max_d = d
         worst = i
       end if
       sum_sq_d = sum_sq_d + d * d
       sum_sq_r = sum_sq_r + real(ref(i), real64) * real(ref(i), real64)
     end do
-
-    if (has_nan) then
-      diff%max_abs = huge(1.0_real64)
-      diff%rel_l2 = huge(1.0_real64)
-      diff%worst_idx = worst
-      diff%passed = .false.
-      return
-    end if
 
     diff%max_abs = max_d
     diff%worst_idx = worst
@@ -160,7 +154,7 @@ contains
     else
       diff%rel_l2 = sqrt(sum_sq_d)
     end if
-    diff%passed = (max_d <= tol) .and. (.not. ieee_is_nan(max_d))
+    diff%passed = max_d <= tol
   end subroutine ft_compare_tensors
 
   !> Return 1-based index of the first failing op diff, or 0 if all pass.
@@ -196,47 +190,33 @@ contains
     integer(int32) :: ref_id1, ref_id2, ours_id1, ours_id2
     real(real32) :: ref_v1, ref_v2, ours_v1, ours_v2
     integer :: i, n
-    logical :: has_nan
+    real(real64) :: margin
 
     n = min(size(ours), size(ref))
     stats%n_vocab = n
-    if (size(ours) /= size(ref) .or. n <= 0) then
-      stats%max_abs = huge(1.0_real64)
-      stats%rel_l2 = huge(1.0_real64)
-      stats%logit_gate_pass = .false.
-      stats%tie_class = FT_TIE_FAILURE
-      return
-    end if
+    ! Initialize all failure metrics, including the distribution diagnostics.
+    stats%max_abs = huge(1.0_real64)
+    stats%rel_l2 = huge(1.0_real64)
+    stats%kl_full = huge(1.0_real64)
+    stats%kl_trunc16 = huge(1.0_real64)
+    if (size(ours) /= size(ref) .or. n <= 0) return
+    if (.not. ieee_is_finite(eps_t3)) return
+    if (eps_t3 < 0.0_real64) return
 
     max_d = 0.0_real64
     sum_sq_d = 0.0_real64
     sum_sq_r = 0.0_real64
-    mx_r = real(ref(1), real64)
-    mx_o = real(ours(1), real64)
-    has_nan = .false.
+    mx_r = -huge(1.0_real64)
+    mx_o = -huge(1.0_real64)
     do i = 1, n
+      if (.not. ieee_is_finite(ours(i)) .or. .not. ieee_is_finite(ref(i))) return
       d = abs(real(ours(i), real64) - real(ref(i), real64))
-      if (ieee_is_nan(d) .or. ieee_is_nan(ours(i)) .or. ieee_is_nan(ref(i))) then
-        has_nan = .true.
-      else if (d > max_d) then
-        max_d = d
-      end if
+      max_d = max(max_d, d)
       sum_sq_d = sum_sq_d + d * d
       sum_sq_r = sum_sq_r + real(ref(i), real64) * real(ref(i), real64)
-      if (real(ref(i), real64) > mx_r) mx_r = real(ref(i), real64)
-      if (real(ours(i), real64) > mx_o) mx_o = real(ours(i), real64)
+      mx_r = max(mx_r, real(ref(i), real64))
+      mx_o = max(mx_o, real(ours(i), real64))
     end do
-
-    if (has_nan) then
-      stats%max_abs = huge(1.0_real64)
-      stats%rel_l2 = huge(1.0_real64)
-      stats%kl_full = huge(1.0_real64)
-      stats%kl_trunc16 = huge(1.0_real64)
-      stats%top1_agree = .false.
-      stats%logit_gate_pass = .false.
-      stats%tie_class = FT_TIE_FAILURE
-      return
-    end if
 
     stats%max_abs = max_d
     if (sum_sq_r > 0.0_real64) then
@@ -251,18 +231,21 @@ contains
       sum_er = sum_er + exp(real(ref(i), real64) - mx_r)
       sum_eo = sum_eo + exp(real(ours(i), real64) - mx_o)
     end do
-    lse_r = mx_r + log(sum_er)
-    lse_o = mx_o + log(sum_eo)
+    ! Stay in shifted coordinates. A large offset can absorb log(sum_e).
+    lse_r = log(sum_er)
+    lse_o = log(sum_eo)
 
     kl_all = 0.0_real64
     kl_t16 = 0.0_real64
     do i = 1, n
-      log_pr = real(ref(i), real64) - lse_r
-      log_po = real(ours(i), real64) - lse_o
+      log_pr = (real(ref(i), real64) - mx_r) - lse_r
+      log_po = (real(ours(i), real64) - mx_o) - lse_o
       pr = exp(log_pr)
       term = pr * (log_pr - log_po)
       kl_all = kl_all + term
-      if (real(log_pr, real32) > -16.0_real32) then
+      if (log_pr > -16.0_real64) then
+        ! Preserve the reference binary32 threshold without narrowing huge gaps.
+        if (real(log_pr, real32) <= -16.0_real32) cycle
         kl_t16 = kl_t16 + term
       end if
     end do
@@ -275,19 +258,21 @@ contains
     stats%ref_top1 = ref_id1
     stats%ours_top1 = ours_id1
     if (n >= 2) then
-      stats%ref_margin = ref_v1 - ref_v2
+      margin = real(ref_v1, real64) - real(ref_v2, real64)
+      stats%ref_margin = real(min(margin,real(huge(1.0_real32),real64)),real32)
     else
+      margin = huge(1.0_real64)
       stats%ref_margin = huge(1.0_real32)
     end if
     stats%top1_agree = (ref_id1 == ours_id1)
-    stats%logit_gate_pass = (max_d <= eps_t3) .and. (.not. ieee_is_nan(max_d))
+    stats%logit_gate_pass = max_d <= eps_t3
 
     if (.not. stats%logit_gate_pass) then
       stats%tie_class = FT_TIE_FAILURE
     else if (stats%top1_agree) then
       stats%tie_class = FT_TIE_MATCH
     else if (eps_t3 > 0.0_real64 .and. &
-             real(stats%ref_margin, real64) <= 2.0_real64 * eps_t3) then
+             0.5_real64 * margin <= eps_t3) then
       stats%tie_class = FT_TIE_CERTIFIED
     else
       stats%tie_class = FT_TIE_FAILURE

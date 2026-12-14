@@ -42,7 +42,7 @@ Many mission-critical Fortran repositories span tens or hundreds of thousands of
 
 - **How `fortransformer` fits:**
   - `fortransformer graph` indexes `.f90` files directly into a **Compressed Sparse Row (CSR) Ontology & Knowledge Graph** (`module`, `use`, `type`, `subroutine`, `function` triples with exact `file:line` provenance) and extracts bounded k-hop BFS neighborhoods for zero-rot context injection.
-  - `fortransformer pi` provides a minimal Git-style **DAG Session Tree** (`/tree`, `/fork`, `/checkout`, `/index`, `/kg`, append-only JSONL export) so engineers can branch refactoring investigations without polluting context.
+  - `fortransformer pi` provides a minimal Git-style **DAG Session Tree** (`/tree`, `/fork`, `/checkout`, `/index`, `/kg`, JSONL export to a new file) so engineers can branch refactoring investigations without polluting context.
   - `fortransformer mcp` and `fortransformer a2a` expose these pure-Fortran tools over standard `stdio` JSON-RPC 2.0 (zero sockets, zero daemon) so external MCP/A2A hosts (editors, desktop clients, orchestrators) can call Fortran-native auditing, calculation, and ontology tools cleanly.
 
 ### Fit 4: Numerical-Methods Education, Model Interpretability, and Compiler Torture Testing
@@ -61,7 +61,7 @@ Regulated and security-conscious teams need reproducible receipts proving exact 
 - **How `fortransformer` fits:**
   - `info --sha256 --sha512 --sha3-512` and `models --sha512` / `--sha3-512` compute **NSA CNSA 2.0 SHA-512** (FIPS 180-4) and **NIST FIPS 202 SHA3-512** digests in 100% pure Fortran (overflow-free split-32-bit `int64` arithmetic + `Keccak-f[1600]`), and `sign`/`verify` produce and validate **NIST FIPS 205 `SLH-DSA-SHAKE-128f`** post-quantum detached signatures.
   - `diff` measures exact logit RMS, max absolute difference, and symmetric KL divergence between two quantizations (e.g., `Q8_0` vs `Q4_K_M`) of the same model, while `imatrix` profiles per-layer activation energy and outlier channels.
-  - `FTKV0001` snapshots and `SHA3-256` on-disk radix prefix caches (`--kv-dir`) bind cached prompt KV states (`F32`, `F16`, or `Q8_0`) to the model's cryptographic digest and reject tampered or truncated files cleanly.
+  - `FTKV0001` snapshots and `SHA3-256` on-disk radix prefix caches (`--kv-dir`) bind cached prompt KV states (`F32`, `F16`, or `Q8_0`) to the model's cryptographic digest and check sizes and finite values. Use a private directory. The digest does not authenticate the payload.
 
 ---
 
@@ -82,9 +82,9 @@ Every direction below preserves the core rule: **standard Fortran, zero C, zero 
 
 ### Near Term (Ready Now / Open Hardware Spikes)
 
-1. **Full Single-Source GPU Offload (Wave 10 & Wave 20: `#13`, `#14`, `#15`):** Wave 16 verified F32 `do concurrent` GPU offload on an NVIDIA RTX 4090 (`nvfortran 26.3-0 -stdpar=gpu`, `2.10x` pure GPU kernel speedup from coalesced layout, `0` bit diffs under `-Mnofma`), and Wave 20 eliminated all three documented `nvfortran 26.3` blockers (`S-1074`, `S-1058`, `gen_llvm_expr()`) in pure Fortran 2018 with an offline purity gate in `test_par_dc`. Next up: re-run live `nvfortran` on RTX 4090 / GB10 and complete the AMD (`amdflang`, `#14`) and Intel (`ifx`, `#15`) GPU hardware spikes.
+1. **GPU qualification**. The RTX 4090 full-engine run is recorded in [benchmarks](benchmarks.md). A GB10 unified-memory run and the AMD and Intel device checks still require hardware (#13, #14 and #15).
 2. **Quiet-Host Throughput Re-Benchmarking:** Re-run the full 11-model `bench --compare` matrix (`stories260K` through `OLMoE-1B-7B`) on a dedicated, idle host (no concurrent background workloads) to separate true memory-bandwidth efficiency from desktop-host noise.
-3. **Package Registry & `v1.0.0` Publication (`#35`):** Automated Linux/macOS/Windows GitHub Release binaries and turnkey `packaging/` recipes (`fpm-registry`, `conda-forge`, Homebrew) are complete; next up is tagging final `v1.0.0` and opening the upstream registry PRs.
+3. **Package registries**. Stable binaries and source archives are available on [GitHub Releases](https://github.com/pueo-labs/fortransformer/releases). The [draft recipes](../packaging/README.md) still require upstream review and publication (#35).
 
 ### Medium Term (Cutting-Edge 100% Standard Fortran)
 

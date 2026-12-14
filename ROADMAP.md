@@ -299,6 +299,13 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - Measure executable lines under `src/` with a separate unoptimized GCC test build. Require at least 80% overall and verify that every library source has coverage notes.
 - Declare the existing `ft_` module prefix and inspect the local [fpm archive](packaging/README.md#local-registry-preview-on-main) in CI. Compare the packaged manifest with the checkout and reject model weights (#35).
 
+## Wave 29. Numerical and file safety for 1.0.1
+
+- Keep KL stable under independent logit offsets and guard the binary64 margin test (#84).
+- Refuse existing output paths, discard oversized interactive commands and validate the exact cache extent, values and scales (#83). Compare a resumed short prompt byte for byte with a cold run.
+- Preserve the caller's IEEE environment while reporting calculator overflow, including nonfinite intermediates (#85).
+- Build with the activated conda compiler and verify the installed library with an independent Fortran consumer (#35).
+
 ## Open items
 
 - **NVIDIA DGX Spark (GB10, `cc121`) unified-memory run ([#13](https://github.com/pueo-labs/fortransformer/issues/13)):** Full-engine RTX 4090 (`cc89`) GPU validation is complete (`nvfortran 26.11-0`, CUDA `13.4`, all 11 GGUFs + `nsys`); an optional GB10 unified-memory (`-gpu=cc121,mem:unified`) run remains open to eliminate discrete-GPU PCIe decode transfers.

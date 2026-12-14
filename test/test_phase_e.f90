@@ -168,6 +168,8 @@ contains
     call assert_true(index(js, '"rounds":1') > 0 .and. index(js, '"verdict":') > 0, "team JSON valid")
     call ft_team_save_trace_md(mdpath, model%hp%name, tres, st)
     call assert_true(ft_is_ok(st), "save team Markdown trace")
+    call ft_team_save_trace_md(mdpath, "different", tres, st)
+    if (ft_is_ok(st)) error stop "team trace overwrote existing file"
     call delete_file(mdpath)
 
     ! 4. MCP stdio JSON-RPC 2.0 protocol checks
@@ -289,6 +291,8 @@ contains
                      "main lineage stays isolated from alt-branch")
     call ft_tree_save_jsonl(tree, jpath, st)
     call assert_true(ft_is_ok(st), "save pi session DAG to JSONL")
+    call ft_tree_save_jsonl(tree, jpath, st)
+    if (ft_is_ok(st)) error stop "session export overwrote existing file"
     call delete_file(jpath)
     deallocate (ch1, ch2)
   end subroutine test_graph_a2a_and_pi_tree
