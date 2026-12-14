@@ -11,11 +11,14 @@ How `fortransformer` measures performance, verifies parity alongside every speed
 | NVIDIA GPU (`do concurrent`) | `nvfortran 26.11-0` (CUDA `13.4`) | `-O3 -Mnofma -Mbackslash -stdpar=gpu -gpu=cc89,mem:separate,nofma` | **verified full engine on RTX 4090** (all 41 modules, 29 CUDA kernels, all 11 real GGUFs up to 6.92B Sparse MoE, `nsys`-verified; optional GB10 `cc121` open in [#13](https://github.com/pueo-labs/fortransformer/issues/13)) |
 | macOS arm64 & Windows x86_64 CPU | `gfortran` (Homebrew GCC / MSYS2 UCRT64) | `fpm build --profile release` with [platform link flags](../.github/workflows/release.yml) | [1.0.1 release verification](https://github.com/pueo-labs/fortransformer/actions/runs/49338533940) with clean-host inference and static compiler runtimes |
 | Coarrays | `gfortran 16`, `ifx`, `nvfortran` | `-fcoarray=lib -lcaf_shmem`; `-parallel`; `-stdpar=multicore` | spike tested (`-fcoarray=single`); multi-image runs planned |
-| AMD / Intel GPU | `amdflang`, `ifx` | `-fdo-concurrent-to-openmp=device`; `-fopenmp-target-do-concurrent` | GPU-offload-pure source ready; open hardware spikes ([#14](https://github.com/pueo-labs/fortransformer/issues/14), [#15](https://github.com/pueo-labs/fortransformer/issues/15)) |
+| AMD Radeon 8065S (Gorgon Halo) | ROCm 10.2 `amdflang` | `-O3 -fsafe-trampoline -ffp-contract=off -fopenmp -fdo-concurrent-to-openmp=device --offload-arch=gfx1151` | [Verified partial GPU offload](gorgon-halo.md) through 8B. CPU decode was faster. Instinct remains open in [#14](https://github.com/pueo-labs/fortransformer/issues/14). |
+| Intel GPU | `ifx` | `-fopenmp-target-do-concurrent` | Deferred pending hardware ([#15](https://github.com/pueo-labs/fortransformer/issues/15)) |
+
+The [December 2026 comparison](gorgon-halo.md) separates the Qwen4-35B-A3B server baseline from matched Fortran and llama.cpp runs on supported architectures. It includes hashes, timing spread, first divergences and transfer counts.
 
 ## 1. Measurement rules (K18, docs/math/05-cost.md)
 
-1. **No speed number without parity status:** `ft_bench_print_table` rejects any row whose `parity_status` is empty, and `fortransformer bench --compare` computes live full-vocabulary `max|dlogit|`, `RMS(dlogit)`, `1 - cos(u,v)`, `KL(p_ref || p_test)`, and `top-1` margin alongside every throughput row.
+1. **No speed number without parity status:** `ft_bench_print_table` rejects any row whose `parity_status` is empty, and `fortransformer bench --compare` computes live full-vocabulary `max|dlogit|`, `RMS(dlogit)`, `1 - cos(u,v)`, `KL(p_ref || p_test)`, and `top-1` margin for the last prompt position. Uncompared rows, including decode, say `not checked`. Treat the older screenshots as historical, not as evidence of measured parity.
 2. **Matching `llama-bench` statistics:** Each repetition records `rate_r = n_tokens / t_seconds`. Published tables report the arithmetic mean of repetition rates and sample standard deviation (divisor `n - 1`), excluding warm-up passes. Rows with fewer than 5 repetitions are tagged `[n5]`.
 3. **Roofline accounting:** Every run prints exact parameter count `P`, weights read per token, effective bits-per-weight (BPW), exact `F(t) = 2M + 4*L*H*d_h*t` FLOPs/token, `B(t) = B_weights + B_kv*(t+1)` bytes/token, arithmetic intensity `I = F(t)/B(t)` (FLOP/B), attention crossover `t*(FLOP)`, KV crossover `t*(KV)`, achieved memory bandwidth (GB/s), and fraction of the hand-written Fortran STREAM copy/triad bandwidth probe.
 4. **Clock validation:** Uses standard Fortran `system_clock` with `int64` `count_rate`; zero or negative deltas abort cleanly.
@@ -298,7 +301,7 @@ A successful compilation alone leaves device execution unverified.
 # NVIDIA standalone probe for the RTX 4090. The separate GB10 experiment remains open.
 nvfortran -O3 -Mnofma -Mbackslash -stdpar=gpu -gpu=cc89,mem:separate,nofma docs/spikes/gpu_offload_spike.f90 -o gpu_offload_spike
 
-# AMD GPU (amdflang AFAR 24.4.0+, Issue #14; add -fopenmp-force-usm & HSA_XNACK=1 on MI250X/MI300A):
+# AMD GPU on Gorgon Halo with ROCm 10.2. Set GFX=gfx1151 and leave XNACK unset.
 amdflang -O3 -ffp-contract=off -fopenmp -fdo-concurrent-to-openmp=device --offload-arch="$GFX" docs/spikes/gpu_offload_spike.f90 -o gpu_offload_spike
 
 # Intel GPU (ifx 2026.2+, Issue #15):
