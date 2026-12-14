@@ -325,31 +325,35 @@ contains
     character(len=*), intent(in) :: path, model_name
     type(ft_team_result_t), intent(in) :: res
     type(ft_status_t), intent(out) :: status
-    integer :: u, ios, i
+    integer :: u, ios, i, close_ios
 
-    open (newunit=u, file=path, status="replace", action="write", iostat=ios)
+    open (newunit=u, file=path, status="new", action="write", iostat=ios)
     if (ios /= 0) then
-      status = ft_status_err(FT_ERR_IO, "cannot open team trace file: " // trim(path))
+      status = ft_status_err(FT_ERR_IO, "choose a new writable path: " // trim(path))
       return
     end if
-    write (u, '(a)') "# fortransformer Multi-Agent Bot Team Trace"
-    write (u, '(a)') ""
-    write (u, '(a,a)') "- **Model:** ", trim(model_name)
-    write (u, '(a,i0)') "- **Rounds:** ", res%n_rounds
-    write (u, '(a,a)') "- **Verdict:** ", trim(res%verdict)
-    write (u, '(a,i0)') "- **Tool calls:** ", res%total_tool_calls
-    write (u, '(a,i0)') "- **Generated tokens:** ", res%total_generated
-    write (u, '(a,a,a)') "- **Elapsed:** ", ft_json_real64(res%elapsed_secs), " s"
-    write (u, '(a)') ""
-    write (u, '(a)') "## Blackboard Audit Log"
+    if (ios == 0) write (u, '(a)', iostat=ios) "# fortransformer Multi-Agent Bot Team Trace"
+    if (ios == 0) write (u, '(a)', iostat=ios) ""
+    if (ios == 0) write (u, '(a,a)', iostat=ios) "- **Model:** ", trim(model_name)
+    if (ios == 0) write (u, '(a,i0)', iostat=ios) "- **Rounds:** ", res%n_rounds
+    if (ios == 0) write (u, '(a,a)', iostat=ios) "- **Verdict:** ", trim(res%verdict)
+    if (ios == 0) write (u, '(a,i0)', iostat=ios) "- **Tool calls:** ", res%total_tool_calls
+    if (ios == 0) write (u, '(a,i0)', iostat=ios) "- **Generated tokens:** ", res%total_generated
+    if (ios == 0) write (u, '(a,a,a)', iostat=ios) "- **Elapsed:** ", ft_json_real64(res%elapsed_secs), " s"
+    if (ios == 0) write (u, '(a)', iostat=ios) ""
+    if (ios == 0) write (u, '(a)', iostat=ios) "## Blackboard Audit Log"
     do i = 1, res%board%n_entries
-      write (u, '(a)') ""
-      write (u, '(a,i0,a,i0,1x,a,a,a)') "### Entry #", res%board%entries(i)%seq, &
+      if (ios == 0) write (u, '(a)', iostat=ios) ""
+      if (ios == 0) write (u, '(a,i0,a,i0,1x,a,a,a)', iostat=ios) "### Entry #", res%board%entries(i)%seq, &
         " (Round ", res%board%entries(i)%round, res%board%entries(i)%author, "/", &
         res%board%entries(i)%key // ")"
-      write (u, '(a)') trim(res%board%entries(i)%value)
+      if (ios == 0) write (u, '(a)', iostat=ios) trim(res%board%entries(i)%value)
     end do
-    close (u)
+    close (u, iostat=close_ios)
+    if (ios /= 0 .or. close_ios /= 0) then
+      status = ft_status_err(FT_ERR_IO, "write error saving team trace: " // trim(path))
+      return
+    end if
     status = ft_status_ok()
   end subroutine ft_team_save_trace_md
 

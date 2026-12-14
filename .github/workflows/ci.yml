@@ -93,11 +93,50 @@ jobs:
           printf 'changed\n' > "$dir/input"
           if "$bin" verify "$dir/input" "$dir/output" "$key"; then exit 1; fi
 
+      - name: Verify cache reuse and interactive save boundaries offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin=$(find "$PWD/build" -type f -name fortransformer -perm -111 -print -quit)
+          fixture=$(find "$PWD/build" -type f -name release_fixture -perm -111 -print -quit)
+          cd "$(mktemp -d)"
+          "$fixture"
+          model=release-smoke.gguf
+          cp "$model" original
+          run=("$bin" run --json --max-tokens 2)
+          "${run[@]}" --save-kv prefix.ftkv "$model" "hello world"
+          cp prefix.ftkv prior
+          if "${run[@]}" --save-kv prefix.ftkv "$model" he; then exit 1; fi
+          cmp prior prefix.ftkv
+          if "${run[@]}" --save-kv "$model" "$model" he; then exit 1; fi
+          cmp original "$model"
+          "${run[@]}" --load-kv prefix.ftkv --save-kv shorter.ftkv "$model" he > warm.json
+          grep -q '"cached_tokens":1,' warm.json
+          "${run[@]}" --save-kv cold.ftkv "$model" he
+          cmp shorter.ftkv cold.ftkv
+          printf 'preserve\n' > keep.md
+          printf '/save keep.md\n%-2049s\n/save next.md\n/quit\n' '/save blocked.md' |
+            "$bin" chat --plain --chat chatml "$model" > chat.log 2>&1
+          printf 'preserve\n' | cmp - keep.md
+          test ! -e blocked.md
+          grep -q 'Line too long' chat.log
+          grep -q 'chat transcript' next.md
+          printf '%-2049s\n/save session.jsonl\n/quit\n' '/save blocked.jsonl' |
+            "$bin" pi "$model" > pi.log
+          test ! -e blocked.jsonl
+          grep -q 'Line too long' pi.log
+          test -f session.jsonl
+
+      - name: Exercise numerical error paths with IEEE traps enabled
+        run: |
+          fpm test test_security_fuzz test_parity test_phase_e test_agent --flag \
+            "-std=f2018 -O2 -ffp-contract=off -ffpe-trap=invalid,zero,overflow -Wall -Wextra -Werror"
+
       - name: Enforce language rule
         shell: bash
         run: |
           args=()
-          for f in $(find src app test example samples -name build -prune -o -type f -name '*.f90' -print | sort); do
+          for f in $(find src app test example samples packaging -name build -prune -o -type f -name '*.f90' -print | sort); do
             case "$f" in
               src/kernels/*ref*.f90) args+=(--ref "$f") ;;
               *) args+=(--src "$f") ;;

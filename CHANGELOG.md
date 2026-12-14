@@ -1,5 +1,21 @@
 # Release notes
 
+## 1.0.1
+
+- **Choose new output names.** KV saves, chat transcripts, team traces and
+  session exports now fail if the destination already exists. Chat and pi
+  discard input longer than 2048 bytes and accept the next command.
+- Snapshot loads check the exact byte count and reject nonfinite values in
+  F32 and F16 data and Q8_0 scales. A shorter prompt now discards stale
+  cached positions before saving. Use trusted local caches only.
+- KL diagnostics retain the log normalizer for large common logit offsets.
+  Raw differences still count toward the parity gate. Invalid values and
+  tolerances fail the comparison.
+- The calculator returns an error on nonfinite intermediates, including
+  when embedded in a program with IEEE traps enabled.
+- The conda recipe uses the activated compiler and archiver. A separate
+  Fortran program checks the installed module and library.
+
 ## 1.0.0
 
 The first stable tag packages the standard Fortran 2018 library and CLI.

@@ -1057,6 +1057,8 @@ contains
       deallocate (loaded_ids)
     end if
 
+    ! A partial prefix hit invalidates all subsequent cached positions.
+    kv%n_used = start_p0
     allocate (delta_ids(size(prompt_ids) - start_p0))
     delta_ids = prompt_ids(start_p0 + 1:)
 
@@ -1655,7 +1657,7 @@ contains
     integer, intent(in) :: total_args
     character(len=*), intent(in), optional :: direct_model
     integer :: idx, max_new, ios, chat_fmt, n_msgs, i, ctx_cap, run_ctx, n_match, n_prev
-    integer :: yarn_orig_override, n_turns, tot_gen_toks, u_md
+    integer :: yarn_orig_override, n_turns, tot_gen_toks, u_md, close_ios
     integer(int32) :: kv_mode
     integer(int64) :: seed
     real(real32) :: yarn_scale_override
@@ -1663,7 +1665,7 @@ contains
     logical :: no_color_opt, use_color, has_env_m
     character(len=:), allocatable :: a, val_s, model_path, sys_msg, detok_gen, stop_seq
     character(len=:), allocatable :: kv_lbl, path_lbl, save_target
-    character(len=2048) :: line_buf
+    character(len=2049) :: line_buf
     character(len=180) :: footer_buf
     character(len=64) :: model_sha
     type(ft_model_t) :: model
@@ -1891,8 +1893,14 @@ contains
         write (output_unit, '(a)', advance='no') ft_ui_cyan("you> ", use_color)
         flush (output_unit)
       end if
-      read (input_unit, '(a)', iostat=ios) line_buf
-      if (ios /= 0) exit
+      read (input_unit, '(a)', advance="no", iostat=ios) line_buf
+      if (ios == 0) then
+        ! Discard the rest of this record. Never execute a truncated command.
+        read (input_unit, '(a)', iostat=ios) line_buf
+        write (output_unit, '(a)') "Line too long. Limit 2048 bytes."
+        cycle
+      end if
+      if (ios /= iostat_eor) exit
       a = trim(line_buf)
       if (len(a) == 0) cycle
       if (a == "/quit" .or. a == "/exit") exit
@@ -1905,7 +1913,7 @@ contains
         write (output_unit, '(a)') "    /top-p <val>       Set nucleus sampling top-p in (0, 1]"
         write (output_unit, '(a)') "    /think on|off      Toggle thinking mode (for reasoning models)"
         write (output_unit, '(a)') "    /system <msg>      Set system prompt and reset conversation"
-        write (output_unit, '(a)') "    /save <file>       Export Markdown (.md/.txt) or KV snapshot (.ftkv)"
+        write (output_unit, '(a)') "    /save <new file>   Export Markdown (.md/.txt) or KV snapshot (.ftkv)"
         write (output_unit, '(a)') "    /reset             Clear conversation history and KV cache"
         write (output_unit, '(a)') "    /quit              Exit chat"
         cycle
@@ -2021,24 +2029,31 @@ contains
           cycle
         end if
         if (ft_ui_ends_with_ci(save_target, ".md") .or. ft_ui_ends_with_ci(save_target, ".txt")) then
-          open (newunit=u_md, file=save_target, status="replace", action="write", iostat=ios)
+          open (newunit=u_md, file=save_target, status="new", action="write", iostat=ios)
           if (ios /= 0) then
-            write (error_unit, '(a,a)') "save error: cannot open ", save_target
+            write (error_unit, '(a,a)') "save error: choose a new writable path: ", save_target
           else
-            write (u_md, '(a,a)') "# fortransformer chat transcript: ", trim(model%hp%name)
-            write (u_md, '(a)') ""
+            if (ios == 0) write (u_md, '(a,a)', iostat=ios) "# fortransformer chat transcript: ", trim(model%hp%name)
+            if (ios == 0) write (u_md, '(a)', iostat=ios) ""
             do i = 1, n_msgs
-              write (u_md, '(a,a)') "## ", trim(history(i)%role)
-              write (u_md, '(a)') trim(history(i)%content)
-              write (u_md, '(a)') ""
+              if (ios == 0) write (u_md, '(a,a)', iostat=ios) "## ", trim(history(i)%role)
+              if (ios == 0) write (u_md, '(a)', iostat=ios) trim(history(i)%content)
+              if (ios == 0) write (u_md, '(a)', iostat=ios) ""
             end do
-            close (u_md)
+            close (u_md, iostat=close_ios)
+            if (ios /= 0 .or. close_ios /= 0) then
+              write (error_unit, '(a,a)') "save error: write failed for ", save_target
+              cycle
+            end if
             write (output_unit, '(a,a,a,i0,a)') "  [exported transcript to ", save_target, &
               " (", n_msgs, " messages)]"
           end if
         else
           call ft_sha256_file(model_path, model_sha, st)
-          if (.not. ft_is_ok(st)) model_sha = repeat("0", 64)
+          if (.not. ft_is_ok(st)) then
+            write (error_unit, '(a,a)') "save error: ", st%message
+            cycle
+          end if
           call ft_kv_cache_save(save_target, kv, model_sha, cached_ids, st)
           if (ft_is_ok(st)) then
             write (output_unit, '(a,a,a,i0,a)') "  [saved KV snapshot to ", save_target, &
@@ -4263,7 +4278,7 @@ contains
     print '(a)', "                     [--yarn-scale S] [--yarn-orig-ctx N] [--seed S] [--gumbel]"
     print '(a)', "                     [--draft M] [--lookup] [--choices A,B,C] [--json-object] [--namelist]"
     print '(a)', "                     [--chat auto|chatml|llama3] [--system MSG] [--no-think] [--stop S]"
-    print '(a)', "                     [--save-kv F] [--load-kv F] [--kv-dir DIR] [--kv-f16|--kv-q8]"
+    print '(a)', "                     [--save-kv NEW_FILE] [--load-kv F] [--kv-dir DIR] [--kv-f16|--kv-q8]"
     print '(a)', "                     [--opt|--par] [--deterministic] [--stream] [--plain|--json] <model.gguf> <prompt>"
     print '(a)', "  fortransformer tokenize [--bos|--no-bos] [--special] [--ids|--count|--file|--decode|--vocab] <model.gguf> <arg>"
     print '(a)', ""

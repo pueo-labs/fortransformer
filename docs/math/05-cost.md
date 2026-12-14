@@ -49,7 +49,7 @@ Generation reads every matvec weight and the norm gains once, one embedding row,
 B(t) = \underbrace{\textstyle\sum_{\text{tensors}\ne\text{embedding}}\!\!\mathrm{bytes}}_{\text{weights read}} + \mathrm{bytes}(\text{one embedding row}) + 2LH_{kv}d_h\,b_{kv}\,(t+1),
 ```
 
-with $`b_{kv}`$ the bytes per cache element (4 for F32, 2 for F16). For a tied model the embedding table *is* the output matrix and is read in full once. Block formats cost $`b/B`$ bytes per element: F32 4, Q8_0 $`34/32=1.0625`$, Q4_0 $`18/32=0.5625`$, Q4_K $`144/256=0.5625`$, Q5_K $`0.6875`$, Q6_K $`210/256=0.8203`$.
+with $`b_{kv}`$ the bytes per cache element (4 for F32, 2 for F16). For Q8_0 KV, replace $`d_h b_{kv}`$ with $`d_h + 2 \lceil d_h / 32 \rceil`$ bytes per head and position. Each partial block also needs a binary16 scale. For a tied model the embedding table *is* the output matrix and is read in full once. Block formats cost $`b/B`$ bytes per element: F32 4, Q8_0 $`34/32=1.0625`$, Q4_0 $`18/32=0.5625`$, Q4_K $`144/256=0.5625`$, Q5_K $`0.6875`$, Q6_K $`210/256=0.8203`$.
 
 | Fixture | weights read (B) | KV bytes per position (F32) | $`t`$ | $`F(t)`$ | $`B(t)`$ (F32 cache) | intensity $`F/B`$ (FLOP/B) | tokens/s per GB/s of bandwidth |
 |---|---|---|---|---|---|---|---|

@@ -2,8 +2,9 @@
 !> standard Fortran 2018. Designed to run cleanly under -fcheck=all and
 !> -fsanitize=address,undefined (ASan/UBSan).
 program test_security_fuzz
-  use, intrinsic :: iso_fortran_env, only: error_unit
-  use fortransformer, only: int8, int32, real64, FT_KV_F32, &
+  use, intrinsic :: iso_fortran_env, only: error_unit, int16
+  use, intrinsic :: ieee_exceptions, only: ieee_overflow, ieee_get_halting_mode, ieee_support_halting, ieee_get_flag
+  use fortransformer, only: int8, int32, real64, FT_KV_F32, FT_KV_F16, FT_KV_Q8_0, ft_kv_cache_save, &
                             ft_status_t, ft_is_ok, &
                             ft_kv_cache_t, ft_kv_cache_init, ft_kv_cache_load, ft_kv_cache_free, &
                             ft_context_t, ft_tool_call_t, ft_tokenizer_t, ft_context_init, &
@@ -17,6 +18,7 @@ program test_security_fuzz
   implicit none
 
   call test_kv_snapshot_bombs()
+  call test_snapshot_integrity()
   call test_calc_adversarial()
   call test_sandbox_traversal()
   call test_mcp_and_a2a_fuzz()
@@ -26,6 +28,52 @@ program test_security_fuzz
   print '(a)', "test_security_fuzz: all adversarial security, bounds, and fuzz checks passed"
 
 contains
+
+  subroutine test_snapshot_integrity()
+    type(ft_kv_cache_t) :: kv
+    type(ft_status_t) :: st
+    integer(int32), allocatable :: ids(:)
+    integer(int32), parameter :: modes(*) = [FT_KV_F32, FT_KV_F16, FT_KV_Q8_0]
+    character(len=*), parameter :: path = "test_snapshot_integrity.ftkv", sha = repeat("a",64)
+    integer :: u, i
+
+    do i = 1, size(modes)
+      call ft_kv_cache_init(kv, 1, 1, 4, 4, st, modes(i))
+      if (.not. ft_is_ok(st)) error stop "snapshot init"
+      kv%n_used = 1
+      select case (modes(i))
+      case (FT_KV_F32)
+        kv%k = 0
+        kv%v = 1
+      case (FT_KV_F16)
+        kv%k_f16 = 0
+        kv%v_f16 = int(z'7c00', int16) ! infinity
+      case (FT_KV_Q8_0)
+        kv%k_q8 = 0
+        kv%v_q8 = 0
+        kv%k_q8_sc = int(z'7e01', int16) ! NaN scale
+        kv%v_q8_sc = 0
+      end select
+      call ft_kv_cache_save(path, kv, sha, [7_int32], st)
+      if (.not. ft_is_ok(st)) error stop "snapshot fixture save"
+      if (modes(i) == FT_KV_F32) then
+        call ft_kv_cache_save(path, kv, sha, [9_int32], st)
+        if (ft_is_ok(st)) error stop "snapshot overwrite"
+        call ft_kv_cache_load(path, kv, sha, ids, st)
+        if (.not. ft_is_ok(st)) error stop "existing snapshot unreadable"
+        if (size(ids) /= 1 .or. any(ids /= 7)) error stop "existing snapshot modified"
+        open (newunit=u, file=path, status="old", access="stream", form="unformatted", position="append")
+        write (u) 1_int8
+        close (u)
+      end if
+      call ft_kv_cache_load(path, kv, sha, ids, st)
+      if (ft_is_ok(st) .or. allocated(ids)) error stop "invalid snapshot accepted"
+      if (modes(i) /= FT_KV_F32 .and. kv%n_used /= 0) error stop "invalid payload left active"
+      call ft_kv_cache_free(kv)
+      open (newunit=u, file=path, status="old")
+      close (u, status="delete")
+    end do
+  end subroutine test_snapshot_integrity
 
   subroutine test_kv_snapshot_bombs()
     type(ft_kv_cache_t) :: kv
@@ -39,7 +87,7 @@ contains
     call ft_kv_cache_init(kv, 2, 2, 4, 32, st, FT_KV_F32)
     if (.not. ft_is_ok(st)) error stop "kv init failed"
 
-    ! 1. Crafted 96-byte snapshot claiming n_prompt = 2,147,483,647 (OOM bomb!)
+    ! 1. Crafted 100-byte snapshot claiming n_prompt = 2,147,483,647 (OOM bomb!)
     open (newunit=u, file=F_BOMB, access="stream", form="unformatted", &
           status="replace", action="write")
     write (u) "FTKV0001", 1_int32, FT_KV_F32, 2_int32, 2_int32, 4_int32, &
@@ -84,6 +132,8 @@ contains
     real(real64) :: v
     type(ft_status_t) :: st
 
+    logical :: trap_before, trap_after, flag_before, flag_after
+
     ! Deep unary recursion bomb (must hit CALC_MAX_DEPTH cleanly, never stack overflow)
     call ft_calc_eval(repeat("-", 200) // "1", v, st)
     if (ft_is_ok(st)) error stop "deep unary recursion should fail"
@@ -103,8 +153,22 @@ contains
     call ft_calc_eval("(-4) ^ 0.5", v, st)
     if (ft_is_ok(st)) error stop "neg base fractional exp should fail"
 
+    if (ieee_support_halting(ieee_overflow)) call ieee_get_halting_mode(ieee_overflow, trap_before)
+    call ieee_get_flag(ieee_overflow, flag_before)
     call ft_calc_eval("exp(1000)", v, st)
     if (ft_is_ok(st)) error stop "exp overflow should fail"
+    call ft_calc_eval("1 / (1e200 * 1e200)", v, st)
+    if (ft_is_ok(st)) error stop "intermediate overflow masked by division"
+    call ft_calc_eval("atan(1e9999)", v, st)
+    if (ft_is_ok(st)) error stop "literal overflow masked by atan"
+    call ft_calc_eval("2 + 3", v, st)
+    if (.not.ft_is_ok(st) .or. abs(v - 5.0_real64) > epsilon(v)) error stop "calculator recovery"
+    call ieee_get_flag(ieee_overflow, flag_after)
+    if (flag_before .neqv. flag_after) error stop "calculator leaked an overflow flag"
+    if (ieee_support_halting(ieee_overflow)) then
+      call ieee_get_halting_mode(ieee_overflow, trap_after)
+      if (trap_before .neqv. trap_after) error stop "calculator changed the caller's overflow trap"
+    end if
 
     call ft_calc_eval("log(0)", v, st)
     if (ft_is_ok(st)) error stop "log(0) should fail"

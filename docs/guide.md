@@ -138,12 +138,26 @@ fortransformer a2a --serve [/path/to/model.gguf]
 - `models [--sha256|--sha512|--sha3-512] <model1.gguf> [model2.gguf ...]`
 - `tokenize [--bos|--no-bos] [--special] [--ids|--count] [--file] <model.gguf> <text|file>`
 - `tokenize --decode [--special] <model.gguf> <id1,id2,...>` / `tokenize --vocab <model.gguf> <id|substring>`
-- `run [--max-tokens N] [--ctx C] [--temp T] [--top-k K] [--top-p P] [--min-p M] [--repeat-penalty R] [--presence-penalty P] [--frequency-penalty F] [--dry-multiplier M] [--dry-base B] [--dry-allowed-length L] [--xtc-prob P] [--xtc-threshold T] [--top-n-sigma N] [--typical-p P] [--mirostat-tau T] [--mirostat-eta E] [--logit-bias ID:VAL,...] [--yarn-scale S] [--yarn-orig-ctx N] [--seed S] [--gumbel] [--draft M] [--draft-k K] [--lookup] [--lookup-n N] [--lookup-k K] [--choices A,B,C] [--json-object] [--namelist] [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--stop S] [--save-kv F] [--load-kv F] [--kv-dir DIR] [--kv-f16|--kv-q8] [--opt|--par] [--deterministic] [--stream] [--plain|--json] <model.gguf> <prompt>`
+- `run [--max-tokens N] [--ctx C] [--temp T] [--top-k K] [--top-p P] [--min-p M] [--repeat-penalty R] [--presence-penalty P] [--frequency-penalty F] [--dry-multiplier M] [--dry-base B] [--dry-allowed-length L] [--xtc-prob P] [--xtc-threshold T] [--top-n-sigma N] [--typical-p P] [--mirostat-tau T] [--mirostat-eta E] [--logit-bias ID:VAL,...] [--yarn-scale S] [--yarn-orig-ctx N] [--seed S] [--gumbel] [--draft M] [--draft-k K] [--lookup] [--lookup-n N] [--lookup-k K] [--choices A,B,C] [--json-object] [--namelist] [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--stop S] [--save-kv NEW_FILE] [--load-kv F] [--kv-dir DIR] [--kv-f16|--kv-q8] [--opt|--par] [--deterministic] [--stream] [--plain|--json] <model.gguf> <prompt>`
 - `chat [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--ctx C] [--max-tokens N] [--temp T] [--dry-multiplier M] [--xtc-prob P] [--yarn-scale S] [--yarn-orig-ctx N] [--stop S] [--seed S] [--kv-f16|--kv-q8] [--ref|--opt|--par] [--deterministic] [--plain] [--no-color] [model.gguf]`
 - `bench [--pp N] [--tg M] [--reps R] [--kv-f16|--kv-q8] [--opt|--par|--compare] <model.gguf>`
 - `ppl [--file PATH] [--stride N] [--ctx C] [--kv-f16|--kv-q8]`, `probs [--top-k K] [--logit-lens]`, `embed [--pooling last|mean]`, `diff`, `attn [--layer L] [--head H]`, `imatrix [--file PATH] [--ctx C]`, `eval [--suite FILE]`, `doctor`
 - `agent [--json]`, `team [--max-rounds R] [--save-trace FILE] [--json]`, `pi`, `graph [--hops H] [--query Q] [--json] <file1.f90|triples.tsv> [...]`, `mcp [--kv-f16|--kv-q8]`, `a2a [--card|--serve] [--kv-f16|--kv-q8] [--opt|--par]`
 - Every subcommand supports `-h` / `--help` (and `--` to separate options from positional filenames); global `-v` / `-V` / `--version` prints the version banner; `NO_COLOR=1` or `--no-color` disables ANSI styling; `FORTRANSFORMER_MODEL=<path>` supplies a default model path for `ask`, `chat`, and `info`.
+
+### Saving work safely
+
+Use a new filename for each `--save-kv`, chat `/save`, pi `/save` or team
+trace. A collision leaves the existing file intact. Chat writes Markdown for
+`.md` and `.txt` and a binary snapshot otherwise. Use `.ftkv` for snapshots.
+Pi exports the full session tree as JSONL. Both prompts discard an entire
+line over 2048 bytes, including trailing spaces, and then accept a new line.
+
+Keep transcripts and caches private. A cache contains prompt token IDs and
+activations. Only load trusted snapshots in a private directory with the
+same model, KV format and position settings. A metadata check cannot detect
+every change to the payload. After an interrupted write, discard the
+partial output. An existing radix cache key is reused without replacing it.
 
 ## 3. Using `fortransformer` as an `fpm` Fortran library
 
@@ -151,7 +165,7 @@ Add `fortransformer` to your project's `fpm.toml`:
 
 ```toml
 [dependencies]
-fortransformer = { git = "https://github.com/pueo-labs/fortransformer" }
+fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.0.1" }
 ```
 
 Two complete runnable examples ship in `example/`:
@@ -184,9 +198,9 @@ Every numerical step in the forward pass has a readable reference implementation
 
 ## 5. How `fortransformer` is tested
 
-- **Offline CI suite (`fpm test --profile strict`):** 30 standalone test programs run 100% offline with zero weights committed and zero network calls, including a pure-Fortran static language-rule auditor (`test/test_language_rule.f90`, 73 files scanned) that audits every source, test, example, manifest, and workflow file.
+- **Offline CI suite**. The 33 test programs run locally with `fpm test --profile strict`. CI also audits Fortran in examples, samples and packaging, checks the manifest and workflows, exercises IEEE traps, and requires at least 80% executable line coverage under `src/`.
 - **Cross-compiler verification:** Tested on both GNU Fortran (`gfortran 16.2.0`) and LLVM `flang 23.1.7` (1 to 16 threads with `-fdo-concurrent-to-openmp=host`).
-- **Oracle parity ladder (`docs/parity.md`):** Verified locally against current `llama.cpp` (latest recorded pass: `b13043` Decision R2) across 11 real open-weight GGUFs from `260K` parameters up to `6.92B` total parameters (`OLMoE-1B-7B` 64-expert Sparse MoE).
+- **Oracle parity ladder (`docs/parity.md`):** Measured against the pinned `llama.cpp` build (`b13043`, Decision R2) across 11 real open-weight GGUFs from `260K` parameters up to `6.92B` total parameters (`OLMoE-1B-7B` 64-expert Sparse MoE).
 
 ### Local signature receipts
 

@@ -8,7 +8,7 @@ with the same compiler and version as the consumer. Module files are compiler-sp
 
 ```toml
 [dependencies]
-fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.0.0" }
+fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.0.1" }
 ```
 
 To install the CLI, static archive and compiler modules to a private prefix,
@@ -82,8 +82,9 @@ a separate fpm 0.14.0 consumer resolved the public tag to
 `1d52a02c2e431fb95e624dc06e141ad8bca75c79` and ran a banner and exponential
 check. A rebuild of the named archive with `fpm install --profile release`
 provided the CLI, library and modules. A second consumer linked against those
-installed files and passed the same check. The compiler was gfortran 16.2.0 UCRT64. The recipes still need native
-package manager testing.
+installed files and passed the same check. The compiler was gfortran 16.2.0 UCRT64. The Linux x86_64 conda build was tested with rattler-build 0.81.0,
+including a consumer linked against the installed archive. The Homebrew
+formula still needs a native audit.
 
 1. **Fortran registry**. Follow the [fpm publishing guide](https://fpm.fortran-lang.org/registry/publish.html).
    `fpm publish --show-package-version` reads the local manifest. Publication

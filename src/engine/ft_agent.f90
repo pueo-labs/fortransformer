@@ -5,6 +5,8 @@
 module ft_agent
   use, intrinsic :: iso_fortran_env, only: output_unit
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
+  use, intrinsic :: ieee_exceptions, only: ieee_status_type, ieee_get_status, ieee_set_status, &
+                                         ieee_support_halting, ieee_set_halting_mode, ieee_all
   use ft_kinds, only: int32, int64, real32, real64
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
                        FT_ERR_INVALID_ARG, FT_ERR_FORMAT, FT_ERR_LIMIT, FT_ERR_IO
@@ -130,7 +132,8 @@ contains
     character(len=*), intent(in) :: expr
     real(real64), intent(out) :: val
     type(ft_status_t), intent(out) :: status
-    integer :: pos, n
+    integer :: pos, n, i
+    type(ieee_status_type) :: caller_env
 
     val = 0.0_real64
     pos = 1
@@ -140,7 +143,13 @@ contains
       return
     end if
     status = ft_status_ok()
+    ! Keep expression errors local, including when a host enables IEEE traps.
+    call ieee_get_status(caller_env)
+    do i = 1, size(ieee_all)
+      if (ieee_support_halting(ieee_all(i))) call ieee_set_halting_mode(ieee_all(i), .false.)
+    end do
     call parse_expr(expr(1:n), pos, 0, val, status)
+    call ieee_set_status(caller_env)
     if (.not. ft_is_ok(status)) return
     call skip_ws(expr(1:n), pos)
     if (pos <= n) then
@@ -151,6 +160,15 @@ contains
       status = ft_status_err(FT_ERR_LIMIT, "expression evaluated to non-finite value")
     end if
   end subroutine ft_calc_eval
+
+  subroutine check_calc_result(val, st)
+    real(real64), intent(inout) :: val
+    type(ft_status_t), intent(inout) :: st
+    if (.not. ieee_is_finite(val)) then
+      st = ft_status_err(FT_ERR_LIMIT, "non-finite arithmetic result")
+      val = 0.0_real64
+    end if
+  end subroutine check_calc_result
 
   pure subroutine skip_ws(s, pos)
     character(len=*), intent(in) :: s
@@ -191,6 +209,8 @@ contains
       else
         val = val - rhs
       end if
+      call check_calc_result(val, st)
+      if (.not. ft_is_ok(st)) return
     end do
   end subroutine parse_expr
 
@@ -230,6 +250,8 @@ contains
         end if
         val = val / rhs
       end if
+      call check_calc_result(val, st)
+      if (.not. ft_is_ok(st)) return
     end do
   end subroutine parse_term
 
@@ -286,6 +308,7 @@ contains
         end if
       end if
     end if
+    call check_calc_result(val, st)
   end subroutine parse_power
 
   recursive subroutine parse_unary(s, pos, depth, val, st)
@@ -461,6 +484,7 @@ contains
         case default
           st = ft_status_err(FT_ERR_FORMAT, "unknown math function: " // ident)
         end select
+        if (ft_is_ok(st)) call check_calc_result(val, st)
         return
       else
         select case (ident)
@@ -500,6 +524,8 @@ contains
     read (s(start_p:pos - 1), *, iostat=ios) val
     if (ios /= 0) then
       st = ft_status_err(FT_ERR_FORMAT, "malformed number: " // s(start_p:pos - 1))
+    else
+      call check_calc_result(val, st)
     end if
   end subroutine parse_primary
 

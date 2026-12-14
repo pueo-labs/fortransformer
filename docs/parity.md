@@ -81,6 +81,13 @@ Every engine change from Wave 3 onward is checked up the ladder in order. Stop a
      - `rel_l2 = ||z_ours - z_ref||_2 / ||z_ref||_2`
      - `top1_agree` fraction
      - `KL(p_ref || p_ours)` accumulated in `real64` via log-sum-exp.
+     - Compute each log probability as `(x - max(x)) - log(sum(exp(x - max(x))))`.
+       Adding the maximum back before subtraction can erase the log normalizer.
+       Two uniform vectors of length four, one zero and one constant near
+       `1e30`, both give `-log(4)` per token and zero KL. The raw logit
+       error remains large. Nonfinite inputs or invalid tolerances fail closed.
+       The tie test compares half the binary64 margin to the tolerance before
+       narrowing the reported margin to a finite binary32 value.
    - **KL base-file resolution floor and `-16` truncation:** `llama-perplexity --kl-divergence-base` writes `uint16`-quantized offsets clipped at `max - 16` (`perplexity.cpp:79-105`), and its reader (`perplexity.cpp:191-238`) reconstructs `p_log_base` and **drops** every token with `p_log_base <= -16.f` from the KL sum rather than clamping it (so per-position values sum over a subset of support and can be negative). For kept terms, `uint16` quantization gives a resolution floor around `2.5e-9` (at most `7.5e-9`) ([docs/math/04-decoding.md](math/04-decoding.md)). Always compute and label the truncated (`p_log_base > -16`) summary KL separately from the full-vocabulary binary32 `result_output` KL, and never claim a base-file KL below the quantization floor.
 4. **Step 4: Greedy decoding with the flip-lemma tie rule.**
    - Run free-running greedy decoding over the fixed prompt corpus within declared context.

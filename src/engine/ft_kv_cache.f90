@@ -26,6 +26,9 @@ module ft_kv_cache
   integer(int32), parameter :: FT_KV_Q8_0 = 2_int32
   integer,        parameter :: FT_KV_Q8_BLK = 32
 
+  ! FTKV0001 has eight magic bytes, seven int32 fields and 64 digest bytes.
+  integer(int64), parameter :: FT_KV_HEADER_BYTES = 100_int64
+
   ! Safety cap: 8 GiB for a single KV cache allocation
   integer(int64), parameter :: FT_KV_MAX_BYTES = 8589934592_int64
 
@@ -70,7 +73,7 @@ contains
       return
     end if
     if (cache%kv_type == FT_KV_Q8_0) then
-      n_blk = int((cache%d_h + FT_KV_Q8_BLK - 1) / FT_KV_Q8_BLK, int64)
+      n_blk = 1_int64 + (int(cache%d_h,int64)-1_int64) / FT_KV_Q8_BLK
       head_tok_bytes = 2_int64 * (int(cache%d_h, int64) + 2_int64 * n_blk)
       nbytes = head_tok_bytes * int(cache%n_kv_heads, int64) * &
                int(cache%n_ctx, int64) * int(cache%n_layers, int64)
@@ -105,7 +108,7 @@ contains
       return
     end if
 
-    n_blk = (d_h + FT_KV_Q8_BLK - 1) / FT_KV_Q8_BLK
+    n_blk = 1 + (d_h - 1) / FT_KV_Q8_BLK
     if (ktype == FT_KV_Q8_0) then
       head_tok_bytes = 2_int64 * (int(d_h, int64) + 2_int64 * int(n_blk, int64))
       call ft_safe_mul_i64(head_tok_bytes, int(n_kv_heads, int64), elems, ok)
@@ -345,7 +348,7 @@ contains
     integer(int32), contiguous, intent(in) :: prompt_ids(:)
     type(ft_status_t), intent(out) :: status
     integer, intent(in), optional :: n_used_override
-    integer :: u, ios, n_save
+    integer :: u, ios, n_save, close_ios
     integer(int32) :: endian_tag, n_prompt, n_used32, n_lay32, n_kvh32, d_h32
 
     if (cache%n_layers <= 0 .or. cache%n_used < 0 .or. cache%n_used > cache%n_ctx) then
@@ -360,6 +363,10 @@ contains
       end if
       n_save = n_used_override
     end if
+    if (size(prompt_ids,kind=int64)>cache%n_ctx) then
+      status = ft_status_err(FT_ERR_LIMIT, "KV snapshot prompt exceeds active context length")
+      return
+    end if
     n_prompt = size(prompt_ids, kind=int32)
     endian_tag = 1_int32
     n_used32 = int(n_save, int32)
@@ -368,9 +375,9 @@ contains
     d_h32    = int(cache%d_h, int32)
 
     open (newunit=u, file=path, access="stream", form="unformatted", &
-          status="replace", action="write", iostat=ios)
+          status="new", action="write", iostat=ios)
     if (ios /= 0) then
-      status = ft_status_err(FT_ERR_IO, "cannot open KV snapshot for write: " // trim(path))
+      status = ft_status_err(FT_ERR_IO, "cannot create KV snapshot, choose a new writable path: " // trim(path))
       return
     end if
 
@@ -391,8 +398,8 @@ contains
         if (ios == 0) write (u, iostat=ios) cache%v(:, :, 1:n_save, :)
       end if
     end if
-    close (u)
-    if (ios /= 0) then
+    close (u,iostat=close_ios)
+    if (ios /= 0 .or. close_ios /= 0) then
       status = ft_status_err(FT_ERR_IO, "write error saving KV snapshot: " // trim(path))
       return
     end if
@@ -410,7 +417,8 @@ contains
     character(len=8) :: magic
     character(len=64) :: file_sha
     integer(int32) :: endian_tag, kv_t, n_lay32, n_kvh32, d_h32, n_used32, n_prompt
-    integer(int64) :: fsize, min_bytes, kv_elem_bytes, head_tok_bytes
+    integer(int64) :: fsize, expected_bytes, kv_elem_bytes, head_tok_bytes
+    logical :: finite_payload
     integer :: u, ios, astat
 
     open (newunit=u, file=path, access="stream", form="unformatted", &
@@ -427,7 +435,7 @@ contains
       status = ft_status_err(FT_ERR_IO, "cannot stat KV snapshot: " // trim(path))
       return
     end if
-    if (fsize < 96_int64) then
+    if (fsize < FT_KV_HEADER_BYTES) then
       close (u)
       status = ft_status_err(FT_ERR_IO, "KV snapshot file missing or truncated: " // trim(path))
       return
@@ -471,7 +479,7 @@ contains
     end if
     if (cache%kv_type == FT_KV_Q8_0) then
       head_tok_bytes = 2_int64 * (int(cache%d_h, int64) + 2_int64 * int(cache%n_q8_blocks, int64))
-      min_bytes = 96_int64 + 4_int64 * int(n_prompt, int64) + &
+      expected_bytes = FT_KV_HEADER_BYTES + 4_int64 * int(n_prompt, int64) + &
                   head_tok_bytes * int(cache%n_kv_heads, int64) * &
                   int(n_used32, int64) * int(cache%n_layers, int64)
     else
@@ -480,13 +488,17 @@ contains
       else
         kv_elem_bytes = 8_int64 ! 4B K + 4B V
       end if
-      min_bytes = 96_int64 + 4_int64 * int(n_prompt, int64) + &
+      expected_bytes = FT_KV_HEADER_BYTES + 4_int64 * int(n_prompt, int64) + &
                   kv_elem_bytes * int(cache%d_h, int64) * int(cache%n_kv_heads, int64) * &
                   int(n_used32, int64) * int(cache%n_layers, int64)
     end if
-    if (fsize < min_bytes) then
+    if (fsize < expected_bytes) then
       close (u)
       status = ft_status_err(FT_ERR_IO, "KV snapshot truncated relative to header counts")
+      return
+    else if (fsize > expected_bytes) then
+      close (u)
+      status = ft_status_err(FT_ERR_FORMAT, "unexpected trailing bytes in KV snapshot")
       return
     end if
 
@@ -506,6 +518,7 @@ contains
     end if
 
     call ft_kv_cache_reset(cache)
+    finite_payload = .false.
     if (n_used32 > 0_int32) then
       if (cache%kv_type == FT_KV_Q8_0) then
         if (.not. allocated(cache%k_q8) .or. .not. allocated(cache%v_q8) .or. &
@@ -518,6 +531,10 @@ contains
         if (ios == 0) read (u, iostat=ios) cache%v_q8(:, :, 1:n_used32, :)
         if (ios == 0) read (u, iostat=ios) cache%k_q8_sc(:, :, 1:n_used32, :)
         if (ios == 0) read (u, iostat=ios) cache%v_q8_sc(:, :, 1:n_used32, :)
+        if (ios == 0) then
+          finite_payload = all(ibits(cache%k_q8_sc(:,:,1:n_used32,:),10,5) /= 31) .and. &
+                           all(ibits(cache%v_q8_sc(:,:,1:n_used32,:),10,5) /= 31)
+        end if
       else if (cache%kv_type == FT_KV_F16) then
         if (.not. allocated(cache%k_f16) .or. .not. allocated(cache%v_f16)) then
           close (u)
@@ -526,6 +543,10 @@ contains
         end if
         read (u, iostat=ios) cache%k_f16(:, :, 1:n_used32, :)
         if (ios == 0) read (u, iostat=ios) cache%v_f16(:, :, 1:n_used32, :)
+        if (ios == 0) then
+          finite_payload = all(ibits(cache%k_f16(:,:,1:n_used32,:),10,5) /= 31) .and. &
+                           all(ibits(cache%v_f16(:,:,1:n_used32,:),10,5) /= 31)
+        end if
       else
         if (.not. allocated(cache%k) .or. .not. allocated(cache%v)) then
           close (u)
@@ -535,19 +556,21 @@ contains
         read (u, iostat=ios) cache%k(:, :, 1:n_used32, :)
         if (ios == 0) read (u, iostat=ios) cache%v(:, :, 1:n_used32, :)
         if (ios == 0) then
-          if (.not. all(ieee_is_finite(cache%k(:, :, 1:n_used32, :))) .or. &
-              .not. all(ieee_is_finite(cache%v(:, :, 1:n_used32, :)))) then
-            close (u)
-            call ft_kv_cache_reset(cache)
-            status = ft_status_err(FT_ERR_FORMAT, "non-finite value in F32 KV snapshot payload")
-            return
-          end if
+          finite_payload = all(ieee_is_finite(cache%k(:,:,1:n_used32,:))) .and. &
+                           all(ieee_is_finite(cache%v(:,:,1:n_used32,:)))
         end if
       end if
       if (ios /= 0) then
         close (u)
         call ft_kv_cache_reset(cache)
+        deallocate(prompt_ids)
         status = ft_status_err(FT_ERR_IO, "truncated KV payload in snapshot")
+        return
+      else if (.not.finite_payload) then
+        close (u)
+        call ft_kv_cache_reset(cache)
+        deallocate(prompt_ids)
+        status = ft_status_err(FT_ERR_FORMAT, "non-finite value or scale in KV snapshot payload")
         return
       end if
     end if
@@ -616,6 +639,7 @@ contains
     character(len=64) :: key_hex
     character(len=:), allocatable :: fpath
     integer :: n_p
+    logical :: exists
 
     n_p = min(n_prefix, min(size(prompt_ids), cache%n_used))
     if (n_p <= 0) then
@@ -625,6 +649,12 @@ contains
     call ft_kv_radix_key(model_sha256, cache%kv_type, prompt_ids, n_p, key_hex)
     fpath = trim(cache_dir) // "/" // key_hex(1:32) // ".ftkv"
 
+    ! An immutable cache key may already be present. The loader validates it.
+    inquire(file=fpath,exist=exists)
+    if (exists) then
+      status = ft_status_ok()
+      return
+    end if
     ! Zero-copy prefix save via n_used_override
     call ft_kv_cache_save(fpath, cache, model_sha256, prompt_ids(1:n_p), status, &
                           n_used_override=n_p)
