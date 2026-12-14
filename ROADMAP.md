@@ -12,7 +12,17 @@ All waves follow the language rule in the [README](README.md): standard Fortran 
 
 ## North star
 
-This is a passion project built with obsessive attention to craft: honor seven decades of Fortran by exploring how clean, creative, modern standard Fortran 2018 can run real open-weight transformer models from scratch.
+Build a local AI toolkit entirely in standard Fortran. A developer should
+be able to load open weights, inspect and measure the inference path,
+connect a model to local evidence and tools, and embed the same operations
+in an existing Fortran program.
+
+Measure the whole task as well as the kernels. For [retrieval and agents](docs/agent-sessions.md),
+report correct answers with matching sources, incorrect approvals, missed
+answers, tokens and elapsed time. For [numerical tools](docs/inference-comparison.md),
+check the chosen operation and the computed value separately. Keep
+application-specific workflows and experimental training in [standalone
+examples](samples/).
 
 **How progress is judged.** A build counts only if it passes the parity ladder against llama.cpp. Once parity is proven, we publish an honest compiler-matrix table for the same GGUF on the same machine, with columns for this engine across each compiler tested, llama.cpp, and peers such as llm.f90 where they can load the same file. If a peer engine cannot load a given file, that is noted neutrally and a shared comparison file is also reported so every comparison stays fair. The README quotes only numbers the published table supports.
 

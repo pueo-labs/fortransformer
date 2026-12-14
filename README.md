@@ -1,18 +1,28 @@
 # fortransformer
 
-Run a local GGUF model, inspect its logits and attention, or embed inference in a numerical program. The engine, CLI and five examples under [samples/](samples/) use standard Fortran 2018. The core has no package dependencies. The [parity record](docs/parity.md) names the exact models and upstream revisions used in each comparison. Daily tests use offline fixtures.
+**A local AI toolkit written entirely in standard Fortran 2018.**
+
+Load a model, inspect what it predicts, and build agents that search local
+files and call numerical routines. Use the terminal or embed the same
+engine in a Fortran application. The model reader, tensor kernels,
+tokenizers, generation loop, retrieval, tools and agent protocols are
+all Fortran. The core has no package dependencies and opens no network
+connections.
 
 **[Version 1.1.0](https://github.com/pueo-labs/fortransformer/releases/tag/v1.1.0)** includes Linux x86_64, macOS arm64 and Windows x86_64 binaries, source archives and SHA-256 checksums. Read the [release notes](CHANGELOG.md) and [numerical review](docs/review.md).
 
-```
-> be FORTRAN
-> 1957
-> doing your matmuls in DO loops
-> 69 years later
-> still doing your matmuls
-> now they call it "attention"
-> mfw it is the same loop
-```
+## What you can do
+
+| Task | Start here |
+|---|---|
+| Inspect weights and load a model | `models`, `info` and `tokenize`. Run [supported GGUF models](docs/guide.md). Safetensors support covers inspection. |
+| Generate and chat | `ask`, `chat` and `run`. Stream tokens, reuse a KV cache, or constrain output to a choice, JSON object or Fortran namelist. |
+| Look inside a prediction | `probs --logit-lens`, `attn`, `embed` and `diff`. Follow candidate tokens across layers, inspect attention or compare two models. |
+| Retrieve evidence | [`pi` and `graph`](docs/agent-sessions.md). Search documents with BM25, follow Fortran relationships, branch a conversation and check source labels. |
+| Build agents and teams | `agent` calls local tools. `team` runs a planner, executor and reviewer with separate contexts on one model. Inspect the draft, evidence and verdict. |
+| Connect local applications | `mcp` exposes tools and resources. `a2a` exchanges tasks and results. Both use JSON-RPC over standard input and output. |
+| Work with scientific data | [Route a request to a numerical procedure](example/route_numerics.f90) on an array already in memory. The values stay in the application. |
+| Evaluate and verify | `ppl`, `eval`, `bench` and `doctor`. Measure quality and throughput, check [numerical parity](docs/parity.md), and use `sign` and `verify` for model provenance. |
 
 ## Quickstart
 
@@ -22,12 +32,14 @@ Download a pre-built binary from [GitHub Releases](https://github.com/pueo-labs/
 fpm build && fpm test && fpm run
 ```
 
-Inference runs locally with `NO_COLOR`-aware styling, typo hints, and smart `--par` + auto chat-template defaults:
+Replace `model.gguf` with a local model path. Start with one question,
+then try an agent or open a [research session](docs/agent-sessions.md).
 
 ```sh
-# 1. Zero-ceremony chat or one-shot prompt
+# 1. Chat, ask a question or call a local tool
 fortransformer model.gguf
 fortransformer model.gguf "Explain RMSNorm concisely."
+fortransformer agent --no-think model.gguf "Use the calculator to evaluate sqrt(1957^2 + 2026^2)."
 
 # 2. Set a default model once, then just ask or chat
 export FORTRANSFORMER_MODEL=model.gguf
@@ -77,10 +89,27 @@ compared with the Linux download. Try the following at the prompt.
 
 [The session guide](docs/agent-sessions.md) shows how to branch a conversation,
 see the exact excerpts, and audit a review. Three roles share one local model.
-A real label can still point to the wrong fact. Check the cited line before
-acting on an answer.
+In the [recorded run](docs/agent-sessions.md#calibration-trial), the team
+returned the following relationship.
+
+```text
+(ft_model :module) --defines_subroutine--> (ft_model_load :subroutine) [G1]
+```
+
+Use `/evidence` to find the path and line behind `[G1]`. A real label can
+still point to the wrong fact.
 
 ## Why Fortran
+
+```
+> be FORTRAN
+> 1957
+> doing your matmuls in DO loops
+> 69 years later
+> still doing your matmuls
+> now they call it "attention"
+> mfw it is the same loop
+```
 
 In 1954 John Backus's group at IBM set out to let a scientist write a numerical procedure in "a concise language like that of mathematics" and still get a program as fast as one coded by hand. Within a generation Fortran's numerical community had its own habits: small kernels with a stated contract, shared openly (BLAS, LAPACK, Netlib).
 
@@ -97,14 +126,22 @@ The history, with sources and its limits, lives in [docs/heritage.md](docs/herit
 - **Zero external dependencies and hand-written kernels.** Zero `[dependencies]` in `fpm.toml`, no BLAS/MKL/cuBLAS, and no `matmul`, `dot_product`, or `sum` in reference-path kernels. Enforced automatically on every commit by [test/test_language_rule.f90](test/test_language_rule.f90).
 - **Private and offline by construction.** Zero sockets, zero network calls, zero telemetry, zero committed model weights.
 
-## Lava
+## Build your own tools in Fortran
 
-[![Animated lava lamp with five example next-token probabilities](docs/screenshots/lava.svg)](docs/guide.md#lava)
+The [public module](src/fortransformer.f90) lets a Fortran program load
+weights, manage the KV cache, generate text and supply its own checks.
+In the [numerical routing example](docs/inference-comparison.md#routing-over-a-resident-array),
+the model chooses one operation or declines. Fortran computes the result
+over 1,048,576 samples and checks it independently. The prompt contains
+the task and the available choices. It never contains the array.
 
-Try `fortransformer lava --svg > lamp.svg` without weights or
-`fortransformer probs --lava model.gguf "Once upon a time" > lamp.svg`
-for a model snapshot. [Plain text and still options](docs/guide.md#lava)
-are available.
+Five standalone [companion projects](samples/) show how to use that API.
+
+- [Validate a corpus](samples/corpus_preflight/README.md) before loading weights.
+- [Extract structured records](samples/maintenance_extract/README.md) with source lines or abstain.
+- [Investigate a handoff](samples/handoff_investigator/README.md) using a time-filtered graph and resumable tasks.
+- [Review a draft](samples/chat_workbench/README.md) with an operator in the loop.
+- [Train a tiny decoder](samples/model_foundry/README.md), check its gradients and export GGUF. Training lives entirely in this companion.
 
 ## Highlights and measurements
 
@@ -113,7 +150,6 @@ are available.
 - **Multi-core CPU & live NVIDIA RTX 4090 GPU offload from unchanged source:** Scales `4.1x-6.2x` on 16 CPU cores under LLVM `flang 23` (`Qwen3-0.6B-Q4_K_M` `55.0 pp32 / 32.3 tg32`, `Qwen3-0.6B-Q8_0` `140.6 pp32 / 32.7 tg32`, `OLMoE-1B-7B` `21.5 pp32 / 17.9 tg32`). On an NVIDIA RTX 4090 (`nvfortran 26.11-0 -stdpar=gpu -gpu=cc89,mem:separate,nofma`), all 41 modules and 29 `do concurrent` kernels run natively as `nsys`-verified CUDA kernels across all 11 open-weight GGUFs up to 6.92B `OLMoE-1B-7B` (`stories15M-q8_0` `1641.9 pp64`, `Qwen3-0.6B-Q4_K_M` `92.4 pp64`, `Qwen3-0.6B-Q8_0` `89.4 pp64 / 58.14 GB/s`; optional GB10 / AMD Instinct / Intel hardware tests: [#13](https://github.com/pueo-labs/fortransformer/issues/13), [#14](https://github.com/pueo-labs/fortransformer/issues/14), [#15](https://github.com/pueo-labs/fortransformer/issues/15)). Full compiler matrices and host-load notes live in [docs/benchmarks.md](docs/benchmarks.md).
 - **[CPU comparison and numerical tools](docs/inference-comparison.md)**. On Gorgon Halo, MCP Dispatch 1.7B decoded at 75.9 tokens/s over 128 steps versus 77.4 for CPU llama.cpp. The latter processed the 64-token prompt about three times faster. [A Fortran example](example/route_numerics.f90) routes questions to local array operations and checks every cached logit against fresh inference.
 - **[Gorgon Halo measurements](docs/gorgon-halo.md)** cover Ryzen AI Max+ PRO 495 CPU and Radeon 8065S offload, including a [December 8B routing comparison](docs/gorgon-halo.md#a-task-check-on-recent-weights) with same-host llama.cpp HIP. CPU decode was faster than the current Fortran offload path. Qwen4-35B-A3B is an external server baseline. The inspector reads its metadata, while [native generation](https://github.com/pueo-labs/fortransformer/issues/89) remains open.
-- **Workbench, PQC provenance, and local agents:** Native `ppl`, `probs --logit-lens`, `attn`, `imatrix`, `embed`, `diff`, `bench --compare`, `doctor`, CNSA 2.0 `SHA-512` / FIPS 202 `SHA3-512` / NIST FIPS 205 `SLH-DSA` signing (`sign`/`verify`), ReAct `agent`, `team`, CSR Fortran ontology `graph`, `pi` DAG REPL, `stdio` `mcp`/`a2a` servers, and 5 standalone offline companion packages under `samples/` ([maintenance_extract](samples/maintenance_extract/README.md), [corpus_preflight](samples/corpus_preflight/README.md), [handoff_investigator](samples/handoff_investigator/README.md), [model_foundry](samples/model_foundry/README.md), [chat_workbench](samples/chat_workbench/README.md)).
 
 ![fortransformer v1.0.0-rc6 modern 2026+ CLI UI/X, zero-ceremony shorthand, typo suggestions and interactive chat REPL](docs/screenshots/wave21-modern-cli-rc6.svg)
 
