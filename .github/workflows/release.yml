@@ -291,6 +291,14 @@ jobs:
           cat reply.json
           grep -F '"prompt_tokens":' reply.json
           grep -F '"generated_tokens":2' reply.json
+          printf 'Aster 17 K\nBirch 95 K\n' > notes.txt
+          printf '/add notes.txt\n/grounded on\n/find Aster\n/team Holly K\n/context\n/quit\n' |
+            "./$BIN" pi --max-tokens 8 release-smoke.gguf > session.log
+          grep -F '[D1:L1] Aster 17 K' session.log
+          grep -F 'Skipped generation' session.log
+          grep -F 'model_file_tools=F' session.log
+          "./$BIN" lava --svg --still > lamp.svg
+          grep -F '</svg>' lamp.svg
 
   publish:
     name: Publish release checksums and binaries

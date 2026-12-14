@@ -4427,6 +4427,11 @@ contains
       print '(a)', ft_ui_bold("Usage:", cli_color) // &
         " fortransformer agent [--max-steps N] [--no-think] [--opt|--par] [--json]"
       print '(a)', "                       <model.gguf> <goal>"
+    case ("pi")
+      print '(a)', ft_ui_bold("Usage:", cli_color) // &
+        " fortransformer pi [--ctx C] [--max-tokens M] [--no-think] [--opt|--par] <model.gguf>"
+      print '(a)', "  /add notes.txt, /index code.f90, /find words, /grounded on, /team question, /board"
+      print '(a)', "  /context, /evidence, /tree, /fork 0 trial, /checkout 0, /help, /quit"
     case ("team")
       print '(a)', ft_ui_bold("Usage:", cli_color) // &
         " fortransformer team [--max-rounds R] [--save-trace F] [--no-think] [--json]"
