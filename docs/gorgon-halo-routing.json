@@ -1,0 +1,62 @@
+[
+  {
+    "complaint": "I turn the steering wheel and hear a loud clunk inside the steering column.",
+    "expected": "STEERING",
+    "gyde_prompt_tokens": 61,
+    "fortran_host": "{\"component\": \"STEERING\"}",
+    "fortran_offload": "{\"component\": \"STEERING\"}",
+    "llama_hip": "{\"component\": \"STEERING\"}",
+    "qwen4_unlisted": "{\"component\": \"steering_column\"}",
+    "qwen4_listed": "{\"component\": \"STEERING\"}"
+  },
+  {
+    "complaint": "The passenger side window will not go up. I can hear the window motor when I press the switch.",
+    "expected": "VISIBILITY",
+    "gyde_prompt_tokens": 66,
+    "fortran_host": "{\"component\": \"VISIBILITY\"}",
+    "fortran_offload": "{\"component\": \"VISIBILITY\"}",
+    "llama_hip": "{\"component\": \"VISIBILITY\"}",
+    "qwen4_unlisted": "```json\n{\"component\": \"Power Window Regulator/Motor\"}\n```",
+    "qwen4_listed": "{\"component\": \"ELECTRICAL SYSTEM\"}"
+  },
+  {
+    "complaint": "Both low beam headlights blink for a minute every time I turn them on at night.",
+    "expected": "EXTERIOR LIGHTING",
+    "gyde_prompt_tokens": 62,
+    "fortran_host": "{\"component\": \"EXTERIOR LIGHTING\"}",
+    "fortran_offload": "{\"component\": \"EXTERIOR LIGHTING\"}",
+    "llama_hip": "{\"component\": \"EXTERIOR LIGHTING\"}",
+    "qwen4_unlisted": "{\"component\": \"Electrical Lighting System\"}",
+    "qwen4_listed": "{\"component\": \"EXTERIOR LIGHTING\"}"
+  },
+  {
+    "complaint": "The seat belt buckle on the rear bench no longer latches.",
+    "expected": "SEAT BELTS",
+    "gyde_prompt_tokens": 58,
+    "fortran_host": "{\"component\": \"SEAT BELTS\"}",
+    "fortran_offload": "{\"component\": \"SEAT BELTS\"}",
+    "llama_hip": "{\"component\": \"SEAT BELTS\"}",
+    "qwen4_unlisted": "```json\n{\"component\": \"Seat Belt / Buckle Assembly\"}\n```",
+    "qwen4_listed": "{\"component\": \"SEAT BELTS\"}"
+  },
+  {
+    "complaint": "Two of the alloy wheel rims developed cracks in the spokes.",
+    "expected": "WHEELS",
+    "gyde_prompt_tokens": 57,
+    "fortran_host": "{\"component\": \"WHEELS\"}",
+    "fortran_offload": "{\"component\": \"WHEELS\"}",
+    "llama_hip": "{\"component\": \"WHEELS\"}",
+    "qwen4_unlisted": "```json\n{\"component\": \"Wheels/Tires\"}\n```",
+    "qwen4_listed": "{\"component\": \"WHEELS\"}"
+  },
+  {
+    "complaint": "My driver seat back slips into the reclined position every few days.",
+    "expected": "SEATS",
+    "gyde_prompt_tokens": 59,
+    "fortran_host": "{\"component\": \"SEATS\"}",
+    "fortran_offload": "{\"component\": \"SEATS\"}",
+    "llama_hip": "{\"component\": \"SEATS\"}",
+    "qwen4_unlisted": "{\"component\": \"Seat Recliner Mechanism\"}",
+    "qwen4_listed": "{\"component\": \"SEATS\"}"
+  }
+]

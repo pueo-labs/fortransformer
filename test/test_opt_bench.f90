@@ -368,6 +368,8 @@ contains
     type(ft_status_t) :: st
     real(real32) :: lr(4), lt(4)
     real(real64) :: rates(5), exp_sd
+    character(len=128) :: line
+    integer :: receipt, ios, seen
     integer(int64) :: f_tok, b_tok
 
     ! Build a synthetic model matching stories260K geometry (L=5, d=64, H=8, H_kv=4, d_ff=172)
@@ -432,6 +434,27 @@ contains
 
     call ft_bench_print_table(rows, 2, sres, output_unit, st)
     if (.not. ft_is_ok(st)) error stop "FAIL: valid bench table print"
+
+    ! A large sample spread used to print as six asterisks on small fixtures.
+    rows(1)%stdev_tok_s = 15240.0_real64
+    rows(1)%mean_tok_s = 182300.0_real64
+    rows(2)%mean_tok_s = 1.0e120_real64
+    rows(2)%stdev_tok_s = 1.0e111_real64
+    open(newunit=receipt, status="scratch", form="formatted", action="readwrite")
+    call ft_bench_print_table(rows, 2, sres, receipt, st)
+    if (.not. ft_is_ok(st)) error stop "FAIL: high-rate table"
+    rewind(receipt)
+    seen = 0
+    do
+      read(receipt, '(a)', iostat=ios) line
+      if (is_iostat_end(ios)) exit
+      if (ios /= 0) error stop "FAIL: read benchmark receipt"
+      if (index(line, "tg32") == 0) cycle
+      if (index(line, "*") /= 0 .or. len_trim(line) > 80) error stop "FAIL: rate field overflow"
+      if (index(line, "1.5E+04") > 0 .or. index(line, "E+111") > 0) seen = seen + 1
+    end do
+    close(receipt)
+    if (seen /= 2) error stop "FAIL: missing scientific rates"
 
     ! Verify ft_compute_logit_drift (exact identity + non-zero KL/cosine drift)
     lr = [1.0_real32, 3.0_real32, 0.5_real32, -1.0_real32]

@@ -8,7 +8,7 @@ with the same compiler and version as the consumer. Module files are compiler-sp
 
 ```toml
 [dependencies]
-fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.0.1" }
+fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.0.2" }
 ```
 
 To install the CLI, static archive and compiler modules to a private prefix,
@@ -50,7 +50,7 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 
 ## Local registry preview on main
 
-The 1.0.1 tag is usable directly and declares the `ft_` module prefix for registry checks. Availability of that custom
+The 1.0.2 tag is usable directly and declares the `ft_` module prefix for registry checks. Availability of that custom
 prefix is subject to the [registry naming rules](https://fpm.fortran-lang.org/registry/naming.html).
 The [fpm 0.14 publisher](https://github.com/fortran-lang/fpm/blob/v0.14.0/src/fpm/cmd/publish.f90)
 archives the model before dumping it. In a clean disposable Git checkout with
@@ -70,23 +70,24 @@ description or the archive. Prefix allocation and actual listing are separate.
 
 This directory contains draft recipes for external package ecosystems
 that require review against upstream requirements. The conda and Homebrew
-templates use the named [1.0.1 source archive](https://github.com/pueo-labs/fortransformer/releases/download/v1.0.1/fortransformer-source.tar.gz)
-with SHA-256 `bf4069e350cad1d1e777a28b4b89cee27a2eaa718ab3c695bbc7abbc6c794227`.
+templates use the named [1.0.2 source archive](https://github.com/pueo-labs/fortransformer/releases/download/v1.0.2/fortransformer-source.tar.gz)
+with SHA-256 `c3a85f32266e8f5b47632911c7b11e755c5370f7e49a7613605d56c7e54073a0`.
 The automatically generated GitHub source links have different archive bytes.
 No external package listing is implied.
 
-The [1.0.1 release run](https://github.com/pueo-labs/fortransformer/actions/runs/49338533940)
-tested the offline workbench and ran each CLI on a fresh host. All 174
-files in the published project archive matched their Git blobs at
-`e9379018fedb4a333a878da8a0c1b938b74910c7`. The tag contains the prior
-release's draft package checksums. Use the recipes on main for 1.0.1.
-The source archive digest becomes available only after publication.
+The [1.0.2 release run](https://github.com/pueo-labs/fortransformer/actions/runs/49359946688)
+tested the offline workbench and ran each CLI on a fresh host. All six
+asset digests matched GitHub. The five entries in `SHA256SUMS.txt`
+matched their downloads and all 177 archived files matched their Git
+blobs at `19f5c5cb88112214b0e7d5fed6787c4e00db0618`. The tag contains the
+previous draft package digests. Use the recipes on main for 1.0.2.
+The named source digest becomes available only after publication.
 
 | Check | Observed result |
 |---|---|
-| Windows x86_64, fpm 0.14.0, GCC 16.2.0 UCRT64 | A fresh tag dependency and an independent link after `fpm install --profile release` both passed version, exponential, calculator overflow and recovery checks. |
-| Windows and Linux x86_64 downloads | Both gave the same eight-token continuation on the [pinned stories260K fixture](../docs/parity.md) for `Once upon a time`. Windows F32, F16 and Q8_0 saved identical cold and resumed snapshots within each format. |
-| Linux x86_64 conda, rattler-build 0.81.0 | The recipe fetched the named archive. The package passed CLI, doctor, module and archive checks and a separately linked Fortran consumer. |
+| Windows x86_64, fpm 0.14.0, GCC 16.2.0 UCRT64 | A fresh 1.0.2 Git dependency resolved to the tagged commit and passed banner, RNG, exponential, half conversion and matrix-vector checks. |
+| Windows and Linux x86_64 downloads | Both gave the same eight-token continuation as a mandatory GPU build on the generated `release_fixture` model with `hello world`. |
+| Linux x86_64 conda, rattler-build 0.81.0 | For **1.0.1** the recipe fetched the named archive. That package passed CLI, doctor, module and archive checks and a separately linked Fortran consumer. For 1.0.2 the source URL and digest were checked. |
 | Homebrew | Source URL and digest checked. Native formula audit and install remain open. |
 
 To reproduce the Linux package test from the repository root, run
