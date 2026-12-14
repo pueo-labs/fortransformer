@@ -324,6 +324,59 @@ In a separate smoke test the published Linux binary also returned the
 correct Birch code and label from a team, skipped the absent Holly
 temperature and cited the direct graph edge for `ft_model_load`.
 
+## 1.2.0 release check
+
+On 14 December 2026 we tested [v1.2.0](https://github.com/pueo-labs/fortransformer/releases/tag/v1.2.0)
+at `e3664b9`. All ten programs listed in the [1.1.0 check](#110-release-check)
+and `test_checkpoint` passed with the mandatory device settings.
+The matched synthetic continuation was identical on the Windows and
+Linux downloads, the device build and both amdflang CPU builds below.
+This checks the output text for eight tokens, not GPU speed or logit
+equivalence. See [artifact verification](../packaging/README.md#upstream-package-manager-recipes).
+
+### Which CPU build to run
+
+The [same grounded question](#time-for-one-local-question) took 22.005 s
+with the Linux download and 1.644 s with the native multicore build.
+All 15 measured answers were exactly
+`The Aster calibration code is KITE-853 [D1:L1].`
+Each used 135 input tokens, 18 generated tokens and zero tool calls.
+The times include startup, model loading, document retrieval and output.
+
+| CPU build | OMP_NUM_THREADS | Three runs in seconds | Median seconds |
+|---|---:|---|---:|
+| Published Linux GNU executable | 16 | 21.980, 22.005, 22.024 | 22.005 |
+| amdflang default target | 1 | 22.429, 22.412, 22.464 | 22.429 |
+| amdflang default target | 16 | 2.744, 2.696, 2.828 | 2.744 |
+| amdflang native target | 1 | 7.601, 7.639, 7.628 | 7.628 |
+| amdflang native target | 16 | 1.644, 1.664, 1.589 | 1.644 |
+
+On this workload, going from one to 16 threads reduced median latency
+by a factor of 8.17 with the default amdflang target and 4.64 with
+the native target. At 16 threads, adding `-march=native` gave a further
+1.67x improvement over the default target. The GNU download has no
+OpenMP lowering. Setting a thread count there does not activate it.
+The default amdflang build shows why a multicore distribution is worth
+testing on other CPUs. Neither local build is a standalone download.
+Both link `libomp.so` with a search path into the ROCm compiler tree.
+Shipping that runtime needs its own packaging and clean-host checks.
+
+To reproduce, start in the tagged project directory on the same
+AMD toolchain. Build into separate directories. Use the Aster input
+above and the same affinity and timing settings. For the warmup use
+default 1, native 1, default 16, native 16, then the download. Reverse
+that order for measured passes one and three. Pass two repeats the
+warmup order. The machine was shared. These are three observations
+per build and thread setting on one host.
+
+```sh
+flags="-O3 -fsafe-trampoline -ffp-contract=off -fopenmp -fdo-concurrent-to-openmp=host"
+FPM_BUILD_DIR=build-default fpm build --compiler amdflang \
+  --flag "$flags" --link-flag "-fopenmp"
+FPM_BUILD_DIR=build-native fpm build --compiler amdflang \
+  --flag "$flags -march=native" --link-flag "-fopenmp"
+```
+
 ## Model identities
 
 Only metadata and measurements are stored here. Verify local GGUF bytes

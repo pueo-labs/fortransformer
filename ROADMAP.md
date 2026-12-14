@@ -372,6 +372,11 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - Verify odd head sizes and sliding windows against the scalar reference. Exercise Q4_K and Q6_K projection tails, including a second tile.
 - Qualify pause, restore and reattachment on all three 1.2.0 release platforms.
 
+## Wave 40. Verify 1.2.0 distribution
+
+- [Verify the published binaries and source archive](packaging/README.md#upstream-package-manager-recipes), use the exact tag in a clean fpm consumer and refresh the package drafts.
+- [Compare host settings](docs/gorgon-halo.md#120-release-check) on one grounded task and exercise checkpoint tests with mandatory Radeon offload.
+
 ## Open items
 
 - **[CPU prefill](https://github.com/pueo-labs/fortransformer/issues/95)** still needs measurement of alternative packed activation layouts, register pressure and fused projection dispatch.

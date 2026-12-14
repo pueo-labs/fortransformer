@@ -44,15 +44,45 @@ runtime from its sources and use the corresponding compiler installation with
 the flags in [release.yml](../.github/workflows/release.yml). Building with
 `fpm build --profile release` alone uses the local compiler's default linkage.
 
-Verify a downloaded binary before execution.
+Download the manifest and the matching executable to the same directory.
+Check the expected filename, verify the digest and then run the program.
+These commands check one artifact. Use a trusted manifest.
+
+Linux x86_64
 
 ```sh
-sha256sum -c SHA256SUMS.txt --ignore-missing
+grep -E ' [ *]fortransformer-linux-x86_64$' SHA256SUMS.txt | sha256sum -c - &&
+  chmod +x fortransformer-linux-x86_64 &&
+  ./fortransformer-linux-x86_64 --version
 ```
+
+macOS arm64
+
+```sh
+grep -E ' [ *]fortransformer-macos-arm64$' SHA256SUMS.txt | shasum -a 256 -c - &&
+  chmod +x fortransformer-macos-arm64 &&
+  ./fortransformer-macos-arm64 --version
+```
+
+Windows x86_64, PowerShell
+
+```powershell
+$file = 'fortransformer-windows-x86_64.exe'
+$lines = @(Get-Content -LiteralPath SHA256SUMS.txt -ErrorAction Stop |
+  Where-Object { $_ -match '^[0-9a-f]{64} [ *]fortransformer-windows-x86_64\.exe$' })
+if ($lines.Count -ne 1) { throw 'Missing or duplicate checksum' }
+$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file -ErrorAction Stop).Hash
+if ($hash -ne $lines[0].Substring(0,64)) { throw 'Checksum mismatch' }
+& ".\$file" --version
+```
+
+For a faster local multicore build on compatible AMD systems see
+[thread and compiler settings](../docs/gorgon-halo.md#120-release-check).
+The official Linux executable runs without the ROCm toolchain.
 
 ## Local registry preview on main
 
-The 1.1.0 tag is usable directly and declares the `ft_` module prefix for registry checks. Availability of that custom
+The 1.2.0 tag is usable directly and declares the `ft_` module prefix for registry checks. Availability of that custom
 prefix is subject to the [registry naming rules](https://fpm.fortran-lang.org/registry/naming.html).
 The [fpm 0.14 publisher](https://github.com/fortran-lang/fpm/blob/v0.14.0/src/fpm/cmd/publish.f90)
 archives the model before dumping it. In a clean disposable Git checkout with
@@ -72,25 +102,28 @@ description or the archive. Prefix allocation and actual listing are separate.
 
 This directory contains draft recipes for external package ecosystems
 that require review against upstream requirements. The conda and Homebrew
-templates use the named [1.1.0 source archive](https://github.com/pueo-labs/fortransformer/releases/download/v1.1.0/fortransformer-source.tar.gz)
-with SHA-256 `e7be3570f848308c63c513fd8f59443ba4616d1b6fee7c47c6cab6877a9a0420`.
+templates use the named [1.2.0 source archive](https://github.com/pueo-labs/fortransformer/releases/download/v1.2.0/fortransformer-source.tar.gz)
+with SHA-256 `b7be8cb6281ca690646a9a43ab5e99a182dcd5fc0d2a75cab97a16ba688063a4`.
 The automatically generated GitHub source links have different archive bytes.
 No external package listing is implied.
 
-The [1.1.0 release run](https://github.com/pueo-labs/fortransformer/actions/runs/49382649217)
+The [1.2.0 release run](https://github.com/pueo-labs/fortransformer/actions/runs/49398496483)
 tested the offline workbench and ran each CLI on a fresh host, including
-synthetic inference, selective retrieval, abstention and still SVG export. All six
+synthetic inference, selective retrieval, abstention, checkpoint restore,
+source reattachment and still SVG export. All six
 asset digests matched GitHub. The five entries in `SHA256SUMS.txt`
-matched their downloads and all 187 archived files matched their Git
-blobs at `6b27cd4cd321aff22ce08041fac99db3304ba847`. The tag contains the
-previous draft package digests. Use the recipes on main for 1.1.0.
+matched their downloads and all 194 archived files matched their Git
+blobs at `e3664b98035baaddcdd079743b1803ecee802703`. The tag contains the
+previous draft package digests. Use the recipes on main for 1.2.0.
 The named source digest becomes available only after publication.
+An offline CI check compares the draft formula, recipe and registry pins.
+It cannot confirm upstream availability.
 
 | Check | Observed result |
 |---|---|
-| Windows x86_64, fpm 0.14.0, GCC 16.2.0 UCRT64 | A fresh 1.1.0 Git dependency resolved to the tagged commit and printed the banner, retrieved the correct line and rejected the other line as a citation under `-fcheck=all`. |
+| Windows x86_64, fpm 0.14.0, GCC 16.2.0 UCRT64 | A fresh 1.2.0 Git dependency resolved to the tagged commit and printed the banner, retrieved the correct line and rejected the other line as a citation under `-fcheck=all`. |
 | Windows and Linux x86_64 downloads | Both gave the same eight-token continuation as the mandatory Radeon build on the generated `release_fixture` model with `hello world`. |
-| Linux x86_64 conda, rattler-build 0.81.0 | For **1.0.1** the recipe fetched the named archive. That package passed CLI, doctor, module and archive checks and a separately linked Fortran consumer. For 1.1.0 the source URL and digest were checked. |
+| Linux x86_64 conda, rattler-build 0.81.0 | The 1.2.0 recipe built from the named source with conda-forge gfortran 16.2.0 and fpm 0.14.0. The offline suite, CLI, doctor, module and archive checks and a separately linked Fortran consumer passed. |
 | Homebrew | Source URL and digest checked. Native formula audit and install remain open. |
 
 To reproduce the Linux package test from the repository root, run

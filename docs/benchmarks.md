@@ -9,7 +9,7 @@ How `fortransformer` measures performance, verifies parity alongside every speed
 | x86-64 CPU (1T) | `gfortran 16.2.0`, `flang 23.1.7` | `-std=f2018 -O3 -funroll-loops` / `-O3` | **verified** (`gfortran == flang == llama.cpp` R2) |
 | Multi-core CPU (`do concurrent`) | LLVM `flang 23.1.7` | `-O3 -fopenmp -fdo-concurrent-to-openmp=host` | **verified** (up to 16T, `4.1x-6.2x` scaling) |
 | NVIDIA GPU (`do concurrent`) | `nvfortran 26.11-0` (CUDA `13.4`) | `-O3 -Mnofma -Mbackslash -stdpar=gpu -gpu=cc89,mem:separate,nofma` | **verified full engine on RTX 4090** (all 41 modules, 29 CUDA kernels, all 11 real GGUFs up to 6.92B Sparse MoE, `nsys`-verified; optional GB10 `cc121` open in [#13](https://github.com/pueo-labs/fortransformer/issues/13)) |
-| macOS arm64 & Windows x86_64 CPU | `gfortran` (Homebrew GCC / MSYS2 UCRT64) | `fpm build --profile release` with [platform link flags](../.github/workflows/release.yml) | [1.1.0 release verification](https://github.com/pueo-labs/fortransformer/actions/runs/49382649217) with clean-host inference and static compiler runtimes |
+| macOS arm64 & Windows x86_64 CPU | `gfortran` (Homebrew GCC / MSYS2 UCRT64) | `fpm build --profile release` with [platform link flags](../.github/workflows/release.yml) | [1.2.0 release verification](https://github.com/pueo-labs/fortransformer/actions/runs/49398496483) with clean-host inference and static compiler runtimes |
 | Coarrays | `gfortran 16`, `ifx`, `nvfortran` | `-fcoarray=lib -lcaf_shmem`; `-parallel`; `-stdpar=multicore` | spike tested (`-fcoarray=single`); multi-image runs planned |
 | AMD Radeon 8065S (Gorgon Halo) | ROCm 10.2 `amdflang` | `-O3 -fsafe-trampoline -ffp-contract=off -fopenmp -fdo-concurrent-to-openmp=device --offload-arch=gfx1151` | [Verified partial GPU offload](gorgon-halo.md) through 8B. CPU decode was faster. Instinct remains open in [#14](https://github.com/pueo-labs/fortransformer/issues/14). |
 | Intel GPU | `ifx` | `-fopenmp-target-do-concurrent` | Deferred pending hardware ([#15](https://github.com/pueo-labs/fortransformer/issues/15)) |
@@ -17,6 +17,8 @@ How `fortransformer` measures performance, verifies parity alongside every speed
 Starting in 1.1.0, large token rates or standard deviations switch to scientific notation when fixed decimals would overflow the table. The 1.0.2 binaries can show asterisks in those fields on very small inputs.
 
 The [December 2026 comparison](gorgon-halo.md) separates the Qwen4-35B-A3B server baseline from matched Fortran and llama.cpp runs on supported architectures. It includes hashes, timing spread, first divergences and transfer counts.
+
+The [1.2.0 attention results](attention-tiles.md) include 512-token prefill and full 128-step output-stream checks for F32, F16 and Q8 KV.
 
 The [native CPU comparison](inference-comparison.md) measures the revised Q8_K conversion on two Q4_K_M models, including a 128-step run and a numerical tool example.
 
