@@ -1,5 +1,7 @@
 # Architecture and engineering standards
 
+The [decision API](decisions.md#fortran-api) accepts ordinary feature matrices, including final normalized states from a frozen model. The separate head owns its fitted parameters. Token scoring uses a distinct vocabulary ID for each class. Neither route invokes tools.
+
 This document defines how `fortransformer` is structured as a 100% standard Fortran 2018 library and CLI: the module dependency graph, public library contract, error handling, memory and workspace ownership, GPU-safe kernel placement, `fpm.toml` profiles, automated language-rule enforcement, and cross-platform rules for Linux and Windows.
 
 Mathematical specifications live in [docs/math.md](math.md). Binary GGUF parsing rules live in [docs/gguf.md](gguf.md). Parity measurement and fixtures live in [docs/parity.md](parity.md).
