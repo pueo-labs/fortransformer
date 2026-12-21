@@ -102,7 +102,7 @@ RMS norm times its stored gamma. Matrices use GGUF order, $W^Tx$.
 | Convolution | $y_t=\sum_{k=1}^{K} w_k\,x_{t-(K-k)\delta}$ per channel. The cache holds $(K-1)\delta$ inputs and starts at zero. $\delta=1$ in recurrent blocks and 3, the n-gram size, in block 1. |
 | Embedding | $a_s=\mathrm{rn}(K^Te)_s\cdot\mathrm{rn}(x_s)/\sqrt d$, $g_s=\sigma(\mathrm{sgn}(a_s)\sqrt{\max(\lvert a_s\rvert,10^{-6})})$, $u_s=g_sV^Te$, $x_s\leftarrow x_s+u_s+\mathrm{silu}(\mathrm{conv}(\mathrm{rn}(u)))_s$ |
 | Recurrence | $S\leftarrow e^{g}S$, $S\leftarrow S+\beta\,k\,(v-S^Tk)^T$, $y=S^Tq/\sqrt d$, with $g=a\,\mathrm{softplus}(r+\mathrm{dt})$. Value head $h$ uses key head $h \bmod 16$, counted from 0. The output is normalized and multiplied by $\sigma(z)$. |
-| Selection | A block of 4 cells has the key $\mathrm{rot}(\mathrm{rn}(\text{mean raw key}))$ at the position of its first cell. Its score is $\sum_h\max(q_h\cdot k,0)/\sqrt d$. Keep the best 512 complete blocks and the incomplete tail. |
+| Selection | A block of 4 cells has the key $\mathrm{rot}(\mathrm{rn}(\text{mean raw key}))$ at the position $p$ of its first cell, as $(p,p,p,p)$. Its score is $\sum_h\max(q_h\cdot k,0)/\sqrt d$. Keep the best 512 complete blocks and the incomplete tail. |
 | Attention | Grouped softmax attention over the kept cells, then a factor $\sigma$ of the gate half of each query projection. |
 | Experts | $a_e=p_e/\max(\sum p,2^{-14})$ over the 8 largest softmax probabilities, SwiGLU experts, plus the shared expert times $\sigma(r\cdot x)$. |
 
@@ -119,7 +119,12 @@ and no files.
   without a state, convolutions index the whole input, selections count
   better entries, and attention is recomputed from the full prompt for
   every token. The largest difference, scaled by the largest expected
-  magnitude or 1, was 4.5e-7.
+  magnitude or 1, was 2.1e-6.
+- **Second reading.** A separate review derived each operation from the
+  pinned source without reading the tests. It found that pooled keys
+  used 0 instead of $p$ on the fourth rotary axis. The released
+  sections 11, 11, 10, 0 never use that axis, so its text path was
+  unaffected. The kernel is fixed and its counterexample is now a test.
 - **State.** One call, uneven chunks and single steps agree bit for bit
   for the convolution, embedding, recurrence and sparse attention. A
   second prompt after reset matches an oracle that sees only that

@@ -22,6 +22,7 @@ program test_qwen4_kernels
   call test_linear()
   call test_selection()
   call test_sparse()
+  call test_pooled_position()
   call test_experts()
   print '(a,es9.2)', "test_qwen4_kernels: all checks passed, largest scaled oracle difference ", worst
 
@@ -721,6 +722,57 @@ contains
     call ft_qwen4_qsa_init(other, w, nt, st)
     call bad("grouped heads")
   end subroutine test_sparse
+
+  !> The memory rotates a pooled key at [p, y, x, p], but a text query at
+  !> [p, p, p, 0]. Only a pair on the fourth axis tells them apart. With a zero
+  !> there, block 2 scores 2.0 and wins. Rotating its second pair by one radian
+  !> (frequency 0.01 at position 100) lowers that to 1.081, so block 1 is kept.
+  subroutine test_pooled_position()
+    type(ft_qwen4_qsa_t) :: w
+    type(ft_qwen4_qsa_state_t) :: state
+    real(real32) :: x(4, 4), y(4, 4), eye(4, 4)
+    logical :: keep(4, 4)
+    integer :: i
+
+    eye = 0.0
+    do i = 1, 4
+      eye(i, i) = 1.0
+    end do
+    w%n_embd = 4
+    w%n_head = 1
+    w%n_kv = 1
+    w%d_head = 4
+    w%n_index = 1
+    w%d_index = 4
+    w%pool = 2
+    w%budget = 2
+    w%n_rot = 4
+    w%sections = [1, 0, 0, 1]
+    w%freq_base = 1.0e4
+    w%eps = 1.0e-6
+    allocate (w%q(4, 8), source=0.0)
+    w%q(:, 1:4) = eye
+    w%k = eye
+    w%v = eye
+    w%out = eye
+    w%index_q = eye
+    w%index_k = eye
+    w%q_norm = [1.0, 1.0, 1.0, 1.0]
+    w%k_norm = w%q_norm
+    w%index_q_norm = w%q_norm
+    w%index_k_norm = w%q_norm
+    x(:, 1) = [0.0, 1.0, 0.0, 0.2]
+    x(:, 2) = x(:, 1)
+    x(:, 3) = [0.0, 1.0, 0.0, 0.0]
+    x(:, 4) = x(:, 3)
+    call ft_qwen4_qsa_init(state, w, 4, st)
+    call good("fourth axis init")
+    call ft_qwen4_qsa_ref(y, state, x, [0_int32, 1_int32, 100_int32, 101_int32], w, st, keep)
+    call good("fourth axis attention")
+    call near(state%pooled(:, 2), [0.0_dp, 2.0_dp * cos(1.0_dp), 0.0_dp, 2.0_dp * sin(1.0_dp)], 5.0e-6_dp, &
+              "pooled key position")
+    call check(all(keep(:, 4) .eqv. [.true., .true., .false., .false.]), "fourth axis selection")
+  end subroutine test_pooled_position
 
   !> Rotate pairs (i, i + n/2) with frequencies in closed form.
   function rotate(x, p, n, base) result(y)

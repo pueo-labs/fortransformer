@@ -841,7 +841,7 @@ contains
         head(i) = term * (1.0_real32 / real(w%pool, real32))
       end do
       call ft_rmsnorm_f32_ref(state%pooled(:, p), head(1:w%d_index), w%index_k_norm, w%eps)
-      call text_rope(cs, sn, state%pos(base + 1), w, status)
+      call text_rope(cs, sn, state%pos(base + 1), w, status, pooled=.true.)
       if (.not. ft_is_ok(status)) return
       call ft_rope_apply_neox_ref(state%pooled(:, p), 1, w%d_index, w%n_rot, cs, sn)
     end do
@@ -904,12 +904,17 @@ contains
   end subroutine ft_qwen4_qsa_ref
 
   !> Rotary table of a text position, [p, p, p, 0] as llama_batch expands it.
-  pure subroutine text_rope(cs, sn, p, w, status)
+  !> The hybrid index memory uses [p, p, p, p] for a pooled key.
+  pure subroutine text_rope(cs, sn, p, w, status, pooled)
     real(real32), contiguous, intent(out) :: cs(:), sn(:)
     integer(int32), intent(in) :: p
     type(ft_qwen4_qsa_t), intent(in) :: w
     type(ft_status_t), intent(out) :: status
-    call ft_qwen4_rope_table_ref(cs, sn, [p, p, p, 0_int32], w%sections, w%n_rot, w%freq_base, status)
+    logical, intent(in), optional :: pooled
+    integer(int32) :: last
+    last = 0_int32
+    if (present(pooled)) last = merge(p, 0_int32, pooled)
+    call ft_qwen4_rope_table_ref(cs, sn, [p, p, p, last], w%sections, w%n_rot, w%freq_base, status)
   end subroutine text_rope
 
   !> Routed experts plus the gated shared expert for one token. Follows
