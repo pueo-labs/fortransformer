@@ -348,6 +348,11 @@ jobs:
         run: |
           (cd samples/model_foundry && fpm test --profile strict && fpm run -- --smoke)
 
+      - name: Solver checkout and run comparison companion (Issues #112, #115)
+        shell: bash
+        run: |
+          (cd samples/solver_checkout && fpm test --profile strict && fpm run -- --demo && fpm run -- --compare test/fixtures/pair.manifest)
+
       - name: Exercise the offline line-mode workbench
         shell: bash
         working-directory: samples/chat_workbench

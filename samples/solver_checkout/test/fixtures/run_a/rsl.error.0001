@@ -1,0 +1,4 @@
+SYNTHETIC FIXTURE, not real model output
+taskid: 1 hostname: node-a
+Timing for main: time 2000-01-01_00:01:00 on domain   1:    0.01000 elapsed seconds
+Timing for main: time 2000-01-01_00:02:00 on domain   1:    0.01000 elapsed seconds
