@@ -1,0 +1,17 @@
+ &time_control
+ run_hours                           = 6,
+ start_year                          = 2000,
+ history_interval                    = 60,
+ /
+
+ &domains
+ time_step                           = 60,
+ e_we                                = 41,
+ dx                                  = 2000,
+ /
+
+ &dynamics
+ diff_opt                            = 2,
+ epssm                               = 0.1,   ! synthetic
+ w_damping                           = 0,
+ /

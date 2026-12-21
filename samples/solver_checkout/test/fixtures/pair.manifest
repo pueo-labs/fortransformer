@@ -1,0 +1,15 @@
+# Synthetic pair. Run B deliberately lacks rank 3.
+a id synthetic reference, hand-written text
+a ranks 4
+a file run_a/namelist.input
+a file run_a/rsl.error.0000
+a file run_a/rsl.error.0001
+a file run_a/rsl.error.0002
+a file run_a/rsl.error.0003
+b id synthetic failure, hand-written text
+b ranks 4
+b file run_b/namelist.input
+b file run_b/rsl.error.0000
+b file run_b/rsl.error.0001
+b file run_b/rsl.error.0002
+b file run_b/wrfout_d01_2000-01-01
