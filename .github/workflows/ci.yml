@@ -54,6 +54,68 @@ jobs:
           fpm run --example measure_projection
           fpm run --example measure_moe
 
+  sanitizers:
+    name: Address and undefined behavior checks
+    runs-on: ubuntu-latest
+    container: gcc:latest
+    timeout-minutes: 15
+    env:
+      FPM_FFLAGS: -std=f2018 -g -O1 -ffp-contract=off -fsanitize=address,undefined -fno-sanitize-recover=undefined
+      FPM_LDFLAGS: -fsanitize=address,undefined
+      # Test programs keep arrays until exit, which the leak check reports.
+      # Callbacks to internal procedures run from the stack, and the
+      # use-after-return check moves them to memory that cannot execute.
+      ASAN_OPTIONS: detect_leaks=0:detect_stack_use_after_return=0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: fortran-lang/setup-fpm@5659ecca26f004e0f3cb178692869f61afdbb2d9 # v12
+        with:
+          fpm-version: latest
+          github-token: ${{ github.token }}
+
+      - name: Require both checks to catch a deliberate error
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d)
+          cat > "$dir/bounds.f90" <<'EOF'
+          program bounds
+            implicit none
+            call read_past(5 + command_argument_count())
+          contains
+            subroutine read_past(i)
+              integer, intent(in) :: i
+              integer, allocatable :: a(:)
+              integer :: k
+              allocate (a(4))
+              a = 1
+              k = 2 * a(i)
+              print *, k
+            end subroutine read_past
+          end program bounds
+          EOF
+          cat > "$dir/overflow.f90" <<'EOF'
+          program overflow
+            implicit none
+            integer :: k
+            k = huge(1) - command_argument_count()
+            k = k + 1
+            print *, k
+          end program overflow
+          EOF
+          for name in bounds overflow; do
+            gfortran $FPM_FFLAGS "$dir/$name.f90" -o "$dir/$name"
+            if "$dir/$name" > "$dir/$name.log" 2>&1; then exit 1; fi
+          done
+          grep -q 'heap-buffer-overflow' "$dir/bounds.log"
+          grep -q 'signed integer overflow' "$dir/overflow.log"
+
+      - name: Run every offline test under both checks
+        run: fpm test
+
   build-test:
     name: fpm build and test
     runs-on: ubuntu-latest

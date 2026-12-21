@@ -194,6 +194,10 @@ Large allocations in the loader, workspace, cache and prompt path return
 continue. Two limits remain. Linux may grant memory it cannot back and stop the
 process later, and small temporary arrays still rely on the runtime.
 
+CI runs the offline tests with address and undefined behavior checks. Two
+broken programs must fail first, which shows that both checks work. The checks
+cover only paths the tests reach.
+
 A loaded model is read-only during inference, so sessions can share it. Each
 session needs its own cache and workspace. The library does not lock anything
 and does not support two threads using one session.

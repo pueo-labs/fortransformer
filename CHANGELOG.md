@@ -478,4 +478,4 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 
 - Decode Q4_K coefficients once, group experts per tile and share cache rows between query heads. Bits stay the same.
 - Plan session memory and return a status when an allocation fails.
-- Test with threaded Flang on every change and compile for NVIDIA GPUs when kernels change.
+- Test with threaded Flang and with address and undefined behavior checks on every change. Compile for NVIDIA GPUs when source files change.
