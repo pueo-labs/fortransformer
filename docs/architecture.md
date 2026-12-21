@@ -47,6 +47,7 @@ fortransformer/
       ft_kernels_opt.f90       # Optimized CPU kernels (L1-tiled int8 K-quants, blocked matvec)
       ft_kernels_par.f90       # GPU-offload-pure do concurrent drivers, fused zero-tile K-quants, Q8_0 KV (zero pragmas)
       ft_deltanet.f90          # Gated DeltaNet O(1)-memory recurrent attention & causal conv1d
+      ft_qwen4_ref.f90         # Isolated qwen4exp text kernels, not wired into the engine
     engine/
       ft_kv_cache.f90          # K10: F32 / F16 / Q8_0 KV cache, FTKV0001 snapshots, SHA3-256 radix cache
       ft_model.f90             # Dense & Sparse MoE model weights, YaRN config, persistent stream loader

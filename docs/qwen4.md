@@ -79,10 +79,78 @@ order and hashed separately with sha256sum, matched the example.
 | 543 248044 1234 | `6023dc280f6a0386466ea9059c110afbcf0fc4be6ef1f53abb9a08e8ea79a7b4` |
 | 1 2 248044 | `f43f6a035ab13b5768982a81015139926d4273dad549675f0c221661884a5e70` |
 
-These checks establish the row lookup and wire bytes. Remaining
-[model work](https://github.com/pueo-labs/fortransformer/issues/89)
-includes tokenizer and position parity, the embedding gate and
-convolution, residual mixing, recurrent state, sparse key selection,
-expert routing, cache lifecycle and full logit comparisons. The
+These checks establish the row lookup and wire bytes. The
 [offline tests](../test/test_qwen4.f90) use synthetic directories and
 a 4096-byte scratch file.
+
+## Reference kernels
+
+[`ft_qwen4_ref`](../src/kernels/ft_qwen4_ref.f90) holds isolated
+binary32 kernels for the text blocks, derived by reading the pinned
+source. Each comment names the function it follows. Nothing in the
+loader or forward pass calls them, so they do not make the model run.
+
+Notation: $d$ is the width a formula normalizes over, $C$ the number of
+residual streams, $\sigma$ the logistic function and $\mathrm{rn}$ the
+RMS norm times its stored gamma. Matrices use GGUF order, $W^Tx$.
+
+| Kernel | Equation |
+|---|---|
+| Position | A text position $p$ becomes $(p,p,p,0)$. Rotary pair $j$ from 0 uses axis $j \bmod 3$ and frequency $b^{-2j/64}$, so text reduces to the ordinary half-split rotation of the first 64 channels. |
+| Residual mix | $n_s=\mathrm{rn}(x_s)$, $[l,r]=D^Tn/C$, output $\frac1C\sum_s n_s\,\sigma(U^T\mathrm{silu}(l))_s$. The head has no $r$. |
+| Residual add | $x_s \leftarrow x_s + 2\sigma(r_s)\,y$ |
+| Convolution | $y_t=\sum_{k=1}^{K} w_k\,x_{t-(K-k)\delta}$ per channel. The cache holds $(K-1)\delta$ inputs and starts at zero. $\delta=1$ in recurrent blocks and 3, the n-gram size, in block 1. |
+| Embedding | $a_s=\mathrm{rn}(K^Te)_s\cdot\mathrm{rn}(x_s)/\sqrt d$, $g_s=\sigma(\mathrm{sgn}(a_s)\sqrt{\max(\lvert a_s\rvert,10^{-6})})$, $u_s=g_sV^Te$, $x_s\leftarrow x_s+u_s+\mathrm{silu}(\mathrm{conv}(\mathrm{rn}(u)))_s$ |
+| Recurrence | $S\leftarrow e^{g}S$, $S\leftarrow S+\beta\,k\,(v-S^Tk)^T$, $y=S^Tq/\sqrt d$, with $g=a\,\mathrm{softplus}(r+\mathrm{dt})$. Value head $h$ uses key head $h \bmod 16$, counted from 0. The output is normalized and multiplied by $\sigma(z)$. |
+| Selection | A block of 4 cells has the key $\mathrm{rot}(\mathrm{rn}(\text{mean raw key}))$ at the position $p$ of its first cell, as $(p,p,p,p)$. Its score is $\sum_h\max(q_h\cdot k,0)/\sqrt d$. Keep the best 512 complete blocks and the incomplete tail. |
+| Attention | Grouped softmax attention over the kept cells, then a factor $\sigma$ of the gate half of each query projection. |
+| Experts | $a_e=p_e/\max(\sum p,2^{-14})$ over the 8 largest softmax probabilities, SwiGLU experts, plus the shared expert times $\sigma(r\cdot x)$. |
+
+A token that completes a block has no tail. It sees itself only if its
+own block is selected.
+
+### What the kernel tests establish
+
+[The tests](../test/test_qwen4_kernels.f90) use small generated weights
+and no files.
+
+- **Values.** Hand-computed cases for each part, and binary64 oracles
+  with a different structure. The recurrence is unrolled backward
+  without a state, convolutions index the whole input, selections count
+  better entries, and attention is recomputed from the full prompt for
+  every token. The largest difference, scaled by the largest expected
+  magnitude or 1, was 2.1e-6.
+- **Second reading.** A separate review derived each operation from the
+  pinned source without reading the tests. It found that pooled keys
+  used 0 instead of $p$ on the fourth rotary axis. The released
+  sections 11, 11, 10, 0 never use that axis, so its text path was
+  unaffected. The kernel is fixed and its counterexample is now a test.
+- **State.** One call, uneven chunks and single steps agree bit for bit
+  for the convolution, embedding, recurrence and sparse attention. A
+  second prompt after reset matches an oracle that sees only that
+  prompt. For the embedding and recurrence, omitting reset changes it.
+- **Boundaries.** Sequence start, first and last use of a cached input,
+  the first complete block, no tail, a selection over budget, and ties.
+- **Rejection.** Wrong shapes, zero or huge extents, nonfinite inputs,
+  repeated positions and a full cache return a status. The recurrent
+  state and the cache length are checked to be unchanged.
+
+### Limits
+
+- No comparison with real weights or with a layer dump from the pinned
+  oracle has been run. A misreading of the source shared by a kernel
+  and its test would not be detected.
+- The source leaves equal scores in an unspecified order. These kernels
+  keep the lower index. Rectified scores can tie at zero, so an oracle
+  comparison should record its selected cells.
+- The pinned CPU backend rounds activations to BF16 before a BF16 matrix
+  product. The kernels do not. They also model F32 caches, no flash
+  attention and the unfused graph.
+- One text sequence at a time. Images, several sequences, rollback and
+  cache edits are not covered, nor are the speculative block and YaRN.
+- The kernels are separate. No test chains them into a whole block, and
+  the n-gram row lookup above is not yet joined to the embedding kernel.
+
+Remaining [model work](https://github.com/pueo-labs/fortransformer/issues/89)
+includes tokenizer parity, assembling whole blocks, a layer-by-layer
+comparison with the pinned oracle, loading, and full logit comparisons.
