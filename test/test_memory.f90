@@ -160,12 +160,8 @@ contains
     call check(ft_is_ok(st), "workspace after refusal")
   end subroutine plans_and_budgets
 
-  !> Interleave two sessions, fail in between, and require unchanged logits.
+  !> Repeat a full session life and require unchanged logits.
   subroutine lifecycles()
-    type(ft_model_t) :: model, broken
-    type(ft_workspace_t) :: a, b
-    type(ft_kv_cache_t) :: ka, kb
-    integer(int32), parameter :: ids(3) = [1_int32, 12_int32, 25_int32]
     real(real32), allocatable :: first(:)
     integer :: round
     integer(int64) :: bytes
@@ -174,35 +170,52 @@ contains
     call ft_fixture_truncate_file(path, cut, bytes - 1, st)
     call check(ft_is_ok(st), "truncated copy")
     do round = 1, 25
-      call ft_model_load(path, model, st)
-      call check(ft_is_ok(st), "reload")
-      call ft_workspace_init(a, model%hp, st, 8)
-      call ft_kv_cache_init(ka, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, 8, st, FT_KV_F16)
-      call ft_workspace_init(b, model%hp, st, 5)
-      call ft_kv_cache_init(kb, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, 5, st, FT_KV_F16)
-      call ft_prefill_ref(model, ka, a, ids, st, use_par=.true.)
-      call check(ft_is_ok(st), "session A")
-      if (round == 1) first = a%logits
-      call check(all(transfer(first, [0_int32]) == transfer(a%logits, [0_int32])), "state drift")
-      call ft_prefill_ref(model, kb, b, [ids, ids], st, use_par=.true.)
-      call check(st%code == FT_ERR_LIMIT, "over context")
-      call ft_prefill_ref(model, kb, b, ids, st, use_par=.true.)
-      call check(ft_is_ok(st), "session B after refusal")
-      call check(all(transfer(first, [0_int32]) == transfer(b%logits, [0_int32])), "sessions independent")
-      call ft_model_load(cut, broken, st)
-      call check(.not. ft_is_ok(st) .and. .not. broken%loaded, "truncated model")
-      call ft_workspace_free(a)
-      call ft_kv_cache_free(ka)
-      call ft_prefill_ref(model, ka, a, ids, st, use_par=.true.)
-      call check(.not. ft_is_ok(st), "freed session")
-      call ft_workspace_free(b)
-      call ft_workspace_free(b)
-      call ft_kv_cache_free(kb)
-      call ft_model_free(model)
-      call ft_prefill_ref(model, kb, b, ids, st)
-      call check(.not. ft_is_ok(st), "freed model")
+      call one_life(first)
     end do
   end subroutine lifecycles
+
+  !> Interleave two sessions over one model and fail in between.
+  subroutine one_life(first)
+    real(real32), allocatable, intent(inout) :: first(:)
+    type(ft_model_t) :: model
+    type(ft_workspace_t) :: a, b
+    type(ft_kv_cache_t) :: ka, kb
+    integer(int32), parameter :: ids(3) = [1_int32, 12_int32, 25_int32]
+
+    call ft_model_load(path, model, st)
+    call check(ft_is_ok(st), "reload")
+    call ft_workspace_init(a, model%hp, st, 8)
+    call ft_kv_cache_init(ka, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, 8, st, FT_KV_F16)
+    call ft_workspace_init(b, model%hp, st, 5)
+    call ft_kv_cache_init(kb, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, 5, st, FT_KV_F16)
+    call ft_prefill_ref(model, ka, a, ids, st, use_par=.true.)
+    call check(ft_is_ok(st), "session A")
+    if (.not. allocated(first)) first = a%logits
+    call check(all(transfer(first, [0_int32]) == transfer(a%logits, [0_int32])), "state drift")
+    call ft_prefill_ref(model, kb, b, [ids, ids], st, use_par=.true.)
+    call check(st%code == FT_ERR_LIMIT, "over context")
+    call ft_prefill_ref(model, kb, b, ids, st, use_par=.true.)
+    call check(ft_is_ok(st), "session B after refusal")
+    call check(all(transfer(first, [0_int32]) == transfer(b%logits, [0_int32])), "sessions independent")
+    call refuse_truncated()
+    call ft_workspace_free(a)
+    call ft_kv_cache_free(ka)
+    call ft_prefill_ref(model, ka, a, ids, st, use_par=.true.)
+    call check(.not. ft_is_ok(st), "freed session")
+    call ft_workspace_free(b)
+    call ft_workspace_free(b)
+    call ft_kv_cache_free(kb)
+    call ft_model_free(model)
+    call ft_prefill_ref(model, kb, b, ids, st)
+    call check(.not. ft_is_ok(st), "freed model")
+  end subroutine one_life
+
+  subroutine refuse_truncated()
+    type(ft_model_t) :: broken
+
+    call ft_model_load(cut, broken, st)
+    call check(.not. ft_is_ok(st) .and. .not. broken%loaded, "truncated model")
+  end subroutine refuse_truncated
 
   !> Grouped tiles must equal one token at a time for every logit.
   subroutine grouped_experts(arch, gtype, embd, ff)
