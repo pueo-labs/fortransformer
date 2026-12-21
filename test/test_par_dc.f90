@@ -717,9 +717,11 @@ contains
       end if
 
       if (dc_depth > 0 .or. in_helper) then
-        if (index(code, ", int8)") > 0 .or. index(code, ",int8)") > 0) then
+        ! nvfortran turns both conversions into host runtime calls (S-1058).
+        if (index(code, ", int8)") > 0 .or. index(code, ",int8)") > 0 .or. &
+            index(code, ", int16)") > 0 .or. index(code, ",int16)") > 0) then
           close (u)
-          error stop "FAIL: int(..., int8) narrowing inside do concurrent in " // path
+          error stop "FAIL: int8 or int16 conversion inside do concurrent in " // path
         end if
         if (index(code, "ft_f16_decode_bytes(") > 0 .or. &
             index(code, "ft_bf16_decode_bytes(") > 0 .or. &

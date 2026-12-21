@@ -381,8 +381,8 @@ contains
     logical, intent(in) :: is_le
     integer :: n_sb, j, b, g, l, bs_base, act_base
     integer(int64) :: row_bytes, row_off, off, qs_off
-    integer(int16) :: coeff(FT_QK_K)
-    integer(int32) :: sc(0:7), mn(0:7), aux, sumi, ub, q0, q1, q2, sc0, sc1
+    integer(int16) :: w0(0:31), w1(0:31), w16
+    integer(int32) :: sc(0:7), mn(0:7), aux, s0, s1, sumi, q0, q1, q2, sc0, sc1
     real(real32) :: sumf, d_w, dmin_w, d_a
 
     n_sb = n_in / FT_QK_K
@@ -409,21 +409,24 @@ contains
         do g = 0, 7
           sumi = sumi + (act_bs(bs_base + 2 * g + 1) + act_bs(bs_base + 2 * g + 2)) * mn(g)
         end do
+        aux = 0_int32
         do g = 0, 3
           qs_off = off + 16_int64 + int(32 * g, int64)
-          act_base = 64 * g
+          act_base = b * FT_QK_K + 64 * g
           sc0 = sc(2 * g)
           sc1 = sc(2 * g + 1)
           do l = 0, 31
-            ub = iand(int(w_raw(qs_off + int(l, int64)), int32), 255_int32)
-            coeff(act_base + l + 1) = int(sc0 * iand(ub, 15_int32), int16)
-            coeff(act_base + l + 33) = int(sc1 * ishft(ub, -4), int16)
+            w16 = w_raw(qs_off + int(l, int64))
+            w0(l) = iand(w16, 15_int16)
+            w1(l) = iand(ishft(w16, -4), 15_int16)
           end do
-        end do
-        act_base = b * FT_QK_K
-        aux = 0_int32
-        do l = 1, FT_QK_K
-          aux = aux + int(coeff(l), int32) * int(act_q(act_base + l), int32)
+          s0 = 0_int32
+          s1 = 0_int32
+          do l = 0, 31
+            s0 = s0 + int(w0(l), int32) * int(act_q(act_base + l + 1), int32)
+            s1 = s1 + int(w1(l), int32) * int(act_q(act_base + l + 33), int32)
+          end do
+          aux = aux + sc0 * s0 + sc1 * s1
         end do
         sumf = sumf + (d_w * d_a) * real(aux, real32) - (dmin_w * d_a) * real(sumi, real32)
       end do
