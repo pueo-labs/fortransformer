@@ -84,7 +84,7 @@ loops use `do concurrent`. CI checks every source file. Read the
 
 - **Use it.** [Guide](docs/guide.md) to flags and the library, [local research sessions](docs/agent-sessions.md#ask-questions-about-local-files), [small decision models](docs/decisions.md) and [installation](packaging/README.md).
 - **Build with it.** [Companion projects](samples/README.md) and [examples](example/).
-- **Check it.** [Parity protocol and receipts](docs/parity.md), [numerical review](docs/review.md), and [benchmarks with supported hardware](docs/benchmarks.md#highlights).
+- **Check it.** [Parity protocol and receipts](docs/parity.md), [numerical review](docs/review.md), the [causal trace lab](docs/causal-trace.md), and [benchmarks with supported hardware](docs/benchmarks.md#highlights).
 - **Read the internals.** [Architecture](docs/architecture.md), [kernel equations and error bounds](docs/math.md) and the [GGUF contract](docs/gguf.md).
 - **Follow the project.** [Roadmap](ROADMAP.md), [release notes and development history](CHANGELOG.md), [research notes](docs/research.md), [heritage](docs/heritage.md), [use cases](docs/use-cases-and-future.md) and [screenshots](docs/screenshots.md).
 
