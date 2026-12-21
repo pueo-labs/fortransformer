@@ -63,6 +63,11 @@ program test_duplicates
         print '(i2,1x,i1,1x,a,7(1x,i4),1x,f8.3,1x,a)',copies(level),order,names(lane),correct, &
           delivered,dated,unsupported,reads,bytes,rendered, &
           1d3*real(c1-c0,real64)/real(hz*repeats,real64),marks
+        ! Regression bounds were added after the first run. The questions were not changed.
+        if (lane>=GUARDED .and. unsupported/=0) error stop "unsupported answer"
+        if (lane==LINKS .and. copies(level)==0 .and. correct/=nq) error stop "links control"
+        if (lane==LABELED .and. copies(level)<=8 .and. correct/=nq) error stop "labeled links"
+        if (lane==INDEXED .and. correct/=nq) error stop "unit index"
       end do
     end do
   end do

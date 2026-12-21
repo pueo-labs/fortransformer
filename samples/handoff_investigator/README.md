@@ -89,6 +89,69 @@ as conflict. It cannot establish general semantic retrieval quality. No embeddin
 checkpoint is assumed. None of the questions calls for corpus-wide summaries of the
 kind studied in [GraphRAG](https://www.microsoft.com/en-us/research/publication/from-local-to-global-a-graph-rag-approach-to-query-focused-summarization/).
 
+## Near-duplicate pressure on the same reads
+
+Run `fpm test test_duplicates --profile strict`. The fixture adds 0 to 16 linked near-copies of
+the old rule. It also has a correction, a binary32 caveat with the same rule text as the correction,
+a forward-difference rule, a dissent dated while the copies were live and two conflicting current
+records. Ten questions cover four dates, three evidence kinds and two absent topics. They were
+committed before the first run and did not change. Each question gets four source-line reads and
+512 rendered bytes, including the citation and newline. The expected claims only score results.
+A conflict counts only when both disagreeing lines were read.
+
+The first three routes are the ones above. Three more isolate what helps:
+
+- **Guarded links** use the same packet calls with sixteen candidates and one hop per call.
+  They require every query word in the document and abstain when evidence was left out.
+- **Labeled links** also skip a linked line whose declared claim was already read.
+- **Unit index** sorts declared rule, condition and change lines by method, precision and claim.
+  It reads one live source line per claim. Every revision keeps its own entry.
+
+Correct answers out of ten, shown as forward / reversed input order:
+
+| Route | 0 copies | 2 | 4 | 8 | 16 |
+|---|---:|---:|---:|---:|---:|
+| BM25 | 3 / 3 | 3 / 3 | 3 / 3 | 3 / 3 | 3 / 3 |
+| BM25 and outline | 8 / 8 | 8 / 8 | 6 / 6 | 6 / 6 | 6 / 6 |
+| Outline and typed two-hop links | 10 / 10 | 7 / 8 | 5 / 6 | 5 / 6 | 5 / 6 |
+| Guarded links | 10 / 10 | 8 / 9 | 8 / 9 | 8 / 9 | 4 / 5 |
+| Labeled links | 10 / 10 | 10 / 10 | 10 / 10 | 10 / 10 | 4 / 5 |
+| Unit index | 10 / 10 | 10 / 10 | 10 / 10 | 10 / 10 | 10 / 10 |
+
+At eight copies, again forward / reversed. Eight questions have source lines to deliver:
+
+| Route | Lines delivered / 8 | As-of correct / 4 | Unsupported | Reads | Rendered bytes | Query ms |
+|---|---:|---:|---:|---:|---:|---:|
+| BM25 | 2 / 2 | 0 / 0 | 0 / 0 | 15 / 15 | 593 / 593 | 10.8 / 11.6 |
+| BM25 and outline | 4 / 4 | 1 / 1 | 2 / 2 | 11 / 11 | 650 / 650 | 12.3 / 10.8 |
+| Outline and typed two-hop links | 4 / 5 | 0 / 1 | 1 / 1 | 15 / 15 | 978 / 988 | 12.7 / 12.3 |
+| Guarded links | 7 / 8 | 2 / 3 | 0 / 0 | 19 / 19 | 1250 / 1260 | 15.2 / 15.6 |
+| Labeled links | 8 / 8 | 4 / 4 | 0 / 0 | 16 / 16 | 1004 / 1004 | 16.8 / 14.7 |
+| Unit index | 8 / 8 | 4 / 4 | 0 / 0 | 10 / 10 | 813 / 813 | 1.0 / 0.9 |
+
+Index entries take 884, 1156, 1428, 1972 and 3060 bytes at the five levels. Sorting eight
+copies took 1.8 / 2.4 ms. Times come from one strict gfortran 16.2 run on a shared Windows
+machine and cover ten questions, averaged over ten passes. An earlier run was up to about
+twice as fast. BM25 tokenizes the packet on every query, so these times do not measure a tuned index.
+
+The existing links do not withstand this pressure. Two live copies already exhaust the reads or
+look like a conflict. From four copies, retired records fill the four search hits. The correction
+is then missed, and a condition question is answered from the binary32 caveat. Wider candidate
+lists and guards remove the unsupported answers. Declared claim labels then recover every answer
+through eight copies, without the index. At sixteen, the sixteen-entry packet lists fill and both
+guarded routes abstain on more questions. The index avoids those lists and uses fewer reads.
+
+The index therefore stays in the test as a comparator, and nothing was added to `src`. The label
+does most of the work, and here it is correct by construction. A wrong label could hide a
+disagreement, so labels guide reading and the answer still cites a source line. The absent-topic
+questions did not separate the routes. This small synthetic fixture does not show that labels can
+be extracted reliably or that the result holds for real notes.
+
+The unit split follows the decouple-before-grouping idea in [xMemory](https://arxiv.org/abs/2602.02007).
+Related work studies [overlapping document versions](https://arxiv.org/abs/2609.11572) and
+[outdated evidence overriding correct answers](https://arxiv.org/abs/2609.31342). Neither method is
+implemented here.
+
 ## Historical guided ablation (`benchmark_version=1.0`, `Qwen3-0.6B-Q4_K_M.gguf`)
 
 Measured offline on `flang 23.1.7` (`-O3 -fopenmp -fdo-concurrent-to-openmp=host`, `OMP_NUM_THREADS=8`, `--par`, `max_steps=8`, model SHA-256 `ac2d97712095a558...780d524a`, peak RSS `537,288 KB`):
