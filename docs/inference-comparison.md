@@ -237,17 +237,19 @@ These are kernel timings for a 2048 by 2048 matrix on hosted Linux runners.
 Each entry is the old median divided by the new one. Both builds alternated
 twice in the same job, and the two rounds agreed within about 2%.
 
-| Kernel and prompt width | gfortran 16, 1 thread | gfortran, native | Flang 23, 4 threads | Flang, native, 4 threads |
-|---|---:|---:|---:|---:|
-| Decode, one matrix | 1.1x | 1.2x | 2.1x | 1.2x |
-| Decode, fused gate and up | 1.2x | 1.4x | 2.1x | 1.1x |
-| Prompt, 4 tokens | 2.6x | 2.2x | 1.0x | 1.4x |
-| Prompt, 16 tokens | 2.8x | 2.4x | 0.97x | 1.7x |
-| Prompt, 64 tokens | 2.9x | 2.4x | 0.97x | 1.7x |
+| Kernel and prompt width | gfortran 16, 1 thread | gfortran, native | Flang 23, 4 threads | Flang, native, 4 threads | nvfortran 26.11, CPU |
+|---|---:|---:|---:|---:|---:|
+| Decode, one matrix | 1.3x | 1.2x | 1.9x | 1.3x | 0.98x |
+| Decode, fused gate and up | 1.4x | 1.4x | 1.9x | 1.2x | 0.97x |
+| Prompt, 4 tokens | 2.6x | 2.2x | 0.98x | 1.2x | 1.5x |
+| Prompt, 16 tokens | 2.8x | 2.4x | 0.97x | 1.3x | 1.3x |
+| Prompt, 64 tokens | 2.8x | 2.4x | 0.97x | 1.4x | 1.2x |
 
-Builds without native flags use `-O3 -ffp-contract=off`. The gfortran jobs ran
-on an EPYC 7763 and the Flang jobs on an EPYC 9V74, so compare within a column
-only. A whole model gains less, because attention, normalization and other
+Builds without native flags use `-O3 -ffp-contract=off`. On one thread, that
+Flang build lost 7% at 64 tokens, so use native flags with Flang. The gfortran
+job ran on an EPYC 7763 and the Flang job on a Xeon 6975P-C. nvfortran used
+`-stdpar=multicore` in one round. Compare within a column only. A whole model
+gains less, because attention, normalization and other
 weight types also take time. No whole-model run was made for this change.
 
 **Open question.** The Wave 34 trial on Gorgon Halo found a similar Q4_K change
@@ -257,11 +259,13 @@ If you run there, compare 1.3.0 with this version before upgrading for speed.
 The same idea was tried on Q8_0 and Q6_K. Q8_0 ranged from 0.86x to 1.56x and
 Q6_K already reuses its coefficients, so neither changed.
 
-An early version converted with `int(..., int16)`. nvfortran 26.11 turns that
-into a call to its host runtime. The call cannot run on a GPU and made its CPU
-build up to 15x slower. The Q6_K kernel in releases 1.1.0 through 1.3.0 had the same
+An early version converted with `int(..., int16)` and shifted 16-bit values.
+nvfortran 26.11 turns both into calls to its host runtime. They cannot run on a
+GPU and made its CPU build up to 15x slower. The Q6_K kernel in releases 1.1.0 through 1.3.0 had the same
 conversion and did not compile for NVIDIA GPUs with that compiler. Bytes now
-widen by assignment, and a test rejects the conversion inside offloaded loops.
+widen by assignment and fields move by exact division. A test rejects the
+conversion inside offloaded loops, and a hosted job compiles the engine for an
+NVIDIA target when source files change. No GPU run was made for this version.
 
 ## Grouping prompt work by expert
 

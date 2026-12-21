@@ -2,7 +2,7 @@
 
 ## 1.4.0
 
-- Unpack Q4_K weights once per block. Prompt projections of 64 tokens ran 2.4x to 2.9x faster with gfortran in [kernel tests](docs/inference-comparison.md#q4_k-projections), and up to 1.7x with Flang. Decode projections gained 1.1x to 2.1x. Outputs keep the same bits.
+- Unpack Q4_K weights once per block. Prompt projections of 64 tokens ran 2.4x to 2.8x faster with gfortran in [kernel tests](docs/inference-comparison.md#q4_k-projections) and 1.4x faster with native Flang. Decode projections gained 1.2x to 1.9x. Outputs keep the same bits.
 - Restore the NVIDIA GPU build. The Q6_K prompt kernel in 1.1.0 through 1.3.0 did not compile with nvfortran 26.11. A hosted job now compiles the engine for that target.
 - Run each selected [expert once per prompt tile](docs/inference-comparison.md#grouping-prompt-work-by-expert) in mixture-of-experts models.
 - Share converted F16 cache rows between [grouped query heads](docs/attention-tiles.md#one-token-decode-with-grouped-queries) during decode.
