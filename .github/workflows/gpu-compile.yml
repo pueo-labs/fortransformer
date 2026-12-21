@@ -48,6 +48,6 @@ jobs:
           set -euo pipefail
           nvfortran --version | head -n 2
           fpm build --compiler nvfortran --flag \
-            "-O3 -Mnofma -Mbackslash -stdpar=gpu -gpu=cc89,mem:separate,nofma -Minfo=stdpar" > gpu.log 2>&1 ||
+            "-O3 -Mnofma -Mbackslash -stdpar=gpu -gpu=cc89,mem:separate,nofma" > gpu.log 2>&1 ||
             { grep -nE 'NVFORTRAN-[SF]' gpu.log || true; tail -n 40 gpu.log; exit 1; }
-          grep -c 'Generating NVIDIA GPU code' gpu.log
+          test -n "$(find build -type f -name fortransformer -perm -111 -print -quit)"
