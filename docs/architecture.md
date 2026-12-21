@@ -85,6 +85,7 @@ fortransformer/
     handoff_investigator/      # Offline maintenance handoff agent with BM25, graph & journal (Issue #53)
     model_foundry/             # Opt-in standalone F32 micro-decoder trainer & GGUF exporter (Issue #54)
     chat_workbench/            # Offline conversation and session workbench
+    solver_checkout/           # Read-only checks for a stopped toy solver and two run logs (Issues #112, #115)
   scripts/
     verify_oracle.sh           # Development-time Linux llama.cpp R2 oracle verifier
   test/
