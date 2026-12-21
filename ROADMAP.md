@@ -47,13 +47,25 @@ Every wave from 3 onward is checked up the same ladder, in this order. Comparing
 
 ## Completed waves
 
-Waves 0 through 44 are recorded in the [development history](CHANGELOG.md#development-history).
+Waves 0 through 50 are recorded in the [development history](CHANGELOG.md#development-history).
+
+## Next waves
+
+Each of these has a measurable goal and a reason to stop in its issue.
+
+1. **[Many decisions from one shared prompt](https://github.com/pueo-labs/fortransformer/issues/124).** Score an array of records in one call.
+2. **[Replayable receipts](https://github.com/pueo-labs/fortransformer/issues/126).** Let another person repeat a run and see the first difference.
+3. **[Schema-constrained output](https://github.com/pueo-labs/fortransformer/issues/127).** Guarantee the fields and types a program will read.
+4. **[Expert models larger than memory](https://github.com/pueo-labs/fortransformer/issues/125).** Read experts on demand within a fixed byte budget.
+5. **[LoRA adapters](https://github.com/pueo-labs/fortransformer/issues/128).** Apply a fine-tune without merging weights.
 
 ## Open items
 
-- **[CPU prefill](https://github.com/pueo-labs/fortransformer/issues/95)** still needs measurement of alternative packed activation layouts, register pressure and fused projection dispatch.
+- **Research workflows:** [measure work per node](https://github.com/pueo-labs/fortransformer/issues/117), [qualify one real workflow](https://github.com/pueo-labs/fortransformer/issues/115) and test the [solver checkout sample](https://github.com/pueo-labs/fortransformer/issues/112) with people who run solvers.
 
-- **[Qwen4-35B-A3B text inference](https://github.com/pueo-labs/fortransformer/issues/89)** needs position, routing, recurrent and sparse attention parity after the BF16 layout and embedding checks, then a measured comparison on the same weights.
+- **[CPU prefill](https://github.com/pueo-labs/fortransformer/issues/95):** Q4_K projections now reuse decoded blocks. Rerun the whole-model test on Gorgon Halo, where an earlier version of the idea was slower, then compare fused prompt projections.
+
+- **[Qwen4-35B-A3B text inference](https://github.com/pueo-labs/fortransformer/issues/89)** has isolated text kernels. It still needs tokenizer parity, assembled blocks checked against an oracle layer dump, loading, and a measured comparison on the same weights.
 
 - **NVIDIA DGX Spark (GB10, `cc121`) unified-memory run ([#13](https://github.com/pueo-labs/fortransformer/issues/13)):** Full-engine RTX 4090 (`cc89`) GPU validation is complete (`nvfortran 26.11-0`, CUDA `13.4`, all 11 GGUFs + `nsys`); an optional GB10 unified-memory (`-gpu=cc121,mem:unified`) run remains open to eliminate discrete-GPU PCIe decode transfers.
 - **[AMD Instinct](https://github.com/pueo-labs/fortransformer/issues/14) and [Intel GPU](https://github.com/pueo-labs/fortransformer/issues/15)** are deferred pending access. On Gorgon Halo, reduce per-loop runtime copies and measure sustained throughput across longer prompts. Retain CPU and HIP controls.

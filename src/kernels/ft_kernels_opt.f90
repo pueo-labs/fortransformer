@@ -418,7 +418,7 @@ contains
           do l = 0, 31
             w16 = w_raw(qs_off + int(l, int64))
             w0(l) = iand(w16, 15_int16)
-            w1(l) = iand(ishft(w16, -4), 15_int16)
+            w1(l) = iand(w16, 240_int16) / 16_int16
           end do
           s0 = 0_int32
           s1 = 0_int32

@@ -214,7 +214,8 @@ integer sums. Mandatory AMD offload passed the projection tests. GPU
 throughput still needs independent measurement.
 
 The same idea on Q4_K reduced 64-token prefill from 263.78 to 235.21
-tokens/s in a separate trial. That path remains unchanged. Run
+tokens/s in a separate trial on this host. [Q4_K projections](#q4_k-projections)
+revisits it with different results elsewhere. Run
 `fpm run --profile reference --example measure_projection` for a
 model-free comparison using 2048 by 6144 and 6144 by 2048 inputs and
 outputs. The Wave 34 version excluded packing, discarded one warmup and checked the first
@@ -222,6 +223,63 @@ and last output columns against separate matrix-vector products.
 With Windows gfortran, the median Q6_K time at 64 columns went from
 132.08 ms to 38.19 ms in a five-pass run. This isolated measurement
 does not predict the whole model's speedup.
+
+## Q4_K projections
+
+A Q4_K weight is a six-bit scale times a four-bit code, at most 945. The
+prompt kernel used to unpack the codes again for every token. It now decodes
+each block of 256 weights once into 16-bit coefficients and runs one integer
+dot product for each token. Single-token decode keeps the codes in a 64-entry
+16-bit tile and applies the scale after each group. The integer sums are exact,
+so every output bit is unchanged.
+
+These are kernel timings for a 2048 by 2048 matrix on hosted Linux runners.
+Each entry is the old median divided by the new one. Both builds alternated
+twice in the same job, and the two rounds agreed within about 2%.
+
+| Kernel and prompt width | gfortran 16, 1 thread | gfortran, native | Flang 23, 4 threads | Flang, native, 4 threads |
+|---|---:|---:|---:|---:|
+| Decode, one matrix | 1.1x | 1.2x | 2.1x | 1.2x |
+| Decode, fused gate and up | 1.2x | 1.4x | 2.1x | 1.1x |
+| Prompt, 4 tokens | 2.6x | 2.2x | 1.0x | 1.4x |
+| Prompt, 16 tokens | 2.8x | 2.4x | 0.97x | 1.7x |
+| Prompt, 64 tokens | 2.9x | 2.4x | 0.97x | 1.7x |
+
+Builds without native flags use `-O3 -ffp-contract=off`. The gfortran jobs ran
+on an EPYC 7763 and the Flang jobs on an EPYC 9V74, so compare within a column
+only. A whole model gains less, because attention, normalization and other
+weight types also take time. No whole-model run was made for this change.
+
+**Open question.** The Wave 34 trial on Gorgon Halo found a similar Q4_K change
+11% slower for a whole model with `amdflang`. That host has not been retested.
+If you run there, compare 1.3.0 with this version before upgrading for speed.
+
+The same idea was tried on Q8_0 and Q6_K. Q8_0 ranged from 0.86x to 1.56x and
+Q6_K already reuses its coefficients, so neither changed.
+
+An early version converted with `int(..., int16)`. nvfortran 26.11 turns that
+into a call to its host runtime. The call cannot run on a GPU and made its CPU
+build up to 15x slower. The Q6_K kernel in releases 1.1.0 through 1.3.0 had the same
+conversion and did not compile for NVIDIA GPUs with that compiler. Bytes now
+widen by assignment, and a test rejects the conversion inside offloaded loops.
+
+## Grouping prompt work by expert
+
+A mixture-of-experts prompt used to visit experts token by token. The batched
+path now routes a whole tile first, then runs each selected expert once over
+all of its tokens. Contributions are added in the original rank order, so
+logits keep the same bits. `measure_moe` times it on a generated layer with 32
+experts, 4 of them used for each token.
+
+| Prompt | Q8_0 before | Q8_0 after | Q4_K before | Q4_K after |
+|---|---:|---:|---:|---:|
+| 64 varied tokens | 107.4 ms | 65.4 ms | 179 ms | 154 ms |
+| 256 varied tokens | 621 ms | 256 ms | 924 ms | 717 ms |
+
+These are single-thread gfortran medians on a shared Ryzen 9 5950X, measured
+before the Q4_K change above. The gain depends on how many tokens share an
+expert. Single tokens gave mixed results. No threaded comparison or real model
+was measured.
 
 ## Reviewing numerical requests
 

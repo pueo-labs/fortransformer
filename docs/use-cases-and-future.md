@@ -82,6 +82,9 @@ Honest engineering means stating clearly where another tool is better:
 
 ## 4. Near-Term and Long-Term Technical Roadmap
 
+The [roadmap](../ROADMAP.md#next-waves) lists the next waves in order, with an
+issue and a measurable goal for each. The notes below are longer-range ideas.
+
 Every direction below preserves the core rule: **standard Fortran, zero C, zero external libraries, offline-verifiable parity.**
 
 ### Near Term (Ready Now / Open Hardware Spikes)
@@ -95,7 +98,7 @@ Every direction below preserves the core rule: **standard Fortran, zero C, zero 
 1. **Expanded Post-Quantum Signing (NIST FIPS 204 ML-DSA & Signed Manifests):** Wave 16 shipped NIST FIPS 205 `SLH-DSA-SHAKE-128f` detached file signing/verification (`src/core/ft_slh_dsa.f90`, `sign`/`verify`). Extending this to FIPS 204 `ML-DSA` (lattice-based, compact signatures) and signed `FTKV`/`team`/`agent` audit manifests keeps the entire provenance stack dependency-free.
 2. **Hybrid Linear / State-Space Decoders (Gated DeltaNet / Mamba-2 / RWKV):** Wave 18 landed pure-Fortran O(1)-memory Gated DeltaNet recurrent attention kernels (`src/kernels/ft_deltanet.f90` with `real64` reference, head-parallel `do concurrent`, causal 1D conv + SiLU, and per-head L2 Q/K norm). Wiring hybrid attention+recurrent graphs end-to-end into `ft_model` awaits finalized upstream GGUF metadata conventions.
 3. **Automatic Radix KV Sharing in `pi` and `team`:** Wave 16 shipped content-addressed `SHA3-256` on-disk radix KV-prefix caching (`ft_kv_radix_*`, `--kv-dir`, extended to `Q8_0` KV in Wave 17). Wiring automatic radix reuse directly into `pi` session-tree forks (`/fork`) and multi-agent `team` workers will share system-prompt and document KV states transparently across branches.
-4. **General Pushdown Grammar (GBNF / Typed JSON Schema / Strict CSV) Constrained Decoding:** Wave 14-16 shipped logit-level `--choices`, `--json-object`, and Fortran `--namelist` FSMs in `ft_constrained`. Generalizing to a pure-Fortran pushdown grammar engine will support arbitrary typed JSON Schema, GBNF, and strict tabular schemas.
+4. **General Pushdown Grammar (GBNF / Typed JSON Schema / Strict CSV) Constrained Decoding ([#127](https://github.com/pueo-labs/fortransformer/issues/127)):** Wave 14-16 shipped logit-level `--choices`, `--json-object`, and Fortran `--namelist` FSMs in `ft_constrained`. Generalizing to a pure-Fortran pushdown grammar engine will support arbitrary typed JSON Schema, GBNF, and strict tabular schemas.
 
 ### Long Term (Fortran HPC Frontiers)
 

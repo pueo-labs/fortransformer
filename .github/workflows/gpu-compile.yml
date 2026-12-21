@@ -1,0 +1,53 @@
+name: GPU compile check
+
+# Hosted runners have no GPU. This proves that nvfortran can still translate
+# every offloaded loop. It does not measure speed or check results on a device.
+on:
+  pull_request:
+    paths:
+      - "src/**"
+      - ".github/workflows/gpu-compile.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nvfortran:
+    name: nvfortran GPU compile
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: fortran-lang/setup-fpm@5659ecca26f004e0f3cb178692869f61afdbb2d9 # v12
+        with:
+          fpm-version: latest
+          github-token: ${{ github.token }}
+
+      - name: Install the current NVIDIA HPC SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android
+          url=https://developer.download.nvidia.com/hpc-sdk/ubuntu
+          key=/usr/share/keyrings/nvhpc.gpg
+          curl -fsSL "$url/DEB-GPG-KEY-NVIDIA-HPC-SDK" | sudo gpg --dearmor -o "$key"
+          echo "deb [signed-by=$key] $url/amd64 /" | sudo tee /etc/apt/sources.list.d/nvhpc.list
+          sudo apt-get update -qq
+          package=$(apt-cache search --names-only '^nvhpc-[0-9]+-[0-9]+$' | awk '{print $1}' | sort -V | tail -n 1)
+          test -n "$package"
+          sudo apt-get install -y -qq --no-install-recommends "$package" > /dev/null
+          ls -d /opt/nvidia/hpc_sdk/Linux_x86_64/2*/compilers/bin | tail -n 1 >> "$GITHUB_PATH"
+
+      - name: Compile the engine for an RTX 40 series target
+        shell: bash
+        run: |
+          set -euo pipefail
+          nvfortran --version | head -n 2
+          fpm build --compiler nvfortran --flag \
+            "-O3 -Mnofma -Mbackslash -stdpar=gpu -gpu=cc89,mem:separate,nofma -Minfo=stdpar" > gpu.log 2>&1 ||
+            { grep -nE 'NVFORTRAN-[SF]' gpu.log || true; tail -n 40 gpu.log; exit 1; }
+          grep -c 'Generating NVIDIA GPU code' gpu.log

@@ -1682,10 +1682,10 @@ contains
           qs_off = off + 16_int64 + int(32 * g, int64)
           act_base = b * FT_QK_K + 64 * g
           do l = 0, 31
-            ! Widen by assignment. nvfortran calls its host runtime for int(..., int16).
+            ! nvfortran calls its host runtime for int(..., int16) and 16-bit ishft.
             w16 = w_raw(qs_off + int(l, int64))
             code(l) = iand(w16, 15_int16)
-            code(l + 32) = iand(ishft(w16, -4), 15_int16)
+            code(l + 32) = iand(w16, 240_int16) / 16_int16
           end do
           s0 = 0_int32
           s1 = 0_int32
@@ -2113,7 +2113,8 @@ contains
     ! A weight coefficient is a six-bit scale times a four-bit code, at most 945,
     ! so 16 bits hold it and the 256-term total is exact in 32 bits. Decoding it
     ! once per superblock leaves one short dot product for each token. Bytes widen
-    ! by assignment because nvfortran cannot offload int(..., int16).
+    ! by assignment and divide, because nvfortran cannot offload int(..., int16)
+    ! or a 16-bit ishft.
     do concurrent (j = 1:n_out) default(none) &
         shared(y, w_raw, act_sc, act_q, act_bs, n_sb, row_bytes, is_le, nb) &
         local(row_off, off, qs_off, sumf, d_w, dmin_w, d_a, &
@@ -2131,8 +2132,8 @@ contains
           q2 = w_raw(off + 12_int64 + int(g, int64))
           sc(g)     = iand(q0, 63_int16)
           mn(g)     = iand(q1, 63_int16)
-          sc(g + 4) = ior(iand(q2, 15_int16), iand(ishft(q0, -2), 48_int16))
-          mn(g + 4) = ior(iand(ishft(q2, -4), 15_int16), iand(ishft(q1, -2), 48_int16))
+          sc(g + 4) = ior(iand(q2, 15_int16), iand(q0, 192_int16) / 4_int16)
+          mn(g + 4) = ior(iand(q2, 240_int16) / 16_int16, iand(q1, 192_int16) / 4_int16)
         end do
         do g = 0, 3
           qs_off = off + 16_int64 + int(32 * g, int64)
@@ -2142,7 +2143,7 @@ contains
           do l = 0, 31
             w16 = w_raw(qs_off + int(l, int64))
             coeff(act_base + l + 1) = sc0 * iand(w16, 15_int16)
-            coeff(act_base + l + 33) = sc1 * iand(ishft(w16, -4), 15_int16)
+            coeff(act_base + l + 33) = sc1 * (iand(w16, 240_int16) / 16_int16)
           end do
         end do
         act_base = b * FT_QK_K
@@ -2261,7 +2262,8 @@ contains
     n_sb = n_in / FT_QK_K
     row_bytes = int(n_sb, int64) * int(FT_Q6_K_BYTES, int64)
 
-    ! Bytes widen by assignment because nvfortran cannot offload int(..., int16).
+    ! nvfortran cannot offload int(..., int16) or a 16-bit ishft, so bytes widen by
+    ! assignment and fields move by exact multiplication or division.
     do concurrent (j = 1:n_out) default(none) &
         shared(y, w_raw, act_sc, act_q, n_sb, row_bytes, is_le, nb) &
         local(coeff, acc, row_off, off, ql_off, qh_off, sc_off, sumf, d_w, &
@@ -2287,13 +2289,13 @@ contains
               ql1 = w_raw(ql_off + int(16 * ig + l + 32, int64))
               qhb = w_raw(qh_off + int(16 * ig + l, int64))
               coeff(act_base + 16 * ig + l + 1) = &
-                s0 * (ior(iand(ql0, 15_int16), ishft(iand(qhb, 3_int16), 4)) - 32_int16)
+                s0 * (ior(iand(ql0, 15_int16), iand(qhb, 3_int16) * 16_int16) - 32_int16)
               coeff(act_base + 16 * ig + l + 33) = &
-                s2 * (ior(iand(ql1, 15_int16), ishft(iand(qhb, 12_int16), 2)) - 32_int16)
+                s2 * (ior(iand(ql1, 15_int16), iand(qhb, 12_int16) * 4_int16) - 32_int16)
               coeff(act_base + 16 * ig + l + 65) = &
-                s4 * (ior(iand(ishft(ql0, -4), 15_int16), iand(qhb, 48_int16)) - 32_int16)
+                s4 * (ior(iand(ql0, 240_int16) / 16_int16, iand(qhb, 48_int16)) - 32_int16)
               coeff(act_base + 16 * ig + l + 97) = &
-                s6 * (ior(iand(ishft(ql1, -4), 15_int16), iand(ishft(qhb, -2), 48_int16)) - 32_int16)
+                s6 * (ior(iand(ql1, 240_int16) / 16_int16, iand(qhb, 192_int16) / 4_int16) - 32_int16)
             end do
           end do
         end do

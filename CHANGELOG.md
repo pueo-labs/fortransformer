@@ -1,5 +1,14 @@
 # Release notes
 
+## 1.4.0
+
+- Unpack Q4_K weights once per block. Prompt projections of 64 tokens ran 2.4x to 2.9x faster with gfortran in [kernel tests](docs/inference-comparison.md#q4_k-projections), and up to 1.7x with Flang. Decode projections gained 1.1x to 2.1x. Outputs keep the same bits.
+- Restore the NVIDIA GPU build. The Q6_K prompt kernel in 1.1.0 through 1.3.0 did not compile with nvfortran 26.11. A hosted job now compiles the engine for that target.
+- Run each selected [expert once per prompt tile](docs/inference-comparison.md#grouping-prompt-work-by-expert) in mixture-of-experts models.
+- Share converted F16 cache rows between [grouped query heads](docs/attention-tiles.md#one-token-decode-with-grouped-queries) during decode.
+- [Plan memory before a session starts](docs/architecture.md#memory-planning-and-recovery) with `ft_memory_plan`, set a budget, and recover from failed allocations.
+- Add a [causal trace lab](docs/causal-trace.md), a [solver checkout sample](samples/solver_checkout/README.md) and isolated [Qwen4 reference kernels](docs/qwen4.md#reference-kernels). Qwen4 generation remains unsupported.
+
 ## 1.3.0
 
 - Skip the vocabulary projection with `ft_prefill_features` or `decision_model --head-only` when only a learned decision is needed.
@@ -444,3 +453,29 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 ## Wave 44. Check the installed decision API
 
 - Verify the 1.3.0 assets, [test the public decision API](packaging/README.md#upstream-package-manager-recipes) from an external fpm project and qualify the installed library separately in the local Linux conda package.
+
+## Wave 45. Shorten the front page
+
+- Move detail from the README and roadmap into linked documents and this history.
+
+## Wave 46. Measure near-duplicate retrieval
+
+- Compare six routes while [linked copies of a retired rule](samples/handoff_investigator/README.md#near-duplicate-pressure-on-the-same-reads) grow from 0 to 16.
+
+## Wave 47. Trace one activation
+
+- [Patch one residual vector](docs/causal-trace.md) between matched prompts and report the logit margin with controls, on a generated model and on `stories260K`.
+
+## Wave 48. Check a stopped solver
+
+- [Inspect a toy solver and compare two run logs](samples/solver_checkout/README.md) without a model. Real WRF output and a user study remain open.
+
+## Wave 49. Isolate Qwen4 text kernels
+
+- Add [reference kernels](docs/qwen4.md#reference-kernels) for the text blocks. A second reading of the pinned source found and fixed one rotary position error.
+
+## Wave 50. Reuse work and plan memory
+
+- Decode Q4_K coefficients once, group experts per tile and share cache rows between query heads. Bits stay the same.
+- Plan session memory and return a status when an allocation fails.
+- Test with threaded Flang on every change and compile for NVIDIA GPUs when kernels change.
