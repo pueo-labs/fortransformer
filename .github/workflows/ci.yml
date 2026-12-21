@@ -10,6 +10,50 @@ permissions:
   contents: read
 
 jobs:
+  flang:
+    name: Flang threaded tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      FPM_FC: flang
+      FPM_FFLAGS: -O3 -ffp-contract=off -fopenmp -fdo-concurrent-to-openmp=host
+      FPM_LDFLAGS: -fopenmp
+      OMP_NUM_THREADS: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: fortran-lang/setup-fpm@5659ecca26f004e0f3cb178692869f61afdbb2d9 # v12
+        with:
+          fpm-version: latest
+          github-token: ${{ github.token }}
+
+      - name: Install the current stable Flang from the LLVM project
+        shell: bash
+        run: |
+          set -euo pipefail
+          key=/etc/apt/trusted.gpg.d/llvm.asc
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee "$key" > /dev/null
+          . /etc/os-release
+          echo "deb https://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-23 main" |
+            sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq flang-23 libomp-23-dev
+          mkdir -p "$HOME/bin"
+          ln -s /usr/bin/flang-23 "$HOME/bin/flang"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Run every offline test with four threads
+        run: |
+          flang --version | head -n 1
+          fpm test
+
+      - name: Check batched kernels bit for bit against single tokens
+        run: |
+          fpm run --example measure_projection
+          fpm run --example measure_moe
+
   build-test:
     name: fpm build and test
     runs-on: ubuntu-latest
