@@ -6,6 +6,7 @@ lab changes one intermediate value, runs the model again, and shows what moved.
 ```sh
 fpm run --example trace_lab
 fpm run --profile release --example trace_lab -- /path/to/model.gguf
+fpm run --profile release --example trace_lab -- model.gguf "Clean prompt" "Corrupt prompt" Target Foil
 fpm test test_trace_lab --profile strict
 ```
 
@@ -62,9 +63,35 @@ earlier position does nothing because no later step reads it. If only the last
 token differs, patching the last position recovers the clean logits at every
 layer.
 
+## A small trained model
+
+`stories260K` is a five-layer story model from the
+[fixture list](parity.md). The SHA-256 of the local file matched that list.
+Both pairs swap "girl" for "boy" and compare "she" with "he" as the next word.
+The unpatched replay matched every logit bit and all controls passed
+(GCC 16.2.0, strict profile).
+
+| Site | "The girl was very happy because" | "Once there was a girl. One day" |
+|---|---:|---:|
+| Clean / corrupt margin | 2.990 / -3.188 | 4.257 / -1.981 |
+| Layer 1, changed token | 0.059 | -0.113 |
+| Layer 1, last token | -0.006 | -0.002 |
+| Layer 3, changed token | 0.014 | -0.021 |
+| Layer 3, last token | 0.033 | 0.015 |
+| Layer 5, changed token | 0 | 0 |
+| Layer 5, last token | 1 | 1 |
+
+The swap flips the pronoun in both pairs, yet no single site in layers 1 or 3
+recovers more than 6% of the gap. Layer 5 is exact by construction and explains
+nothing. The swap changes three tokens in each prompt and only the first was
+patched, so these runs do not show where the model carries gender.
+
+SentencePiece models add their own leading space. Pass `she`, not `" she"`, or
+both words start with the same token and the lab refuses the pair.
+
 ## Limits
 
-- The generated model has random weights. Its results test the tool and say
+- The default generated model has random weights. Its results test the tool and say
   nothing about how trained models work.
 - A result applies to one pair, one site and one metric.
   [Zhang and Nanda, ICLR 2024](https://arxiv.org/abs/2309.16042) show that the

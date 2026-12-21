@@ -3,6 +3,7 @@
 !> With no argument it generates, loads and deletes a small random model.
 !>   fpm run --example trace_lab
 !>   fpm run --profile release --example trace_lab -- /path/to/model.gguf
+!>   fpm run --profile release --example trace_lab -- model.gguf CLEAN CORRUPT TARGET FOIL
 !> See docs/causal-trace.md.
 program trace_lab
   use, intrinsic :: iso_fortran_env, only: output_unit, error_unit
@@ -20,10 +21,14 @@ program trace_lab
   type(ft_model_t) :: model
   type(ft_status_t) :: st
   character(len=:), allocatable :: path
-  integer :: arg_len, failed_controls
+  integer :: failed_controls
 
   failed_controls = 0
   write (output_unit, '(a)') "compiler: " // ft_compiler_version_str()
+  if (all(command_argument_count() /= [0, 1, 5])) then
+    write (error_unit, '(a)') "usage: trace_lab [model.gguf [CLEAN CORRUPT TARGET FOIL]]"
+    stop 2
+  end if
   if (command_argument_count() == 0) then
     call load_fixture()
     write (output_unit, '(a)') "model: generated random fixture (3 layers, width 32); token ids carry no meaning"
@@ -34,14 +39,16 @@ program trace_lab
                   [1_int32, 265_int32, 270_int32, 275_int32, 282_int32, 268_int32], &
                   [1_int32, 265_int32, 270_int32, 275_int32, 273_int32, 268_int32], 276_int32, 280_int32)
   else
-    call get_command_argument(1, length=arg_len)
-    allocate (character(len=arg_len) :: path)
-    call get_command_argument(1, value=path)
+    path = argument(1)
     call ft_model_load(path, model, st)
     if (.not. ft_is_ok(st)) call fail()
     write (output_unit, '(a)') "model: " // model%hp%name
-    call run_text_pair("The capital of France is", "The capital of Italy is", " Paris", " Rome")
-    call run_text_pair("The capital of Germany is", "The capital of Spain is", " Berlin", " Madrid")
+    if (command_argument_count() == 5) then
+      call run_text_pair(argument(2), argument(3), argument(4), argument(5))
+    else
+      call run_text_pair("The capital of France is", "The capital of Italy is", " Paris", " Rome")
+      call run_text_pair("The capital of Germany is", "The capital of Spain is", " Berlin", " Madrid")
+    end if
   end if
 
   if (failed_controls > 0) then
@@ -51,6 +58,16 @@ program trace_lab
   write (output_unit, '(/,a)') "status: all controls passed"
 
 contains
+
+  function argument(i) result(text)
+    integer, intent(in) :: i
+    character(len=:), allocatable :: text
+    integer :: n
+
+    call get_command_argument(i, length=n)
+    allocate (character(len=n) :: text)
+    call get_command_argument(i, value=text)
+  end function argument
 
   subroutine load_fixture()
     type(ft_status_t) :: gen_status
@@ -76,7 +93,7 @@ contains
     call encode(corrupt_text, model%tok%add_bos_default, corrupt_ids)
     call encode(target_text, .false., target_ids)
     call encode(foil_text, .false., foil_ids)
-    call run_pair(clean_text // " /" // corrupt_text(len("The capital of") + 1:), &
+    call run_pair("'" // clean_text // "' / '" // corrupt_text // "'", &
                   clean_ids, corrupt_ids, target_ids(1), foil_ids(1))
   end subroutine run_text_pair
 
@@ -112,6 +129,8 @@ contains
     do i = min(n, size(corrupt_ids)), 1, -1
       if (clean_ids(i) /= corrupt_ids(i)) changed = i
     end do
+    if (n == size(corrupt_ids)) write (output_unit, '(a,i0,a,i0)') "changed tokens: ", &
+      count(clean_ids /= corrupt_ids), " of ", n
     layers = [1, (model%hp%n_layers + 1) / 2, model%hp%n_layers]
     positions = [changed - 2, changed - 1, n - 1]
 
