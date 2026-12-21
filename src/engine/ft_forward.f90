@@ -812,7 +812,11 @@ contains
               cs_blk(max(1, n_rot / 2), tile), sn_blk(max(1, n_rot / 2), tile), &
               q8_sc(n_q8_blk, tile), q8_q(max_dim, tile), &
               qk_sc(n_qk_sb, tile), qk_q(max_dim, tile), qk_bs(16 * n_qk_sb, tile), stat=astat)
-    if (astat == 0 .and. do_par .and. .not. do_det) then
+    if (astat /= 0) then
+      status = ft_status_err(FT_ERR_LIMIT, "not enough memory for prefill scratch, try a shorter prompt or tile")
+      return
+    end if
+    if (do_par .and. .not. do_det) then
       allocate (att_work_3d(max(1, p0 + n_prompt), model%hp%n_heads, tile), stat=astat)
     end if
     if (astat == 0 .and. do_all_logits) allocate (lm_blk(model%hp%n_vocab, tile), stat=astat)
