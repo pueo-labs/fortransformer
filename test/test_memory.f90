@@ -137,6 +137,10 @@ contains
       call check(st%code == FT_ERR_LIMIT .and. plan%peak > 0, "one byte short")
     end do
     call check(ft_prefill_bytes(model%hp, 1, 17) == 0_int64, "one token needs no tile")
+    call ft_memory_plan(model, 17, FT_KV_F32, plan, st, n_prompt=3)
+    need = plan%prefill
+    call ft_memory_plan(model, 17, FT_KV_F32, plan, st, n_prompt=3, all_logits=.true.)
+    call check(plan%prefill - need == 4_int64 * 3 * model%hp%n_vocab, "scores for every position")
     call ft_memory_plan(model, 33, FT_KV_F32, plan, st)
     call check(st%code == FT_ERR_INVALID_ARG .and. plan%peak == 0, "context beyond model")
     call ft_memory_plan(model, 17, 9_int32, plan, st)
@@ -158,6 +162,9 @@ contains
     call check(st%code == FT_ERR_LIMIT .and. .not. ws%initialized, "oversized scores")
     call ft_workspace_init(ws, model%hp, st, 17)
     call check(ft_is_ok(st), "workspace after refusal")
+    call ft_model_free(model)
+    call ft_memory_plan(model, 17, FT_KV_F32, plan, st)
+    call check(st%code == FT_ERR_INVALID_ARG .and. plan%peak == 0, "no plan for a freed model")
   end subroutine plans_and_budgets
 
   !> Repeat a full session life and require unchanged logits.

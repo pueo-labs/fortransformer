@@ -28,10 +28,12 @@ module ft_memory
 contains
 
   !> Scratch held during one batched prefill of n_prompt tokens ending at
-  !> position n_end. Released before decoding starts.
-  pure integer(int64) function ft_prefill_bytes(hp, n_prompt, n_end) result(nbytes)
+  !> position n_end. Released before decoding starts. Set all_logits when every
+  !> position is scored, as speculative checks and ft_forward_batch_logits do.
+  pure integer(int64) function ft_prefill_bytes(hp, n_prompt, n_end, all_logits) result(nbytes)
     type(ft_hparams_t), intent(in) :: hp
     integer, intent(in) :: n_prompt, n_end
+    logical, intent(in), optional :: all_logits
     integer(int64) :: d, f, q, kv, dim, fe, k, tile, per_col
 
     nbytes = 0_int64
@@ -54,6 +56,9 @@ contains
       per_col = per_col + blocks(dim, FT_QK8_0) * (4_int64 + FT_QK8_0) + &
                 blocks(dim, FT_QK_K) * (68_int64 + FT_QK_K)
     end if
+    if (present(all_logits)) then
+      if (all_logits) per_col = per_col + 4_int64 * int(hp%n_vocab, int64)
+    end if
     nbytes = tile * per_col
   end function ft_prefill_bytes
 
@@ -66,7 +71,7 @@ contains
 
   !> Plan a session from a loaded or header_only model. With budget present an
   !> impossible request returns FT_ERR_LIMIT and still fills the plan.
-  subroutine ft_memory_plan(model, n_ctx, kv_type, plan, status, n_prompt, budget)
+  subroutine ft_memory_plan(model, n_ctx, kv_type, plan, status, n_prompt, budget, all_logits)
     type(ft_model_t), intent(in) :: model
     integer, intent(in) :: n_ctx
     integer(int32), intent(in) :: kv_type
@@ -74,6 +79,7 @@ contains
     type(ft_status_t), intent(out) :: status
     integer, intent(in), optional :: n_prompt
     integer(int64), intent(in), optional :: budget
+    logical, intent(in), optional :: all_logits
     type(ft_kv_cache_t) :: shape
     integer :: prompt
 
@@ -95,7 +101,7 @@ contains
     plan%kv = ft_kv_cache_bytes(shape)
     plan%weights = model%weight_bytes
     plan%load_copy = model%load_copy_bytes
-    plan%prefill = ft_prefill_bytes(model%hp, prompt, n_ctx)
+    plan%prefill = ft_prefill_bytes(model%hp, prompt, n_ctx, all_logits)
     plan%steady = plan%weights + plan%kv + plan%workspace
     plan%peak = max(plan%steady + plan%prefill, plan%weights + plan%load_copy)
     status = ft_status_ok()

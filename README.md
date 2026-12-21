@@ -9,7 +9,7 @@ tokenizers, generation loop, retrieval, tools and agent protocols are
 all Fortran. The core has no package dependencies and opens no network
 connections.
 
-**[Version 1.3.0](https://github.com/pueo-labs/fortransformer/releases/tag/v1.3.0)** includes Linux x86_64, macOS arm64 and Windows x86_64 binaries, source archives and SHA-256 checksums. Read the [release notes](CHANGELOG.md) and [numerical review](docs/review.md).
+**[Version 1.4.0](https://github.com/pueo-labs/fortransformer/releases/tag/v1.4.0)** includes Linux x86_64, macOS arm64 and Windows x86_64 binaries, source archives and SHA-256 checksums. Read the [release notes](CHANGELOG.md) and [numerical review](docs/review.md).
 
 ![Terminal session showing the command overview, typo suggestions and interactive chat](docs/screenshots/wave21-modern-cli-rc6.svg)
 
@@ -21,7 +21,7 @@ connections.
 | Generate and chat | `ask`, `chat` and `run`. Stream tokens, reuse a KV cache, or constrain output to a choice, JSON object or Fortran namelist. |
 | Look inside a prediction | `probs --logit-lens`, `attn`, `embed` and `diff`. Follow candidate tokens across layers, inspect attention or compare two models. |
 | Retrieve evidence | [`pi` and `graph`](docs/agent-sessions.md). Search documents with BM25, follow Fortran relationships, branch a conversation and check source labels. |
-| Make a typed decision | [Fit a small decision head](docs/decisions.md) on a frozen transformer. Compare class probabilities with token scores, handle ambiguity and defer a request. Use the 1.3.0 library or source example. |
+| Make a typed decision | [Fit a small decision head](docs/decisions.md) on a frozen transformer. Compare class probabilities with token scores, handle ambiguity and defer a request. Use the library or source example. |
 | Build agents and teams | `agent` calls local tools. `team` runs a planner, executor and reviewer with separate contexts on one model. Inspect the draft, evidence and verdict. |
 | Connect local applications | `mcp` exposes tools and resources. `a2a` exchanges tasks and results. Both use JSON-RPC over standard input and output. |
 | Work with scientific data | [Route a request to a numerical procedure](example/route_numerics.f90) on an array already in memory. The values stay in the application. |
@@ -63,7 +63,7 @@ Embed directly as a zero-dependency `fpm` library in any Fortran codebase (see [
 
 ```toml
 [dependencies]
-fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.3.0" }
+fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.4.0" }
 ```
 
 Try a [source review](samples/chat_workbench/README.md) without downloading weights. The lead proposes a draft, a verifier checks the original record, and you decide how to resolve the challenge.

@@ -185,7 +185,9 @@ Mandatory safety rules on all untrusted input:
 scratch, plus the peak while loading, before the session allocates them. Load a
 model with `header_only=.true.` to plan from its header alone. A `budget`
 argument turns an oversized plan into `FT_ERR_LIMIT`. `ft_model_load` takes
-`max_bytes` for the same check on weights. The plan counts array payloads. It
+`max_bytes` for the same check on weights. Pass `all_logits=.true.` when prompt
+lookup or `ft_forward_batch_logits` will score every position. The plan counts
+array payloads. It
 does not include the tokenizer, allocator overhead, thread stacks or the
 program itself, so leave a margin.
 

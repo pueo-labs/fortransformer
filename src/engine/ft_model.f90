@@ -481,7 +481,11 @@ contains
       model%hp%tied_embeddings = .true.
     end if
 
-    allocate (model%layers(model%hp%n_layers))
+    allocate (model%layers(model%hp%n_layers), stat=s)
+    if (s /= 0) then
+      status = ft_status_err(FT_ERR_LIMIT, "not enough memory for the layer table")
+      goto 900
+    end if
     do l = 1, model%hp%n_layers
       write (lnum, '(i0)') l - 1
       prefix = "blk." // trim(lnum) // "."
@@ -665,8 +669,9 @@ contains
     integer :: l, e
 
     model%loaded = .false.
-    if (allocated(model%hp%arch)) deallocate (model%hp%arch)
-    if (allocated(model%hp%name)) deallocate (model%hp%name)
+    model%hp = ft_hparams_t()
+    model%weight_bytes = 0_int64
+    model%load_copy_bytes = 0_int64
     call ft_tokenizer_free(model%tok)
     call free_weight_2d(model%token_embd)
     if (allocated(model%output_norm)) deallocate (model%output_norm)
@@ -1210,7 +1215,11 @@ contains
       return
     end if
 
-    allocate (w_exps(n_exp))
+    allocate (w_exps(n_exp), stat=astat)
+    if (astat /= 0) then
+      status = ft_status_err(FT_ERR_LIMIT, "not enough memory for MoE tensor: " // name)
+      return
+    end if
     do e = 1, n_exp
       w_exps(e)%ggml_type = gtype
       w_exps(e)%n_in = n0

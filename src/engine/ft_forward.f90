@@ -1769,13 +1769,11 @@ contains
   !> Route one token: router matvec, real64 softmax, stable top-k (lower expert
   !> index wins ties), then optional weight renormalization with llama.cpp's
   !> F16 min clamp 2^-14 and optional scaling.
-  subroutine moe_route(layer, hp, x_in, ws, sel_idx, sel_w, do_opt, do_par, do_det)
+  subroutine moe_route(layer, hp, x_in, ws, do_opt, do_par, do_det)
     type(ft_layer_t), intent(in) :: layer
     type(ft_hparams_t), intent(in) :: hp
     real(real32), contiguous, intent(in) :: x_in(:)
     type(ft_workspace_t), intent(inout) :: ws
-    integer, contiguous, intent(out) :: sel_idx(:)
-    real(real32), contiguous, intent(out) :: sel_w(:)
     logical, intent(in) :: do_opt, do_par, do_det
     integer :: n_exp, k, e, r, best_e
     real(real32) :: max_l, best_p, w_sum
@@ -1824,8 +1822,8 @@ contains
           end if
         end if
       end do
-      sel_idx(r) = best_e
-      sel_w(r) = best_p
+      ws%moe_sel(r) = best_e
+      ws%moe_sel_w(r) = best_p
       ws%moe_picked(best_e) = .true.
     end do
 
@@ -1833,17 +1831,17 @@ contains
     if (hp%moe_norm_weights) then
       w_sum = 0.0_real32
       do r = 1, k
-        w_sum = w_sum + sel_w(r)
+        w_sum = w_sum + ws%moe_sel_w(r)
       end do
       w_sum = max(w_sum, 6.103515625e-5_real32)
       do r = 1, k
-        sel_w(r) = sel_w(r) / w_sum
+        ws%moe_sel_w(r) = ws%moe_sel_w(r) / w_sum
       end do
     end if
     if (hp%moe_weights_scale > 0.0_real32 .and. &
         abs(hp%moe_weights_scale - 1.0_real32) > 1.0e-7_real32) then
       do r = 1, k
-        sel_w(r) = sel_w(r) * hp%moe_weights_scale
+        ws%moe_sel_w(r) = ws%moe_sel_w(r) * hp%moe_weights_scale
       end do
     end if
   end subroutine moe_route
@@ -1865,7 +1863,7 @@ contains
     n_ff_e = hp%n_ff_exp
 
     ! 1. Select experts and their weights
-    call moe_route(layer, hp, x_in, ws, ws%moe_sel, ws%moe_sel_w, do_opt, do_par, do_det)
+    call moe_route(layer, hp, x_in, ws, do_opt, do_par, do_det)
 
     ! 2. Quantize x_in ONCE into dedicated buffers so expert wdown cannot clobber it
     tg = ggml_to_qt(layer%wgate_exps(1)%ggml_type)
@@ -1936,7 +1934,9 @@ contains
     k = hp%n_experts_used
     n_ff = hp%n_ff_exp
     do t = 1, nb
-      call moe_route(layer, hp, x(:, t), ws, moe%sel(:, t), moe%sel_w(:, t), do_opt, do_par, do_det)
+      call moe_route(layer, hp, x(:, t), ws, do_opt, do_par, do_det)
+      moe%sel(1:k, t) = ws%moe_sel(1:k)
+      moe%sel_w(1:k, t) = ws%moe_sel_w(1:k)
     end do
 
     do e = 1, hp%n_experts
