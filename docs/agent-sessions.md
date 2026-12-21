@@ -297,7 +297,7 @@ team answers used 341 generated tokens across the three roles.
 With both `docs/math.md` and the graph loaded, an early build matched
 the verb *defined* in unrelated prose. The reviewer approved that
 citation. Restricting text search to matched identifiers excluded all
-three distractors. The [README example](../README.md#ask-questions-about-local-files)
+three distractors. The [README example](#ask-questions-about-local-files)
 returned the `defines_subroutine` edge for `ft_model_load` as `[G1]`
 in one review round.
 
