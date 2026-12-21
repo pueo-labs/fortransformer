@@ -2,6 +2,24 @@
 
 fortransformer is written in Fortran because of what Fortran was at its best: a language in which a scientist could write the equations, trust the compiler with the speed, and share small numerical kernels that other people could rely on. This page records that history with sources and says what each part of it means for the code. It is not a claim that the project reproduces that era. It is a set of habits borrowed on purpose.
 
+## Why this project uses Fortran
+
+```
+> be FORTRAN
+> 1957
+> doing your matmuls in DO loops
+> 69 years later
+> still doing your matmuls
+> now they call it "attention"
+> mfw it is the same loop
+```
+
+In 1954 John Backus's group at IBM set out to let a scientist write a numerical procedure in "a concise language like that of mathematics" and still get a program as fast as one coded by hand. Within a generation Fortran's numerical community had its own habits: small kernels with a stated contract, shared openly (BLAS, LAPACK, Netlib).
+
+That is the spirit this project borrows. Each kernel reads like its equation and agrees with a reference. The compiler gets to be clever so the source does not have to be. A run ends with a plain printed receipt, including cryptographic digests and parity status. The program stays small, standard, and free of dependencies, so one person can read it end to end, and so it still builds in twenty years.
+
+The rest of this page gives the history, with sources and its limits. Where pure-Fortran inference genuinely fits real scientific/HPC projects (and where it does not) is in [use-cases-and-future.md](use-cases-and-future.md).
+
 ## What Fortran was at its finest
 
 This is a short, sourced account. It is deliberately about the first years and the library era, not about every dialect that followed.

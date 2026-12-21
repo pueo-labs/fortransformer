@@ -62,7 +62,8 @@ Toolchain: defined in `.github/workflows/ci.yml` and `fpm.toml`. Do not restate 
 - **Wave discipline:** Land each wave cleanly to one CI-passing `main`, resolve open PRs, and delete merged branches before starting the next wave.
 
 ## Deeper docs
-- [README.md](README.md): pitch, language rule, goals and backend support matrix.
+- [README.md](README.md): front page, quickstart and documentation index.
+- [docs/language-rule.md](docs/language-rule.md): the full language rule.
 - [ROADMAP.md](ROADMAP.md): ordered waves of work and exit criteria.
 - [docs/architecture.md](docs/architecture.md): module graph, library API, coding standards and optional extras policy.
 - [docs/gguf.md](docs/gguf.md): GGUF v3 wire contract, endianness rule and bounds checks.

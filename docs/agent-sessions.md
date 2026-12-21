@@ -5,6 +5,36 @@ compare answers on separate branches, attach local files or inspect
 why a team accepted a draft. Both run in the terminal. The engine
 opens no network connections.
 
+## Ask questions about local files
+
+Run `fortransformer pi --ctx 4096 --par --no-think model.gguf`
+in this checkout. On Gorgon Halo the [native CPU build](gorgon-halo.md#time-for-one-local-question)
+cut the median time for one short lookup from 22.86 to 1.59 seconds
+compared with the Linux download. Try the following at the prompt.
+
+```text
+/add docs/math.md
+/index src/engine/ft_model.f90
+/grounded on
+/find ft_model_load
+/team Where is ft_model_load defined? Cite the graph edge.
+/evidence
+/board
+```
+
+This guide shows how to branch a conversation,
+see the exact excerpts, and audit a review. Three roles share one local model.
+In the [recorded run](#calibration-trial), the team
+returned the following relationship.
+
+```text
+(ft_model :module) --defines_subroutine--> (ft_model_load :subroutine) [G1]
+```
+
+You can also [queue work and resume a session](#pause-and-resume).
+Use `/evidence` to find the path and line behind `[G1]`. A real label can
+still point to the wrong fact.
+
 ## Try it
 
 Save these three synthetic records as UTF-8 text in `lab.txt`.
@@ -267,7 +297,7 @@ team answers used 341 generated tokens across the three roles.
 With both `docs/math.md` and the graph loaded, an early build matched
 the verb *defined* in unrelated prose. The reviewer approved that
 citation. Restricting text search to matched identifiers excluded all
-three distractors. The [README example](../README.md#ask-questions-about-local-files)
+three distractors. The [README example](#ask-questions-about-local-files)
 returned the `defines_subroutine` edge for `ft_model_load` as `[G1]`
 in one review round.
 
