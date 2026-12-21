@@ -645,7 +645,8 @@ contains
     logical, intent(in) :: is_le
     integer :: n_sb, j, b, g, l, bs_base, act_base
     integer(int64) :: row_bytes, row_off, off, qs_off
-    integer(int32) :: sc(0:7), mn(0:7), aux, s0, s1, sumi, ub, q0, q1, q2, sc0, sc1
+    integer(int32) :: sc(0:7), mn(0:7), aux, sumi, ub, q0, q1, q2, sc0, sc1
+    integer(int16) :: coeff(FT_QK_K)
     real(real32) :: sumf, d_w, dmin_w, d_a
 
     n_sb = n_in / FT_QK_K
@@ -654,7 +655,7 @@ contains
     do concurrent (j = 1:n_out) default(none) &
         shared(y, w_raw, act_sc, act_q, act_bs, n_sb, row_bytes, is_le) &
         local(row_off, off, qs_off, sumf, d_w, dmin_w, d_a, &
-              sc, mn, aux, s0, s1, sumi, ub, q0, q1, q2, sc0, sc1, &
+              sc, mn, coeff, aux, sumi, ub, q0, q1, q2, sc0, sc1, &
               b, g, l, bs_base, act_base)
       row_off = int(j - 1, int64) * row_bytes + 1_int64
       sumf = 0.0_real32
@@ -677,20 +678,21 @@ contains
         do g = 0, 7
           sumi = sumi + (act_bs(bs_base + 2 * g + 1) + act_bs(bs_base + 2 * g + 2)) * mn(g)
         end do
-        aux = 0_int32
         do g = 0, 3
           qs_off = off + 16_int64 + int(32 * g, int64)
-          act_base = b * FT_QK_K + 64 * g
+          act_base = 64 * g
           sc0 = sc(2 * g)
           sc1 = sc(2 * g + 1)
-          s0 = 0_int32
-          s1 = 0_int32
           do l = 0, 31
             ub = iand(int(w_raw(qs_off + int(l, int64)), int32), 255_int32)
-            s0 = s0 + iand(ub, 15_int32) * int(act_q(act_base + l + 1), int32)
-            s1 = s1 + ishft(ub, -4)      * int(act_q(act_base + l + 33), int32)
+            coeff(act_base + l + 1) = int(sc0 * iand(ub, 15_int32), int16)
+            coeff(act_base + l + 33) = int(sc1 * ishft(ub, -4), int16)
           end do
-          aux = aux + sc0 * s0 + sc1 * s1
+        end do
+        act_base = b * FT_QK_K
+        aux = 0_int32
+        do l = 1, FT_QK_K
+          aux = aux + int(coeff(l), int32) * int(act_q(act_base + l), int32)
         end do
         sumf = sumf + (d_w * d_a) * real(aux, real32) - (dmin_w * d_a) * real(sumi, real32)
       end do
@@ -1609,6 +1611,7 @@ contains
     integer(int32) :: s_b, s0, s1, s2, s4, s6, ub, qlo, qhi, xh0, xh1, x0, x1
     integer(int32) :: sc(0:7), mn(0:7), aux, t1, t2, t3, t4
     integer(int32) :: sumi, q0, q1, q2, ql0, ql1, qhb, sc0, sc1
+    integer(int16) :: coeff(FT_QK_K)
     real(real32) :: a(0:7), sumf, d_w, dmin_w, d_a
 
     res = 0.0_real32
@@ -1723,20 +1726,21 @@ contains
         do g = 0, 7
           sumi = sumi + (act_qk_bs(bs_base + 2 * g + 1) + act_qk_bs(bs_base + 2 * g + 2)) * mn(g)
         end do
-        aux = 0_int32
         do g = 0, 3
           qs_off = off + 16_int64 + int(32 * g, int64)
-          act_base = b * FT_QK_K + 64 * g
+          act_base = 64 * g
           sc0 = sc(2 * g)
           sc1 = sc(2 * g + 1)
-          s0 = 0_int32
-          s1 = 0_int32
           do l = 0, 31
             ub = iand(int(w_raw(qs_off + int(l, int64)), int32), 255_int32)
-            s0 = s0 + iand(ub, 15_int32) * int(act_qk_q(act_base + l + 1), int32)
-            s1 = s1 + ishft(ub, -4)      * int(act_qk_q(act_base + l + 33), int32)
+            coeff(act_base + l + 1) = int(sc0 * iand(ub, 15_int32), int16)
+            coeff(act_base + l + 33) = int(sc1 * ishft(ub, -4), int16)
           end do
-          aux = aux + sc0 * s0 + sc1 * s1
+        end do
+        act_base = b * FT_QK_K
+        aux = 0_int32
+        do l = 1, FT_QK_K
+          aux = aux + int(coeff(l), int32) * int(act_qk_q(act_base + l), int32)
         end do
         sumf = sumf + (d_w * d_a) * real(aux, real32) - (dmin_w * d_a) * real(sumi, real32)
       end do
@@ -2143,17 +2147,21 @@ contains
     logical, intent(in) :: is_le
     integer :: n_sb, j, b, g, l, bs_base, act_base, t
     integer(int64) :: row_bytes, row_off, off, qs_off
-    integer(int32) :: sc(0:7), mn(0:7), aux(FT_PREFILL_TBLK)
-    integer(int32) :: s0, s1, sumi, ub, q0, q1, q2, sc0, sc1
+    integer(int32) :: sc(0:7), mn(0:7)
+    integer(int32) :: sumi, ub, q0, q1, q2, sc0, sc1, acc
+    integer(int16) :: coeff(FT_QK_K)
     real(real32) :: sumf(FT_PREFILL_TBLK), d_w, dmin_w, d_a
 
     n_sb = n_in / FT_QK_K
     row_bytes = int(n_sb, int64) * int(FT_Q4_K_BYTES, int64)
 
+    ! A weight coefficient is a six-bit scale times a four-bit code, at most 945,
+    ! so 16 bits hold it and the 256-term total is exact in 32 bits. Decoding it
+    ! once per superblock leaves one short dot product for each token.
     do concurrent (j = 1:n_out) default(none) &
         shared(y, w_raw, act_sc, act_q, act_bs, n_sb, row_bytes, is_le, nb) &
         local(row_off, off, qs_off, sumf, d_w, dmin_w, d_a, &
-              sc, mn, aux, s0, s1, sumi, ub, q0, q1, q2, sc0, sc1, &
+              sc, mn, coeff, acc, sumi, ub, q0, q1, q2, sc0, sc1, &
               b, g, l, bs_base, act_base, t)
       row_off = int(j - 1, int64) * row_bytes + 1_int64
       sumf(1:nb) = 0.0_real32
@@ -2170,31 +2178,30 @@ contains
           sc(g + 4) = ior(iand(q2, 15_int32), ishft(ishft(q0, -6), 4))
           mn(g + 4) = ior(ishft(q2, -4),      ishft(ishft(q1, -6), 4))
         end do
-        aux(1:nb) = 0_int32
         do g = 0, 3
           qs_off = off + 16_int64 + int(32 * g, int64)
-          act_base = b * FT_QK_K + 64 * g
+          act_base = 64 * g
           sc0 = sc(2 * g)
           sc1 = sc(2 * g + 1)
-          do t = 1, nb
-            s0 = 0_int32
-            s1 = 0_int32
-            do l = 0, 31
-              ub = iand(int(w_raw(qs_off + int(l, int64)), int32), 255_int32)
-              s0 = s0 + iand(ub, 15_int32) * int(act_q(act_base + l + 1, t), int32)
-              s1 = s1 + ishft(ub, -4)      * int(act_q(act_base + l + 33, t), int32)
-            end do
-            aux(t) = aux(t) + sc0 * s0 + sc1 * s1
+          do l = 0, 31
+            ub = iand(int(w_raw(qs_off + int(l, int64)), int32), 255_int32)
+            coeff(act_base + l + 1) = int(sc0 * iand(ub, 15_int32), int16)
+            coeff(act_base + l + 33) = int(sc1 * ishft(ub, -4), int16)
           end do
         end do
+        act_base = b * FT_QK_K
         bs_base = b * 16
         do t = 1, nb
           d_a = act_sc(b + 1, t)
+          acc = 0_int32
+          do l = 1, FT_QK_K
+            acc = acc + int(coeff(l), int32) * int(act_q(act_base + l, t), int32)
+          end do
           sumi = 0_int32
           do g = 0, 7
             sumi = sumi + (act_bs(bs_base + 2 * g + 1, t) + act_bs(bs_base + 2 * g + 2, t)) * mn(g)
           end do
-          sumf(t) = sumf(t) + (d_w * d_a) * real(aux(t), real32) - (dmin_w * d_a) * real(sumi, real32)
+          sumf(t) = sumf(t) + (d_w * d_a) * real(acc, real32) - (dmin_w * d_a) * real(sumi, real32)
         end do
       end do
       do t = 1, nb
