@@ -82,7 +82,10 @@ share between threads. On shapes with 16 query and 8 KV heads, and with 32 and
 8, it was between 1.1x and 4.0x faster in every run at 1, 8 and 16 threads on
 a Ryzen 9 5950X. F32 and Q8 versions gained up to about 4x on one thread but
 fell to 0.44x at 16 threads, because fewer and larger tasks balance poorly.
-They were not kept. GPU speed was not measured.
+They were not kept. GPU speed was not measured. In a
+[whole-model run](inference-comparison.md#whole-models-before-and-after-140)
+after 512 tokens, four-thread F16 decode rose from 11.7 to 14.8 tokens/s, while
+F32 decode, which keeps the old attention kernel, stayed at about 12.
 
 ## Reproduction and boundary checks
 

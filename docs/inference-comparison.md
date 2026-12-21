@@ -249,8 +249,37 @@ Builds without native flags use `-O3 -ffp-contract=off`. On one thread, that
 Flang build lost 7% at 64 tokens, so use native flags with Flang. The gfortran
 job ran on an EPYC 7763 and the Flang job on a Xeon 6975P-C. nvfortran used
 `-stdpar=multicore` in one round. Compare within a column only. A whole model
-gains less, because attention, normalization and other
-weight types also take time. No whole-model run was made for this change.
+gains less, because attention, normalization and other weight types also take
+time.
+
+### Whole models before and after 1.4.0
+
+These runs compare commit `0fcb089`, just after 1.3.0, with this version. They
+include the expert grouping below and the
+[grouped decode attention](attention-tiles.md#one-token-decode-with-grouped-queries).
+Each cell is a rate in tokens/s before and after. Each build ran twice in
+alternation, and the table shows its first round.
+
+| Model, cache and prompt | Build | Prompt | Decode |
+|---|---|---:|---:|
+| Qwen3-0.6B Q4_K_M, F16, 64 tokens | gfortran, 1 thread | 15.1 to 32.6 | 4.9 to 5.9 |
+| Qwen3-0.6B Q4_K_M, F16, 512 tokens | gfortran, 1 thread | 9.8 to 15.2 | 3.2 to 4.1 |
+| Qwen3-0.6B Q4_K_M, F32, 512 tokens | gfortran, 1 thread | 13.6 to 26.5 | 4.5 to 5.2 |
+| Qwen3-0.6B Q4_K_M, F16, 64 tokens | Flang native, 4 threads | 58.5 to 74.5 | 17.3 to 18.8 |
+| Qwen3-0.6B Q4_K_M, F16, 512 tokens | Flang native, 4 threads | 37.2 to 42.9 | 11.7 to 14.8 |
+| Qwen3-0.6B Q4_K_M, F32, 512 tokens | Flang native, 4 threads | 48.9 to 57.8 | 12.1 to 12.3 |
+| OLMoE-1B-7B Q4_K_M, F16, 64 tokens | Flang native, 4 threads | 14.1 to 31.7 | 9.9 to 9.7 |
+| OLMoE-1B-7B Q4_K_M, F16, 256 tokens | Flang native, 4 threads | 13.6 to 29.3 | 9.0 to 9.0 |
+
+For each case, a digest over every logit of the prompt end and all decode steps
+was equal in both versions. The Qwen3 digests were also equal between gfortran
+and Flang. OLMoE decode did not change beyond noise.
+
+The gfortran job ran on an EPYC 9V74 without native flags, and the Flang job on
+a Xeon 6973P-C with them. Both were shared hosted runners with four virtual
+CPUs, so use the ratios and not the absolute rates. Files matched the
+[pinned hashes](parity.md). Repeat a row with
+`measure_model MODEL 512 64 f16 5` from [this example](../example/measure_model.f90).
 
 **Open question.** The Wave 34 trial on Gorgon Halo found a similar Q4_K change
 11% slower for a whole model with `amdflang`. That host has not been retested.
@@ -282,8 +311,9 @@ experts, 4 of them used for each token.
 
 These are single-thread gfortran medians on a shared Ryzen 9 5950X, measured
 before the Q4_K change above. The gain depends on how many tokens share an
-expert. Single tokens gave mixed results. No threaded comparison or real model
-was measured.
+expert. Single tokens gave mixed results. The
+[whole-model table](#whole-models-before-and-after-140) includes threaded OLMoE
+runs, where prompts were about 2.2x faster with this and the Q4_K change together.
 
 ## Reviewing numerical requests
 
