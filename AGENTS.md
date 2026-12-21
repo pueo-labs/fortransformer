@@ -68,5 +68,6 @@ Toolchain: defined in `.github/workflows/ci.yml` and `fpm.toml`. Do not restate 
 - [docs/architecture.md](docs/architecture.md): module graph, library API, coding standards and optional extras policy.
 - [docs/gguf.md](docs/gguf.md): GGUF v3 wire contract, endianness rule and bounds checks.
 - [docs/parity.md](docs/parity.md): pinned oracle, fixture registry, parity ladder and tie rule.
+- [docs/causal-trace.md](docs/causal-trace.md): one-activation replay, controls and limits.
 - [docs/math.md](docs/math.md): kernel-by-kernel equations, error bounds and check programs.
 - [docs/research.md](docs/research.md): prior art, compiler notes and backend flag table.
