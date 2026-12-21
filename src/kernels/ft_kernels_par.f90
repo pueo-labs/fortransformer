@@ -35,6 +35,7 @@ module ft_kernels_par
   public :: ft_matmul_q4_k_dc, ft_matmul_q5_k_dc, ft_matmul_q6_k_dc
   public :: ft_attention_gqa_f32_dc, ft_attention_gqa_f16kv_dc, &
             ft_attention_gqa_q8kv_dc
+  public :: ft_attention_gqa_f16kv_grouped_dc, ft_grouped_heads_fit
   public :: ft_attention_gqa_batch_f32_dc, ft_attention_gqa_batch_f16kv_dc, &
             ft_attention_gqa_batch_q8kv_dc
   public :: ft_repack_w_gpu_f32, ft_matvec_f32_gpu_dc
@@ -52,6 +53,8 @@ module ft_kernels_par
   integer, parameter :: FT_PREFILL_TBLK = 64
   ! Independent value channels, one FP64 accumulator per lane.
   integer, parameter :: VALUE_TILE = 32
+  ! Query heads that share one K and V row in the grouped decode kernels.
+  integer, parameter :: HEAD_LANES = 4, HEAD_DIM_MAX = 256, MIN_GROUP_TASKS = 8
 
   ! Same-module IEEE-754 binary16/binary32 constants for GPU-offload-pure decode
   integer(int32), parameter :: DC_F32_INF_BITS  = 2139095040_int32 ! 0x7f800000
@@ -1109,6 +1112,144 @@ contains
       end do
     end do
   end subroutine ft_attention_gqa_q8kv_dc
+
+  !> Stable softmax over one head's scores, shared by the grouped kernels.
+  pure subroutine softmax_head_dc(scores, probs, n)
+    real(real32), contiguous, intent(in) :: scores(:)
+    real(real32), contiguous, intent(inout) :: probs(:)
+    integer, intent(in) :: n
+    integer :: t, n4
+    real(real32) :: vmax, v0, v1, v2, v3, p01, p23, inv_sum
+    real(real64) :: total
+
+    n4 = n - mod(n, 4)
+    vmax = scores(1)
+    do t = 2, n
+      if (scores(t) > vmax) vmax = scores(t)
+    end do
+    total = 0.0_real64
+    do t = 1, n4, 4
+      v0 = v_expf_sse2_dc(scores(t) - vmax)
+      v1 = v_expf_sse2_dc(scores(t + 1) - vmax)
+      v2 = v_expf_sse2_dc(scores(t + 2) - vmax)
+      v3 = v_expf_sse2_dc(scores(t + 3) - vmax)
+      probs(t) = v0
+      probs(t + 1) = v1
+      probs(t + 2) = v2
+      probs(t + 3) = v3
+      p01 = v0 + v1
+      p23 = v2 + v3
+      total = total + real(p01 + p23, real64)
+    end do
+    do t = n4 + 1, n
+      v0 = real(exp(real(scores(t) - vmax, real64)), real32)
+      probs(t) = v0
+      total = total + real(v0, real64)
+    end do
+    inv_sum = real(1.0_real64 / total, real32)
+    do t = 1, n
+      probs(t) = probs(t) * inv_sum
+    end do
+  end subroutine softmax_head_dc
+
+  !> True where the grouped F16 kernel won at every measured thread count
+  !> (docs/attention-tiles.md). Fewer tasks than this can leave cores idle.
+  pure logical function ft_grouped_heads_fit(n_heads, n_kv_heads, d_h) result(fits)
+    integer, intent(in) :: n_heads, n_kv_heads, d_h
+    integer :: group_size
+
+    fits = .false.
+    if (n_heads <= 0 .or. n_kv_heads <= 0 .or. d_h <= 0 .or. d_h > HEAD_DIM_MAX) return
+    if (mod(n_heads, n_kv_heads) /= 0) return
+    group_size = n_heads / n_kv_heads
+    if (group_size < 2) return
+    fits = n_kv_heads * ((group_size - 1) / HEAD_LANES + 1) >= MIN_GROUP_TASKS
+  end function ft_grouped_heads_fit
+
+  !> Decode attention that reads each K and V row once for up to HEAD_LANES query
+  !> heads of one KV group. Bit-identical to ft_attention_gqa_f16kv_dc.
+  !> The caller must keep d_h within HEAD_DIM_MAX (see ft_grouped_heads_fit).
+  pure subroutine ft_attention_gqa_f16kv_grouped_dc(out, q, k_f16, v_f16, n_pos, &
+      n_heads, n_kv_heads, d_h, scores_2d, probs_2d, win_start)
+    real(real32), contiguous, intent(out) :: out(:)
+    real(real32), contiguous, intent(in) :: q(:)
+    integer(int16), contiguous, intent(in) :: k_f16(:, :, :), v_f16(:, :, :)
+    integer, intent(in) :: n_pos, n_heads, n_kv_heads, d_h
+    real(real32), contiguous, intent(inout) :: scores_2d(:, :), probs_2d(:, :)
+    integer, intent(in), optional :: win_start
+    integer :: group_size, per_kv, unit, kv_h, h0, n_lane, t, i, m, t0, n_win, base, lanes
+    real(real32) :: inv_sqrt_d, row(VALUE_TILE), qg(HEAD_LANES, HEAD_DIM_MAX), prod
+    real(real64) :: acc(HEAD_LANES), values(VALUE_TILE, HEAD_LANES)
+
+    if (n_pos <= 0 .or. n_heads <= 0 .or. n_kv_heads <= 0 .or. d_h <= 0) return
+    if (d_h > HEAD_DIM_MAX) return
+    t0 = 1
+    if (present(win_start)) t0 = max(1, min(n_pos, win_start))
+    n_win = n_pos - t0 + 1
+    group_size = n_heads / n_kv_heads
+    per_kv = (group_size + HEAD_LANES - 1) / HEAD_LANES
+    inv_sqrt_d = 1.0_real32 / sqrt(real(d_h, real32))
+
+    do concurrent (unit = 1:n_kv_heads * per_kv) default(none) &
+        shared(out, q, k_f16, v_f16, scores_2d, probs_2d, n_pos, t0, n_win, d_h, &
+               group_size, per_kv, inv_sqrt_d) &
+        local(kv_h, h0, n_lane, t, i, m, base, lanes, row, qg, prod, acc, values)
+      kv_h = (unit - 1) / per_kv + 1
+      h0 = (kv_h - 1) * group_size + mod(unit - 1, per_kv) * HEAD_LANES
+      n_lane = min(HEAD_LANES, kv_h * group_size - h0)
+
+      ! Interleave the queries so independent head sums advance side by side.
+      do i = 1, d_h
+        do m = 1, HEAD_LANES
+          qg(m, i) = 0.0_real32
+          if (m <= n_lane) qg(m, i) = q((h0 + m - 1) * d_h + i)
+        end do
+      end do
+      do t = t0, n_pos
+        acc = 0.0_real64
+        do base = 0, d_h - 1, VALUE_TILE
+          lanes = min(VALUE_TILE, d_h - base)
+          do i = 1, lanes
+            row(i) = ft_f16_bits_to_f32_dc(iand(int(k_f16(base + i, kv_h, t), int32), 65535_int32))
+          end do
+          do i = 1, lanes
+            do m = 1, HEAD_LANES
+              prod = qg(m, base + i) * row(i)
+              acc(m) = acc(m) + real(prod, real64)
+            end do
+          end do
+        end do
+        do m = 1, n_lane
+          scores_2d(t - t0 + 1, h0 + m) = real(acc(m), real32) * inv_sqrt_d
+        end do
+      end do
+
+      do m = 1, n_lane
+        call softmax_head_dc(scores_2d(:, h0 + m), probs_2d(:, h0 + m), n_win)
+      end do
+
+      do base = 0, d_h - 1, VALUE_TILE
+        lanes = min(VALUE_TILE, d_h - base)
+        values = 0.0_real64
+        do t = t0, n_pos
+          do i = 1, lanes
+            row(i) = ft_f16_bits_to_f32_dc(iand(int(v_f16(base + i, kv_h, t), int32), 65535_int32))
+          end do
+          do m = 1, n_lane
+            do i = 1, lanes
+              prod = row(i) * probs_2d(t - t0 + 1, h0 + m)
+              values(i, m) = values(i, m) + real(prod, real64)
+            end do
+          end do
+        end do
+        do m = 1, n_lane
+          do i = 1, lanes
+            out((h0 + m - 1) * d_h + base + i) = real(values(i, m), real32)
+          end do
+        end do
+      end do
+    end do
+  end subroutine ft_attention_gqa_f16kv_grouped_dc
 
   !> Wave 22 batched causal GQA attention (F32 KV): evaluates all nb prompt tokens
   !> and n_heads query heads in ONE single do concurrent launch (64x fewer GPU
