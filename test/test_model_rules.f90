@@ -27,6 +27,7 @@ program test_model_rules
   call no_ids()
   call embeddings()
   call whole_words()
+  call user_tokens()
   call wipe(path)
   if (failed > 0) error stop 1
   print '(a)', "model rule checks passed"
@@ -474,4 +475,29 @@ contains
     call ft_tokenizer_encode(tok, "assistant", .false., .false., got, st)
     call check(size(got) > 1, "smaug-bpe merges first")
   end subroutine whole_words
+
+  !> Falcon 3 keeps line breaks and Qwen 3 its thinking marks as user-defined
+  !> tokens, which text always contains. Text must not forge a control token.
+  subroutine user_tokens()
+    type(ft_tokenizer_t) :: tok
+    integer(int32), allocatable :: got(:)
+    character(len=:), allocatable :: bytes
+    integer(int32) :: id
+    integer :: at, kind
+
+    do kind = 3, 4
+      call ft_gen_synthetic_bpe_gguf(path, "smaug-bpe", .true., st)
+      call load_tokenizer(tok)
+      id = ft_tokenizer_lookup(tok, "assistant")
+      call slurp(path, bytes)
+      at = index(bytes, "tokenizer.ggml.token_type") + 25 + 16 + 4 * id
+      bytes(at:at + 3) = i32(kind)
+      call spill(path, bytes)
+      call load_tokenizer(tok)
+      call ft_tokenizer_encode(tok, "xassistantassistant y", .false., .false., got, st)
+      call check((count(got == id) == 2 .and. got(2) == id) .eqv. kind == 4, "plain text finds user-defined tokens only")
+      call ft_tokenizer_encode(tok, "xassistantassistant y", .false., .true., got, st)
+      call check(count(got == id) == 2, "both kinds are found on request")
+    end do
+  end subroutine user_tokens
 end program test_model_rules

@@ -7,7 +7,8 @@ Some supported models gave wrong results without a warning. If you use one of th
 - **Llama 3.1, 3.2 and 3.3.** The file's `rope_freqs.weight` was ignored, so positions were rotated wrongly and more so in long prompts. The begin token was also left out of plain prompts when the file does not mention it. Chat prompts always had it.
 - **SmolLM3, OLMo-2 and the DeepSeek-R1 Qwen distills.** Text was split with the wrong tokenizer rule, so many words and most numbers became the wrong tokens. Files marked `minicpm5` had the same fault. So did files that name no rule, such as some early Llama 3 and Qwen 1.5 conversions.
 - **Vietnamese, Tamil, Bengali and other scripts.** Words were cut at letters that the engine did not know. It now has the full Unicode 17 tables.
-- **Falcon 3.** Plain prompts now start with the begin token.
+- **Falcon 3.** Plain prompts now start with the begin token, and line breaks and tabs are read. They used to become an unrelated token.
+- Tokens a file marks as user-defined, such as `<think>` in Qwen 3, are now recognized in any text, as in llama.cpp. Control tokens in text still are not, unless you pass `--special`.
 - **Qwen3 embeddings.** `embed` now adds the end token the file asks for and uses the file's own pooling unless you pass `--pooling`. Make stored vectors again.
 - Refuse a model with a tensor, a tokenizer rule or a position scaling that this engine does not know. It used to load and run with that part missing. See [what a model must not contain](docs/gguf.md#what-the-model-loader-refuses).
 - KV state saved by 1.6.0 or earlier for a model with `rope_freqs.weight` no longer loads, because its positions are wrong.

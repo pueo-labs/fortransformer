@@ -74,6 +74,7 @@ module ft_tokenizer
     integer(int64) :: ht_cap = 0_int64
     integer(int32), allocatable :: ht_slot(:)
     integer(int32), allocatable :: special_ids(:)
+    logical :: opens_special(0:255) = .false. ! first bytes of those tokens
     type(ft_bpe_merges_t) :: merges
   end type ft_tokenizer_t
 
@@ -129,6 +130,7 @@ contains
     if (allocated(tok%byte_val)) deallocate (tok%byte_val)
     if (allocated(tok%ht_slot)) deallocate (tok%ht_slot)
     if (allocated(tok%special_ids)) deallocate (tok%special_ids)
+    tok%opens_special = .false.
     call ft_bpe_merges_free(tok%merges)
     tok%loaded = .false.
     tok%is_bpe = .false.
@@ -326,6 +328,7 @@ contains
           tok%offsets(i + 1_int64) > tok%offsets(i)) then
         j = j + 1_int64
         tok%special_ids(j) = int(i - 1_int64, int32)
+        tok%opens_special(iand(iachar(tok%pool(tok%offsets(i):tok%offsets(i))), 255)) = .true.
       end if
     end do
     call sort_specials_by_len_desc(tok%special_ids, tok%offsets)
@@ -505,7 +508,6 @@ contains
     integer(int32), allocatable :: out_buf(:)
     integer :: out_n, out_cap, pos, frag_start, match_len, n_in
     integer(int32) :: match_id
-    logical :: first_frag
 
     if (.not. tok%loaded) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "tokenizer is not loaded")
@@ -523,48 +525,25 @@ contains
 
     if (add_bos) call append_id(out_buf, out_n, out_cap, tok%bos_id)
 
-    if (n_in > 0) then
-      first_frag = .true.
-      if (parse_special .and. size(tok%special_ids) > 0) then
-        frag_start = 1
-        pos = 1
-        do while (pos <= n_in)
-          call match_special_at(tok, text, pos, match_id, match_len)
-          if (match_id >= 0_int32) then
-            if (pos > frag_start) then
-              if (tok%is_bpe) then
-                call encode_bpe_fragment(tok, text(frag_start:pos - 1), &
-                                         out_buf, out_n, out_cap)
-              else
-                call encode_spm_fragment(tok, text(frag_start:pos - 1), first_frag, &
-                                         out_buf, out_n, out_cap)
-              end if
-              first_frag = .false.
-            end if
-            call append_id(out_buf, out_n, out_cap, match_id)
-            pos = pos + match_len
-            frag_start = pos
-          else
-            pos = pos + 1
-          end if
-        end do
-        if (frag_start <= n_in) then
-          if (tok%is_bpe) then
-            call encode_bpe_fragment(tok, text(frag_start:n_in), &
-                                     out_buf, out_n, out_cap)
-          else
-            call encode_spm_fragment(tok, text(frag_start:n_in), first_frag, &
-                                     out_buf, out_n, out_cap)
-          end if
-        end if
-      else
-        if (tok%is_bpe) then
-          call encode_bpe_fragment(tok, text, out_buf, out_n, out_cap)
-        else
-          call encode_spm_fragment(tok, text, .true., out_buf, out_n, out_cap)
-        end if
+    ! Tokens that the user of the vocabulary defined are cut out of any text.
+    ! Control tokens are cut out only on request, so that text cannot forge one.
+    frag_start = 1
+    pos = 1
+    do while (pos <= n_in)
+      match_id = -1_int32
+      if (tok%opens_special(iand(iachar(text(pos:pos)), 255))) then
+        call match_special_at(tok, text, pos, parse_special, match_id, match_len)
       end if
-    end if
+      if (match_id < 0_int32) then
+        pos = pos + 1
+        cycle
+      end if
+      call encode_fragment(tok, text(frag_start:pos - 1), out_buf, out_n, out_cap)
+      call append_id(out_buf, out_n, out_cap, match_id)
+      pos = pos + match_len
+      frag_start = pos
+    end do
+    call encode_fragment(tok, text(frag_start:n_in), out_buf, out_n, out_cap)
 
     allocate (token_ids(out_n))
     if (out_n > 0) token_ids(1:out_n) = out_buf(1:out_n)
@@ -572,11 +551,24 @@ contains
     status = ft_status_ok()
   end subroutine ft_tokenizer_encode
 
-  !> Core SentencePiece greedy score-ordered merge loop on one text fragment.
-  subroutine encode_spm_fragment(tok, frag, allow_space_prefix, out_buf, out_n, out_cap)
+  subroutine encode_fragment(tok, frag, out_buf, out_n, out_cap)
     type(ft_tokenizer_t), intent(in) :: tok
     character(len=*), intent(in) :: frag
-    logical, intent(in) :: allow_space_prefix
+    integer(int32), allocatable, intent(inout) :: out_buf(:)
+    integer, intent(inout) :: out_n, out_cap
+
+    if (len(frag) == 0) return
+    if (tok%is_bpe) then
+      call encode_bpe_fragment(tok, frag, out_buf, out_n, out_cap)
+    else
+      call encode_spm_fragment(tok, frag, out_buf, out_n, out_cap)
+    end if
+  end subroutine encode_fragment
+
+  !> Core SentencePiece greedy score-ordered merge loop on one text fragment.
+  subroutine encode_spm_fragment(tok, frag, out_buf, out_n, out_cap)
+    type(ft_tokenizer_t), intent(in) :: tok
+    character(len=*), intent(in) :: frag
     integer(int32), allocatable, intent(inout) :: out_buf(:)
     integer, intent(inout) :: out_n, out_cap
     character(len=:), allocatable :: work
@@ -587,7 +579,7 @@ contains
 
     if (len(frag) == 0) return
 
-    call preprocess_spm(frag, tok%add_space_prefix .and. allow_space_prefix, work)
+    call preprocess_spm(frag, tok%add_space_prefix, work)
     n_work = len(work)
     if (n_work == 0) return
 
@@ -948,10 +940,11 @@ contains
     end if
   end function hex_nibble
 
-  pure subroutine match_special_at(tok, text, pos, match_id, match_len)
+  pure subroutine match_special_at(tok, text, pos, controls, match_id, match_len)
     type(ft_tokenizer_t), intent(in) :: tok
     character(len=*), intent(in) :: text
     integer, intent(in) :: pos
+    logical, intent(in) :: controls
     integer(int32), intent(out) :: match_id
     integer, intent(out) :: match_len
     integer :: i, slen, n_in
@@ -962,6 +955,7 @@ contains
     n_in = len(text)
     do i = 1, size(tok%special_ids)
       idx1 = int(tok%special_ids(i), int64) + 1_int64
+      if (.not. controls .and. tok%token_types(idx1) == FT_TOK_CONTROL) cycle
       s0 = tok%offsets(idx1)
       e0 = tok%offsets(idx1 + 1_int64) - 1_int64
       slen = int(e0 - s0 + 1_int64)
