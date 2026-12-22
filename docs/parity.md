@@ -190,6 +190,31 @@ Run on hosted x86-64 machines against `llama.cpp` `b13043` with its default buil
 
 An earlier set of 30 texts over the affected model families gave 6 of 30 equal token lists in 1.6.0 and 30 of 30 in 1.6.1. The likeliest token was the same for all 8 prompts with Llama and DeepSeek. With MiniCPM5 it differed for 4 prompts, each time between two tokens closer than the difference above, so those 4 show nothing in either direction. The first six values of a Qwen3-Embedding-0.6B vector agree within 0.0034. In 1.6.0 they differed by 0.03 to 0.05.
 
+### Linear attention models against `llama.cpp` (22 December 2026)
+
+Same method and texts as above, on hosted machines with four virtual CPUs. The prompts have 3 to 673 tokens. Greedy text is 48 new tokens after three prompts, compared character by character.
+
+| Model | Token lists | Largest difference, all 10 prompts | Likeliest token | Greedy text |
+|---|---|---|---|---|
+| Qwen3.5-0.8B Q8_0 | 21 of 21 | 0.10 | 10 of 10 | 3 of 3 equal |
+| Qwen3.5-0.8B Q4_K_M | 21 of 21 | 0.42 | 9 of 10 | 1 of 3 equal |
+| Qwen3.5-2B Q4_K_M | 21 of 21 | 0.33 | 10 of 10 | 2 of 3 equal |
+| Qwen3.5-4B Q4_K_M | 21 of 21 | 0.30 | 8 of 10 | 2 of 3 equal |
+| Falcon3-1B-Instruct Q4_K_M | 21 of 21 | 0.73 | 10 of 10 | 0 of 3 equal |
+| Qwen1.5-0.5B-Chat Q8_0 | 21 of 21 | 0.15 | 10 of 10 | 3 of 3 equal |
+
+Q8_0 follows closely over hundreds of tokens, so the linear layers and their state are right. Q4_K_M differs more, for a dense model such as Falcon3 as well, because the two programs round activations differently. Our own reference and parallel paths also differ from each other on these files, which is the [noise a quantized model has](#how-much-noise-a-quantized-model-has). Each time the likeliest token changed, the two candidates were within 0.13 of each other. The largest value, 0.73, is for a token with a probability of 2 percent.
+
+llama.cpp is still much faster on these machines. In tokens per second, for a prompt (256 tokens there, 336 here) and for 32 new tokens:
+
+| Model | llama.cpp prompt | Ours | llama.cpp generation | Ours |
+|---|---:|---:|---:|---:|
+| Qwen3.5-0.8B Q4_K_M | 278 | 60 | 52.7 | 17.8 |
+| Qwen3.5-2B Q4_K_M | 119 | 25 | 25.3 | 7.9 |
+| Qwen3.5-4B Q4_K_M | 80 | 9 | 7.1 | 3.0 |
+
+Each row ran on one machine, but different rows may have run on different processors. Our build did not yet have the faster prompt kernels of Wave 57.
+
 ### `stories260K.gguf` per-op numerical check vs `llama-eval-callback` R2
 
 Prompt `"Once upon a time"` (`5` tokens, `P=0..4`):
