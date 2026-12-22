@@ -395,7 +395,12 @@ contains
         if (ios == 0) write (u, iostat=ios) cache%v(:, :, 1:n_save, :)
       end if
     end if
-    close (u,iostat=close_ios)
+    ! Leave no half-written snapshot behind.
+    if (ios /= 0) then
+      close (u, status="delete", iostat=close_ios)
+    else
+      close (u, iostat=close_ios)
+    end if
     if (ios /= 0 .or. close_ios /= 0) then
       status = ft_status_err(FT_ERR_IO, "write error saving KV snapshot: " // trim(path))
       return
@@ -635,7 +640,9 @@ contains
     type(ft_status_t), intent(out) :: status
     character(len=64) :: key_hex
     character(len=:), allocatable :: fpath
-    integer :: n_p
+    type(ft_kv_cache_t) :: held
+    integer(int32), allocatable :: held_ids(:)
+    integer :: n_p, u, ios
     logical :: exists
 
     n_p = min(n_prefix, min(size(prompt_ids), cache%n_used))
@@ -646,11 +653,20 @@ contains
     call ft_kv_radix_key(model_sha256, cache%kv_type, prompt_ids, n_p, key_hex)
     fpath = trim(cache_dir) // "/" // key_hex(1:32) // ".ftkv"
 
-    ! An immutable cache key may already be present. The loader validates it.
-    inquire(file=fpath,exist=exists)
+    ! Keep a sound entry. Replace one that a full disk or a stopped run cut short.
+    inquire (file=fpath, exist=exists)
     if (exists) then
-      status = ft_status_ok()
-      return
+      call ft_kv_cache_init(held, cache%n_layers, cache%n_kv_heads, cache%d_h, n_p, status, cache%kv_type)
+      if (.not. ft_is_ok(status)) return
+      call ft_kv_cache_load(fpath, held, model_sha256, held_ids, status)
+      call ft_kv_cache_free(held)
+      if (ft_is_ok(status)) return
+      open (newunit=u, file=fpath, status="old", action="readwrite", iostat=ios)
+      if (ios == 0) close (u, status="delete", iostat=ios)
+      if (ios /= 0) then
+        status = ft_status_err(FT_ERR_IO, "cannot replace damaged cache entry: " // fpath)
+        return
+      end if
     end if
     ! Zero-copy prefix save via n_used_override
     call ft_kv_cache_save(fpath, cache, model_sha256, prompt_ids(1:n_p), status, &

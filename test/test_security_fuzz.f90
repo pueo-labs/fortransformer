@@ -161,6 +161,7 @@ contains
     if (ft_is_ok(st)) error stop "intermediate overflow masked by division"
     call ft_calc_eval("atan(1e9999)", v, st)
     if (ft_is_ok(st)) error stop "literal overflow masked by atan"
+    call calc_edges()
     call ft_calc_eval("2 + 3", v, st)
     if (.not.ft_is_ok(st) .or. abs(v - 5.0_real64) > epsilon(v)) error stop "calculator recovery"
     call ieee_get_flag(ieee_overflow, flag_after)
@@ -173,6 +174,34 @@ contains
     call ft_calc_eval("log(0)", v, st)
     if (ft_is_ok(st)) error stop "log(0) should fail"
   end subroutine test_calc_adversarial
+
+  !> Overflow is predicted, so check both sides of the limit for every operation.
+  subroutine calc_edges()
+    character(len=26), parameter :: over(17) = [character(len=26) :: &
+      "1.7976931348623157e308*1.1", "1e308+1e308", "0-1e308-1e308", "1e308/0.1", "2^1024", "10^309", &
+      "(-10)^309", "0.1^(-309)", "1e200^1e300", "exp(710)", "1.8e308", "0.00018e312", &
+      "2**1024", "2^1023*2", "atan(2^1024)", "1/(-2)^1025", "1.7976931348623158080e308"]
+    character(len=26), parameter :: fits(14) = [character(len=26) :: &
+      "1.7976931348623157e308", "2^1023*1.9999", "9e307+8e307", "1e308-1e308+1", "1e300/1e-8", &
+      "(-10)^(-309)+1", "exp(709.7)", "0*1e308", "1e-400+1", "(-1e200)^(-2)+1", "1^1e300", "0.5^2000+1", &
+      "1.7976931348623158e308", "1.79769313486231580793e308"]
+    real(real64) :: v
+    type(ft_status_t) :: st
+    integer :: i
+
+    do i = 1, size(over)
+      call ft_calc_eval(trim(over(i)), v, st)
+      if (ft_is_ok(st)) error stop "calculator missed an overflow: " // trim(over(i))
+    end do
+    do i = 1, size(fits)
+      call ft_calc_eval(trim(fits(i)), v, st)
+      if (.not. ft_is_ok(st)) error stop "calculator refused a finite result: " // trim(fits(i))
+    end do
+    call ft_calc_eval("(-3)^3 + (-2)^(-2) + (-2)^4", v, st)
+    if (.not. ft_is_ok(st) .or. abs(v + 10.75_real64) > 0.0_real64) error stop "calculator integer powers"
+    call ft_calc_eval("1" // repeat("0", 400) // "e-399", v, st)
+    if (.not. ft_is_ok(st) .or. abs(v - 10.0_real64) > 1.0e-12_real64) error stop "calculator long literal"
+  end subroutine calc_edges
 
   subroutine test_sandbox_traversal()
     type(ft_context_t) :: ctx

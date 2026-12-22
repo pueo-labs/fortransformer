@@ -47,7 +47,7 @@ Every wave from 3 onward is checked up the same ladder, in this order. Comparing
 
 ## Completed waves
 
-Waves 0 through 54 are recorded in the [development history](CHANGELOG.md#development-history).
+Waves 0 through 55 are recorded in the [development history](CHANGELOG.md#development-history).
 
 ## Next waves
 

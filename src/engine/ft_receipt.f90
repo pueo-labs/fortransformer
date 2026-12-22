@@ -25,7 +25,7 @@ module ft_receipt
   integer, parameter :: FT_RECEIPT_DIFFERENT = 2   !! tokens differ
 
   integer, parameter :: LINE_MAX = 2048
-  integer, parameter :: MAX_STEPS = 1048576
+  integer, parameter :: TOKEN_LIMIT = 1048576
   integer(int64), parameter :: MAX_FILE_BYTES = 134217728_int64
   character(len=*), parameter :: MAGIC = "fortransformer receipt 1"
   character(len=*), parameter :: SAFE = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-=+_,."
@@ -82,7 +82,7 @@ contains
       status = ft_status_err(FT_ERR_INVALID_ARG, "a receipt needs a model digest, a prompt, a step and a cache type")
       return
     end if
-    if (size(prompt) > MAX_STEPS .or. max_steps > MAX_STEPS) then
+    if (size(prompt) > TOKEN_LIMIT .or. max_steps > TOKEN_LIMIT) then
       status = ft_status_err(FT_ERR_LIMIT, "too many tokens for a receipt")
       return
     end if
@@ -493,7 +493,7 @@ contains
       integer, intent(in) :: lowest
       integer, intent(out) :: count
       call get_int(key, count)
-      if (ok) ok = count >= lowest .and. count <= MAX_STEPS .and. int(count, int64) * least_bytes <= bytes
+      if (ok) ok = count >= lowest .and. count <= TOKEN_LIMIT .and. int(count, int64) * least_bytes <= bytes
       if (.not. ok) count = 0
     end subroutine get_count
   end subroutine ft_receipt_read

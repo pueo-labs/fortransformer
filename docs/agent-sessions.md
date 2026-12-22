@@ -147,7 +147,8 @@ device files. Relative path checks cannot detect filesystem aliases.
 Before imports the model can request local file tools. Adding a document
 or attempting to index a graph disables model-requested `read_file` and
 `model_info` until exit, across all branches. The operator can still add
-files and export data. Treat all model output and imported text as untrusted.
+files and export data. The model can never open names that start with a dot.
+Treat all model output and imported text as untrusted.
 
 Sources are shared across branches. `/clear-sources` forgets the searchable
 corpus and graph. Earlier answers and exports may contain excerpts.

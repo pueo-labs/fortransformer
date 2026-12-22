@@ -66,6 +66,10 @@ contains
     allocate (sp%bias_ids(2), sp%bias_vals(2))
     sp%bias_ids = [7_int32, 11_int32]
     sp%bias_vals = [-1.3_real32, 0.7_real32]
+    call ft_receipt_begin(r, sha, prompt, 2, 1_int64, sp, FT_KV_F32, .false., .true., .false., st)
+    call check(ft_is_ok(st), "a prompt longer than the step limit")
+    call ft_receipt_begin(r, sha, prompt, huge(1), 1_int64, sp, FT_KV_F32, .false., .true., .false., st)
+    call check(st%code == FT_ERR_LIMIT, "too many steps")
     do kind_kv = FT_KV_F32, FT_KV_Q8_0
       call wipe(path)
       call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, 24, st, kind_kv)

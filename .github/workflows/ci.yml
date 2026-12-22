@@ -329,10 +329,38 @@ jobs:
           grep -q 'step_tokens=8' resumed.log
           grep -q 'No pending task' resumed.log
           grep -q 'files=1 .*model_file_tools=F' resumed.log
+          # Options that used to be ignored or half read now stop with status 2.
+          refused() { local rc=0; "$bin" run "$@" "$model" he > refused.log 2>&1 || rc=$?; test "$rc" = 2; }
+          refused --temp 1.5 --lookup
+          refused --lookup --stop x
+          refused --lookup --draft "$model"
+          refused --draft "$model" --repeat-penalty 1.5
+          refused --draft "$model" --temp 1 --top-k 3
+          refused --json --stream
+          refused --choices a,b --save-kv n.ftkv
+          refused --kv-dir . --load-kv prefix.ftkv
+          refused --temp 0,7
+          refused --max-tokens 3,000
+          refused --seed '7 8'
+          refused --draft-k 3
+          refused --lookup --load-kv prefix.ftkv
+          refused --choices a,b --stream
+          refused --json-object --stream
+          printf 'he\n' > prompt.txt
+          "${run[@]}" "$model" he > typed.json
+          "${run[@]}" --prompt-file prompt.txt "$model" > filed.json
+          cmp <(sed 's/,"ttft_ms.*//' typed.json) <(sed 's/,"ttft_ms.*//' filed.json)
+          if "$bin" run "$model" "$(printf 'caf\351')" 2> encoding.log; then exit 1; fi
+          grep -q 'prompt-file' encoding.log
+          if printf 'hello\n/quit\n' | "$bin" chat --plain --chat chatml "$model" 2> nochat.log; then exit 1; fi
+          grep -q 'cannot answer in chat' nochat.log
+          if "$bin" models missing.gguf "$model"; then exit 1; fi
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | "$bin" mcp > mcp.log
+          grep -Fq "\"version\":\"$("$bin" --version | sed -n 's/^fortransformer \([0-9.]*\).*/\1/p')\"" mcp.log
 
       - name: Exercise numerical error paths with IEEE traps enabled
         run: |
-          fpm test test_security_fuzz test_parity test_phase_e test_agent test_session_retrieval test_checkpoint test_qwen4 test_decision test_lora --flag \
+          fpm test test_security_fuzz test_parity test_phase_e test_agent test_session_retrieval test_checkpoint test_qwen4 test_decision test_lora test_untrusted --flag \
             "-std=f2018 -O2 -ffp-contract=off -ffpe-trap=invalid,zero,overflow -Wall -Wextra -Werror"
 
       - name: Enforce language rule

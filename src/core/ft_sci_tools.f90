@@ -18,6 +18,8 @@ module ft_sci_tools
 
   integer, parameter :: EVAL_MAX_DEPTH = 64
   integer, parameter :: SIMP_MAX_DEPTH = 14
+  ! Characters parsed by one integral. Each evaluation reads the expression again.
+  integer(int64), parameter :: SIMP_MAX_WORK = 8000000_int64
   integer, parameter :: SOLVE_MAX_N    = 64
   integer, parameter :: FFT_MAX_N      = 4096
   real(real64), parameter :: PI_F64 = 3.1415926535897932384626433832795_real64
@@ -472,6 +474,10 @@ contains
 
     val = 0.0_real64
     err_est = 0.0_real64
+    if (int(n_evals, int64) * int(len(expr), int64) > SIMP_MAX_WORK) then
+      st = ft_status_err(FT_ERR_LIMIT, "the integral needs too much work. Use a shorter expression or a smaller range")
+      return
+    end if
     m  = 0.5_real64 * (a + b)
     lm = 0.5_real64 * (a + m)
     rm = 0.5_real64 * (m + b)

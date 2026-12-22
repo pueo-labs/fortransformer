@@ -4,6 +4,7 @@
 !> Contract: docs/gguf.md and Issue #5.
 module ft_gguf
   use ft_kinds, only: int8, int32, int64, real32, real64
+  use ft_utf8, only: ft_display_text
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
                        FT_ERR_IO, FT_ERR_TRUNCATED, FT_ERR_FORMAT, &
                        FT_ERR_UNSUPPORTED, FT_ERR_LIMIT, FT_ERR_INVALID_ARG
@@ -1887,9 +1888,9 @@ contains
     end if
 
     call ft_gguf_get_string(info, "general.architecture", arch, found)
-    if (found) write (unit, '(a,a)') "  architecture   ", sanitize_display(arch)
+    if (found) write (unit, '(a,a)') "  architecture   ", ft_display_text(arch, .true.)
     call ft_gguf_get_string(info, "general.name", mname, found)
-    if (found) write (unit, '(a,a)') "  name           ", sanitize_display(mname)
+    if (found) write (unit, '(a,a)') "  name           ", ft_display_text(mname, .true.)
 
     if (len(arch) > 0) then
       call ft_gguf_get_int64(info, arch // ".context_length", ival, found)
@@ -1925,7 +1926,7 @@ contains
     end if
 
     call ft_gguf_get_string(info, "tokenizer.ggml.model", tok_model, found)
-    if (found) write (unit, '(a,a)') "  tokenizer      ", sanitize_display(tok_model)
+    if (found) write (unit, '(a,a)') "  tokenizer      ", ft_display_text(tok_model, .true.)
     call ft_gguf_get_array_len(info, "tokenizer.ggml.tokens", vocab_len, found)
     if (found) write (unit, '(a,i0)') "  vocab_size     ", vocab_len
 
@@ -1950,7 +1951,7 @@ contains
     do i = 1_int64, info%tensor_count
       tname = ft_ggml_type_name(info%tensors(i)%ggml_type)
       shape_str = format_shape(info%tensors(i)%n_dims, info%tensors(i)%dims)
-      name_col = sanitize_display(info%tensors(i)%name)
+      name_col = ft_display_text(info%tensors(i)%name, .true.)
       shape_col = shape_str
       type_col = tname
       write (unit, '(1x,i6,2x,a26,1x,a16,1x,a6,1x,i12,1x,i12,1x,i12)') &
@@ -1959,20 +1960,6 @@ contains
     end do
     write (unit, '(a)') "============================================================================================"
   end subroutine ft_gguf_print_info
-
-  pure function sanitize_display(s) result(out)
-    character(len=*), intent(in) :: s
-    character(len=len(s)) :: out
-    integer :: i, c
-    do i = 1, len(s)
-      c = iachar(s(i:i))
-      if (c < 32 .or. c == 127) then
-        out(i:i) = '?'
-      else
-        out(i:i) = s(i:i)
-      end if
-    end do
-  end function sanitize_display
 
   pure function format_shape(n_dims, dims) result(text)
     integer(int32), intent(in) :: n_dims

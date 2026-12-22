@@ -663,6 +663,10 @@ contains
       status = ft_status_err(FT_ERR_LIMIT, "prompt length exceeds active context_length")
       return
     end if
+    if (p0 > kv%n_used) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "start_pos0 is past the tokens in the KV cache")
+      return
+    end if
 
     do_opt = .false.
     if (present(use_opt)) do_opt = use_opt
@@ -1294,10 +1298,12 @@ contains
   !> Run prefill + K14 sampled generation (temperature, top-k, min-p, top-p,
   !> repetition/presence/frequency penalties, deterministic xoshiro128** RNG),
   !> with optional live token streaming callback, stop sequence, and KV reuse.
+  !> When start_pos0 > 0, pass the tokens already in the cache as cached_ids.
+  !> Repetition penalties then see the same history as a run without the cache.
   subroutine ft_generate_sampled_ref(model, kv, ws, prompt_ids, max_new_tokens, &
                                      sampler, rng, gen_ids, status, stop_on_eos, &
                                      dump_unit, first_trace, use_opt, use_par, deterministic, &
-                                     start_pos0, stop_str, on_token, gen_stats, receipt)
+                                     start_pos0, stop_str, on_token, gen_stats, receipt, cached_ids)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
@@ -1315,6 +1321,7 @@ contains
     procedure(ft_token_cb_iface), optional :: on_token
     type(ft_gen_stats_t), intent(out), optional :: gen_stats
     type(ft_receipt_t), intent(inout), optional :: receipt
+    integer(int32), contiguous, intent(in), optional :: cached_ids(:)
     logical :: do_eos, do_stop, cancel_gen, is_eog
     integer :: n_prompt, p0, step, produced, pos0, hist_len, slen
     integer(int32) :: next_id
@@ -1345,6 +1352,12 @@ contains
     if (max_new_tokens < 0) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "max_new_tokens must be non-negative")
       return
+    end if
+    if (present(cached_ids)) then
+      if (size(cached_ids) /= p0) then
+        status = ft_status_err(FT_ERR_INVALID_ARG, "cached_ids must hold start_pos0 tokens")
+        return
+      end if
     end if
     if (p0 < 0 .or. int(p0, int64) + int(n_prompt, int64) + int(max_new_tokens, int64) > int(kv%n_ctx, int64)) then
       status = ft_status_err(FT_ERR_LIMIT, &
@@ -1379,9 +1392,11 @@ contains
     call ft_detok_stream_init(dstream, .false.)
     tail_acc = ""
     allocate (buf(max_new_tokens))
-    allocate (history(n_prompt + max_new_tokens))
-    history(1:n_prompt) = prompt_ids
     hist_len = n_prompt
+    if (present(cached_ids)) hist_len = p0 + n_prompt
+    allocate (history(hist_len + max_new_tokens))
+    if (present(cached_ids)) history(1:p0) = cached_ids
+    history(hist_len - n_prompt + 1:hist_len) = prompt_ids
     produced = 0
     t_first = t_prefill
     cancel_gen = .false.

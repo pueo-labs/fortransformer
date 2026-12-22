@@ -6,7 +6,7 @@
 !>   - Zero sockets, zero C, zero network calls, zero external dependencies
 module ft_a2a
   use, intrinsic :: iso_fortran_env, only: input_unit, output_unit, iostat_end, iostat_eor
-  use ft_kinds, only: int64, real32, real64
+  use ft_kinds, only: FT_VERSION, int64, real32, real64
   use ft_status, only: ft_status_t, ft_is_ok
   use ft_kv_cache, only: ft_kv_cache_t
   use ft_model, only: ft_model_t, ft_workspace_t
@@ -48,7 +48,7 @@ contains
 
     out = '{"protocolVersion":"0.3.0","name":"fortransformer",' // &
           '"description":"' // ft_json_escape(m_desc) // '",' // &
-          '"version":"1.0.0-rc6","transport":"stdio-jsonrpc-2.0",' // &
+          '"version":"' // FT_VERSION // '","transport":"stdio-jsonrpc-2.0",' // &
           '"capabilities":{"streaming":false,"pushNotifications":false,"stateTransitionHistory":true},' // &
           '"defaultInputModes":["text/plain","application/json"],' // &
           '"defaultOutputModes":["text/plain","application/json"],' // &
@@ -96,14 +96,15 @@ contains
   end subroutine extract_rpc_id
 
   !> Handle one JSON-RPC 2.0 A2A request (agent/card, tasks/send, message/send).
-  subroutine ft_a2a_handle_line(line, reply, has_model, use_par, model, kv, ws, use_opt)
+  subroutine ft_a2a_handle_line(line, reply, has_model, use_par, model, kv, ws, use_opt, allow_files)
     character(len=*), intent(in) :: line
     character(len=:), allocatable, intent(out) :: reply
     logical, intent(in) :: has_model, use_par
     type(ft_model_t), intent(in), optional :: model
     type(ft_kv_cache_t), intent(inout), optional :: kv
     type(ft_workspace_t), intent(inout), optional :: ws
-    logical, intent(in), optional :: use_opt
+    logical, intent(in), optional :: use_opt, allow_files
+    logical :: files
 
     character(len=:), allocatable :: s, method, tid, txt, skill, id_raw
     logical :: fm, ft, fx, fs, fid, m_ok, do_opt
@@ -117,6 +118,8 @@ contains
     real(real64) :: cval
 
     do_opt = .false.
+    files = .false.
+    if (present(allow_files)) files = allow_files
     if (present(use_opt)) do_opt = use_opt
     s = trim(adjustl(line))
     do while (len(s) > 0)
@@ -190,7 +193,7 @@ contains
         call ft_rng_seed(rng, 42_int64)
         if (skill == "blackboard_team") then
           call ft_team_run(model, kv, ws, txt, 2, 3, 128, sp, rng, tres, st, &
-                           no_think=.true., use_opt=do_opt, use_par=use_par)
+                           no_think=.true., use_opt=do_opt, use_par=use_par, allow_files=files)
           if (ft_is_ok(st)) then
             task%state = "completed"
             task%message_text = "Team verdict: " // tres%verdict
@@ -204,7 +207,7 @@ contains
         else
           call ft_context_init(ctx)
           call ft_agent_run(model, kv, ws, ctx, txt, 4, 128, sp, rng, ares, st, &
-                            no_think=.true., use_opt=do_opt, use_par=use_par)
+                            no_think=.true., use_opt=do_opt, use_par=use_par, allow_files=files)
           if (ft_is_ok(st)) then
             task%state = "completed"
             task%message_text = "Completed via Fortran ReAct agent."
@@ -264,12 +267,12 @@ contains
     end do
   end subroutine read_a2a_line
 
-  subroutine ft_a2a_serve_stdio(has_model, use_par, model, kv, ws, use_opt)
+  subroutine ft_a2a_serve_stdio(has_model, use_par, model, kv, ws, use_opt, allow_files)
     logical, intent(in) :: has_model, use_par
     type(ft_model_t), intent(in), optional :: model
     type(ft_kv_cache_t), intent(inout), optional :: kv
     type(ft_workspace_t), intent(inout), optional :: ws
-    logical, intent(in), optional :: use_opt
+    logical, intent(in), optional :: use_opt, allow_files
     integer, parameter :: A2A_MAX_LINE_BYTES = 1048576
     character(len=:), allocatable :: line, reply
     logical :: eof, too_long, do_opt
@@ -286,7 +289,7 @@ contains
       end if
       if (len_trim(line) == 0) cycle
       if (present(model) .and. present(kv) .and. present(ws)) then
-        call ft_a2a_handle_line(line, reply, has_model, use_par, model, kv, ws, use_opt=do_opt)
+        call ft_a2a_handle_line(line, reply, has_model, use_par, model, kv, ws, use_opt=do_opt, allow_files=allow_files)
       else
         call ft_a2a_handle_line(line, reply, .false., use_par, use_opt=do_opt)
       end if

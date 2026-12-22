@@ -5,11 +5,11 @@
 module ft_agent
   use, intrinsic :: iso_fortran_env, only: output_unit
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
-  use, intrinsic :: ieee_exceptions, only: ieee_status_type, ieee_get_status, ieee_set_status, &
-                                         ieee_support_halting, ieee_set_halting_mode, ieee_all
+  use, intrinsic :: ieee_exceptions, only: ieee_get_flag, ieee_set_flag, ieee_all
   use ft_kinds, only: int32, int64, real32, real64
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
                        FT_ERR_INVALID_ARG, FT_ERR_FORMAT, FT_ERR_LIMIT, FT_ERR_IO
+  use ft_utf8, only: ft_terminal_text
   use ft_gguf, only: ft_gguf_info_t, ft_gguf_inspect, ft_gguf_free, ft_gguf_get_string
   use ft_sha256, only: ft_sha256_file
   use ft_sci_tools, only: ft_sci_integrate_str, ft_sci_solve_str, ft_sci_fft_str, ft_sci_units_str
@@ -25,7 +25,7 @@ module ft_agent
   implicit none
   private
 
-  public :: FT_AGENT_MAX_MEM, FT_AGENT_MAX_STEPS, path_is_safe_relative
+  public :: FT_AGENT_MAX_MEM, FT_AGENT_MAX_STEPS, path_is_safe_relative, path_is_hidden
   public :: ft_mem_entry_t, ft_context_t, ft_tool_call_t, ft_agent_step_t, &
             ft_agent_result_t, ft_eval_case_t, ft_eval_suite_result_t
   public :: ft_calc_eval, ft_context_init, ft_context_add_msg, &
@@ -37,6 +37,7 @@ module ft_agent
 
   integer, parameter :: FT_AGENT_MAX_MEM   = 32
   integer, parameter :: FT_AGENT_MAX_STEPS = 16
+  real(real64), parameter :: LOG_HUGE = log(huge(1.0_real64))
   integer, parameter :: CALC_MAX_DEPTH     = 32
   integer(int64), parameter :: MAX_READ_TOOL_BYTES = 2048_int64
 
@@ -133,7 +134,7 @@ contains
     real(real64), intent(out) :: val
     type(ft_status_t), intent(out) :: status
     integer :: pos, n, i
-    type(ieee_status_type) :: caller_env
+    logical :: caller_flags(size(ieee_all))
 
     val = 0.0_real64
     pos = 1
@@ -143,13 +144,13 @@ contains
       return
     end if
     status = ft_status_ok()
-    ! Keep expression errors local, including when a host enables IEEE traps.
-    call ieee_get_status(caller_env)
-    do i = 1, size(ieee_all)
-      if (ieee_support_halting(ieee_all(i))) call ieee_set_halting_mode(ieee_all(i), .false.)
-    end do
+    ! Overflow is found before each operation, so this is safe when a host
+    ! enables IEEE traps. Flags raised here, such as inexact, do not leak.
+    call ieee_get_flag(ieee_all, caller_flags)
     call parse_expr(expr(1:n), pos, 0, val, status)
-    call ieee_set_status(caller_env)
+    do i = 1, size(ieee_all)
+      if (.not. caller_flags(i)) call ieee_set_flag(ieee_all(i), .false.)
+    end do
     if (.not. ft_is_ok(status)) return
     call skip_ws(expr(1:n), pos)
     if (pos <= n) then
@@ -161,14 +162,111 @@ contains
     end if
   end subroutine ft_calc_eval
 
-  subroutine check_calc_result(val, st)
-    real(real64), intent(inout) :: val
+  subroutine calc_overflow(val, st)
+    real(real64), intent(out) :: val
     type(ft_status_t), intent(inout) :: st
-    if (.not. ieee_is_finite(val)) then
-      st = ft_status_err(FT_ERR_LIMIT, "non-finite arithmetic result")
-      val = 0.0_real64
+    st = ft_status_err(FT_ERR_LIMIT, "non-finite arithmetic result")
+    val = 0.0_real64
+  end subroutine calc_overflow
+
+  !> a * b or a / b. The product of the fractions rounds like the full result,
+  !> so its exponent tells exactly whether the result fits.
+  subroutine scale_by(val, rhs, divide, st)
+    real(real64), intent(inout) :: val
+    real(real64), intent(in) :: rhs
+    logical, intent(in) :: divide
+    type(ft_status_t), intent(inout) :: st
+    real(real64) :: f
+    integer :: e
+
+    if (divide) then
+      f = fraction(val) / fraction(rhs)
+      e = exponent(val) - exponent(rhs)
+    else
+      f = fraction(val) * fraction(rhs)
+      e = exponent(val) + exponent(rhs)
     end if
-  end subroutine check_calc_result
+    if (abs(f) > 0.0_real64 .and. exponent(f) + e > maxexponent(f)) then
+      call calc_overflow(val, st)
+    else if (divide) then
+      val = val / rhs
+    else
+      val = val * rhs
+    end if
+  end subroutine scale_by
+
+  subroutine raise_to(val, expo, st)
+    real(real64), intent(inout) :: val
+    real(real64), intent(in) :: expo
+    type(ft_status_t), intent(inout) :: st
+    real(real64) :: power, log_size
+    logical :: negative
+
+    power = expo
+    negative = val < 0.0_real64
+    if (negative) then
+      if (abs(expo - anint(expo)) > 1.0e-12_real64 .or. abs(expo) > 1.0e9_real64) then
+        st = ft_status_err(FT_ERR_LIMIT, "negative base with fractional or huge exponent")
+        return
+      end if
+      power = anint(expo)
+      negative = modulo(power, 2.0_real64) > 0.5_real64
+      val = abs(val)
+    else if (val <= 0.0_real64) then
+      if (expo < 0.0_real64) st = ft_status_err(FT_ERR_LIMIT, "zero raised to negative power")
+      if (expo < 0.0_real64) return
+    end if
+    if (val > 0.0_real64) then
+      log_size = log(val)
+      if (abs(log_size) > 0.0_real64 .and. (log_size > 0.0_real64 .eqv. power > 0.0_real64)) then
+        ! The margin covers rounding in the logarithm and the division. It also refuses
+        ! finite powers within about one part in 1e12 of the largest real64.
+        if (abs(power) >= LOG_HUGE / abs(log_size) * (1.0_real64 - 4.0_real64 * epsilon(val))) then
+          call calc_overflow(val, st)
+          return
+        end if
+      end if
+    end if
+    val = val ** power
+    if (negative) val = -val
+  end subroutine raise_to
+
+  !> True when an unsigned decimal literal is too large for real64.
+  pure logical function literal_too_large(s) result(yes)
+    character(len=*), intent(in) :: s
+    ! Halfway from the largest real64 to the next power of two. This and above round to infinity.
+    character(len=*), parameter :: LIMIT = "179769313486231580793728971405"
+    character(len=len(LIMIT)) :: digits
+    integer(int64) :: power, ten
+    integer :: i, n
+    logical :: point, below
+
+    digits = repeat("0", len(digits))
+    n = 0
+    power = 0
+    point = .false.
+    do i = 1, len(s)
+      if (s(i:i) == '.') then
+        point = .true.
+      else if (.not. is_digit(s(i:i))) then
+        exit
+      else if (n > 0 .or. s(i:i) /= '0') then
+        n = n + 1
+        if (n <= len(digits)) digits(n:n) = s(i:i)
+        if (.not. point) power = power + 1
+      else if (point) then
+        power = power - 1
+      end if
+    end do
+    ten = 0
+    below = .false.
+    do i = i + 1, len(s)
+      if (s(i:i) == '-') below = .true.
+      if (is_digit(s(i:i))) ten = min(ten * 10 + iachar(s(i:i)) - iachar('0'), 100000000_int64)
+    end do
+    power = power + merge(-ten, ten, below)
+    yes = n > 0 .and. (power > 309 .or. (power == 309 .and. digits >= LIMIT))
+  end function literal_too_large
 
   pure subroutine skip_ws(s, pos)
     character(len=*), intent(in) :: s
@@ -204,12 +302,12 @@ contains
       pos = pos + 1
       call parse_term(s, pos, depth + 1, rhs, st)
       if (.not. ft_is_ok(st)) return
-      if (op == '+') then
-        val = val + rhs
+      if (op == '-') rhs = -rhs
+      if (abs(0.5_real64 * val + 0.5_real64 * rhs) > 0.5_real64 * huge(val)) then
+        call calc_overflow(val, st)
       else
-        val = val - rhs
+        val = val + rhs
       end if
-      call check_calc_result(val, st)
       if (.not. ft_is_ok(st)) return
     end do
   end subroutine parse_expr
@@ -241,16 +339,13 @@ contains
       pos = pos + 1
       call parse_unary(s, pos, depth + 1, rhs, st)
       if (.not. ft_is_ok(st)) return
-      if (op == '*') then
-        val = val * rhs
-      else
+      if (op == '/') then
         if (abs(rhs) <= tiny(1.0_real64)) then
           st = ft_status_err(FT_ERR_LIMIT, "division by zero")
           return
         end if
-        val = val / rhs
       end if
-      call check_calc_result(val, st)
+      call scale_by(val, rhs, op == '/', st)
       if (.not. ft_is_ok(st)) return
     end do
   end subroutine parse_term
@@ -276,39 +371,16 @@ contains
         pos = pos + 1
         call parse_unary(s, pos, depth + 1, expo, st)
         if (.not. ft_is_ok(st)) return
-        if (val < 0.0_real64) then
-          if (abs(expo - anint(expo)) > 1.0e-12_real64 .or. abs(expo) > 1.0e9_real64) then
-            st = ft_status_err(FT_ERR_LIMIT, "negative base with fractional or huge exponent")
-            return
-          end if
-          val = val ** int(anint(expo), int64)
-        else if (abs(val) <= 0.0_real64 .and. expo < 0.0_real64) then
-          st = ft_status_err(FT_ERR_LIMIT, "zero raised to negative power")
-          return
-        else
-          val = val ** expo
-        end if
+        call raise_to(val, expo, st)
       else if (pos + 1 <= len(s)) then
         if (s(pos:pos + 1) == '**') then
           pos = pos + 2
           call parse_unary(s, pos, depth + 1, expo, st)
           if (.not. ft_is_ok(st)) return
-          if (val < 0.0_real64) then
-            if (abs(expo - anint(expo)) > 1.0e-12_real64 .or. abs(expo) > 1.0e9_real64) then
-              st = ft_status_err(FT_ERR_LIMIT, "negative base with fractional or huge exponent")
-              return
-            end if
-            val = val ** int(anint(expo), int64)
-          else if (abs(val) <= 0.0_real64 .and. expo < 0.0_real64) then
-            st = ft_status_err(FT_ERR_LIMIT, "zero raised to negative power")
-            return
-          else
-            val = val ** expo
-          end if
+          call raise_to(val, expo, st)
         end if
       end if
     end if
-    call check_calc_result(val, st)
   end subroutine parse_power
 
   recursive subroutine parse_unary(s, pos, depth, val, st)
@@ -458,6 +530,9 @@ contains
         case ("abs")
           val = abs(arg_v)
         case ("exp")
+          if (arg_v > LOG_HUGE) then
+            call calc_overflow(val, st); return
+          end if
           val = exp(arg_v)
         case ("log", "ln")
           if (arg_v <= 0.0_real64) then
@@ -484,7 +559,6 @@ contains
         case default
           st = ft_status_err(FT_ERR_FORMAT, "unknown math function: " // ident)
         end select
-        if (ft_is_ok(st)) call check_calc_result(val, st)
         return
       else
         select case (ident)
@@ -521,12 +595,12 @@ contains
       st = ft_status_err(FT_ERR_FORMAT, "expected number or '('")
       return
     end if
-    read (s(start_p:pos - 1), *, iostat=ios) val
-    if (ios /= 0) then
-      st = ft_status_err(FT_ERR_FORMAT, "malformed number: " // s(start_p:pos - 1))
-    else
-      call check_calc_result(val, st)
+    if (literal_too_large(s(start_p:pos - 1))) then
+      call calc_overflow(val, st)
+      return
     end if
+    read (s(start_p:pos - 1), *, iostat=ios) val
+    if (ios /= 0) st = ft_status_err(FT_ERR_FORMAT, "malformed number: " // s(start_p:pos - 1))
   end subroutine parse_primary
 
   !===========================================================================
@@ -843,9 +917,9 @@ contains
       if (seg_e < seg_s) return
       seg_l = to_lower_ascii(trimmed(seg_s:seg_e))
       dot_p = index(seg_l, ".")
-      if (dot_p > 1) seg_l = seg_l(1:dot_p - 1)
+      if (dot_p > 1) seg_l = trim(seg_l(1:dot_p - 1))
       if (seg_l == "con" .or. seg_l == "prn" .or. seg_l == "aux" .or. seg_l == "nul" .or. &
-          seg_l == "com1" .or. seg_l == "com2" .or. seg_l == "com3" .or. &
+          seg_l == "conin$" .or. seg_l == "conout$" .or. seg_l == "com1" .or. seg_l == "com2" .or. seg_l == "com3" .or. &
           seg_l == "com4" .or. seg_l == "com5" .or. seg_l == "com6" .or. &
           seg_l == "com7" .or. seg_l == "com8" .or. seg_l == "com9" .or. &
           seg_l == "lpt1" .or. seg_l == "lpt2" .or. seg_l == "lpt3" .or. &
@@ -855,6 +929,21 @@ contains
     end do
     path_is_safe_relative = .true.
   end function path_is_safe_relative
+
+  !> Names that start with a dot hold keys and settings more often than notes.
+  pure logical function path_is_hidden(p) result(yes)
+    character(len=*), intent(in) :: p
+    integer :: i
+
+    yes = .false.
+    if (len_trim(p) == 0) return
+    ! Windows can open .env by a short name such as ENV~1.
+    do i = 1, len(p) - 1
+      if (p(i:i) == "~" .and. is_digit(p(i+1:i+1))) yes = .true.
+    end do
+    if (p(1:1) == ".") yes = index(p, "./") /= 1
+    if (index(p, "/.") > 0) yes = .true.
+  end function path_is_hidden
 
   !> Execute a parsed tool call inside the pure-Fortran sandbox.
   subroutine ft_agent_exec_tool(call_in, ctx, tok, result_text, ok, allow_files)
@@ -965,6 +1054,10 @@ contains
         result_text = "error: read_file only permits safe relative paths without '..'"
         return
       end if
+      if (path_is_hidden(call_in%arg_path)) then
+        result_text = "error: read_file does not open names that start with a dot, or short names such as A~1"
+        return
+      end if
       open (newunit=u, file=trim(call_in%arg_path), access="stream", form="unformatted", &
             status="old", action="read", iostat=ios)
       if (ios /= 0) then
@@ -995,6 +1088,10 @@ contains
     case ("model_info")
       if (.not. path_is_safe_relative(call_in%arg_path)) then
         result_text = "error: model_info only permits safe relative paths without '..'"
+        return
+      end if
+      if (path_is_hidden(call_in%arg_path)) then
+        result_text = "error: model_info does not open hidden names"
         return
       end if
       call ft_gguf_inspect(trim(call_in%arg_path), ginfo, st)
@@ -1102,12 +1199,12 @@ contains
       if (present(on_token)) then
         call ft_generate_sampled_ref(model, kv, ws, delta_ids, max_step_tokens, sp, rng, gen_ids, &
                                      status, use_opt=do_opt, use_par=do_par, deterministic=do_det, &
-                                     start_pos0=start_p0, stop_str="</tool_call>", &
+                                     start_pos0=start_p0, cached_ids=prompt_ids(:start_p0), stop_str="</tool_call>", &
                                      on_token=on_token, gen_stats=gstats)
       else
         call ft_generate_sampled_ref(model, kv, ws, delta_ids, max_step_tokens, sp, rng, gen_ids, &
                                      status, use_opt=do_opt, use_par=do_par, deterministic=do_det, &
-                                     start_pos0=start_p0, stop_str="</tool_call>", &
+                                     start_pos0=start_p0, cached_ids=prompt_ids(:start_p0), stop_str="</tool_call>", &
                                      gen_stats=gstats)
       end if
       deallocate (delta_ids)
@@ -1300,10 +1397,10 @@ contains
         "] prompt=", res%steps(i)%prompt_tokens, " (cached=", res%steps(i)%cached_tokens, &
         ") gen=", res%steps(i)%generated_tokens, ""
       if (res%steps(i)%called_tool) then
-        write (u, '(a,a,a,l1,a,a)') "    tool_call  ", trim(res%steps(i)%tool_name), &
-          "  ok=", res%steps(i)%tool_ok, "  -> ", trim(res%steps(i)%tool_output)
+        write (u, '(a,a,a,l1,a,a)') "    tool_call  ", ft_terminal_text(trim(res%steps(i)%tool_name)), &
+          "  ok=", res%steps(i)%tool_ok, "  -> ", ft_terminal_text(trim(res%steps(i)%tool_output))
       else
-        write (u, '(a,a)') "    final      ", trim(res%steps(i)%model_text)
+        write (u, '(a,a)') "    final      ", ft_terminal_text(trim(res%steps(i)%model_text))
       end if
     end do
     write (u, '(a)') repeat("=", 78)

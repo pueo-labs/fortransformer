@@ -34,6 +34,10 @@ downloaded bytes. They have no detached signature.
 - `fortransformer-runtime-sources.tar.gz` (GCC runtime source and notices plus the Debian glibc source package for Linux)
 - `SHA256SUMS.txt` (SHA-256 digests for all three binaries and both archives)
 
+From 1.6.0, GitHub also keeps a signed record of the commit and workflow run
+that built each file. Check one with
+`gh attestation verify FILE --repo pueo-labs/fortransformer`.
+
 The Linux build is static. macOS uses system libraries and static compiler
 runtimes. Windows uses the UCRT64 build and Windows system DLLs. Match the
 CPU architecture before running. The binaries include GNU runtime code.

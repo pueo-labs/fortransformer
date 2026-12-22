@@ -5,7 +5,7 @@
 !> Compatible with MCP stdio hosts (VS Code/Cline, Goose, OpenHands, desktop clients).
 module ft_mcp
   use, intrinsic :: iso_fortran_env, only: input_unit, output_unit, iostat_end, iostat_eor
-  use ft_kinds, only: int32, int64, real32, real64
+  use ft_kinds, only: FT_VERSION, int32, int64, real32, real64
   use ft_status, only: ft_status_t, ft_status_ok, ft_is_ok
   use ft_gguf, only: ft_gguf_info_t, ft_gguf_inspect, ft_gguf_free, ft_gguf_get_string
   use ft_sha256, only: ft_compiler_version_str, ft_sha256_file
@@ -19,7 +19,7 @@ module ft_mcp
   use ft_forward, only: ft_gen_stats_t, ft_prefill_ref, ft_generate_sampled_ref
   use ft_eval, only: ft_prob_summary_t, ft_eval_probs, ft_json_escape, ft_json_real64, &
                      ft_json_extract_string, ft_json_extract_id
-  use ft_agent, only: ft_context_t, ft_agent_result_t, ft_calc_eval, &
+  use ft_agent, only: path_is_safe_relative, path_is_hidden, ft_context_t, ft_agent_result_t, ft_calc_eval, &
                       ft_context_init, ft_agent_run
   use ft_team, only: ft_team_result_t, ft_team_run, ft_team_format_json
   implicit none
@@ -28,7 +28,6 @@ module ft_mcp
   public :: ft_mcp_server_t, ft_mcp_handle_line, ft_mcp_serve_stdio
 
   character(len=*), parameter :: MCP_PROTO_VER  = "2025-03-26"
-  character(len=*), parameter :: MCP_SERVER_VER = "0.2.0"
 
   type :: ft_mcp_server_t
     logical :: has_model = .false.
@@ -36,6 +35,7 @@ module ft_mcp
     logical :: use_par = .false.
     logical :: no_think = .true.
     integer :: max_tokens = 128
+    logical :: allow_files = .false. !! let the model read files under the working directory
   end type ft_mcp_server_t
 
 contains
@@ -86,50 +86,6 @@ contains
       out = '{"content":[{"type":"text","text":"' // ft_json_escape(text) // '"}],"isError":false}'
     end if
   end function mcp_tool_result
-
-  pure logical function safe_rel_path(p)
-    character(len=*), intent(in) :: p
-    character(len=:), allocatable :: trimmed, seg_l
-    integer :: i, c, n, seg_s, seg_e, dot_p
-    safe_rel_path = .false.
-    n = len_trim(p)
-    if (n == 0) return
-    if (p(1:1) == ' ' .or. p(1:1) == char(9)) return
-    trimmed = p(1:n)
-    if (index(trimmed, "..") > 0 .or. index(trimmed, "\") > 0 .or. index(trimmed, ":") > 0) return
-    if (trimmed(1:1) == "/" .or. trimmed(1:1) == "~") return
-    if (trimmed(n:n) == "/" .or. index(trimmed, "//") > 0) return
-    do i = 1, n
-      c = iachar(trimmed(i:i))
-      if (c < 32 .or. c == 127) return
-    end do
-    seg_s = 1
-    do while (seg_s <= n)
-      seg_e = index(trimmed(seg_s:n), "/")
-      if (seg_e > 0) then
-        seg_e = seg_s + seg_e - 2
-      else
-        seg_e = n
-      end if
-      if (seg_e < seg_s) return
-      seg_l = trimmed(seg_s:seg_e)
-      do i = 1, len(seg_l)
-        c = iachar(seg_l(i:i))
-        if (c >= 65 .and. c <= 90) seg_l(i:i) = achar(c + 32)
-      end do
-      dot_p = index(seg_l, ".")
-      if (dot_p > 1) seg_l = seg_l(1:dot_p - 1)
-      if (seg_l == "con" .or. seg_l == "prn" .or. seg_l == "aux" .or. seg_l == "nul" .or. &
-          seg_l == "com1" .or. seg_l == "com2" .or. seg_l == "com3" .or. &
-          seg_l == "com4" .or. seg_l == "com5" .or. seg_l == "com6" .or. &
-          seg_l == "com7" .or. seg_l == "com8" .or. seg_l == "com9" .or. &
-          seg_l == "lpt1" .or. seg_l == "lpt2" .or. seg_l == "lpt3" .or. &
-          seg_l == "lpt4" .or. seg_l == "lpt5" .or. seg_l == "lpt6" .or. &
-          seg_l == "lpt7" .or. seg_l == "lpt8" .or. seg_l == "lpt9") return
-      seg_s = seg_e + 2
-    end do
-    safe_rel_path = .true.
-  end function safe_rel_path
 
   pure function tools_list_json() result(out)
     character(len=:), allocatable :: out
@@ -238,7 +194,7 @@ contains
         reply = mcp_ok_envelope(id_raw, &
           '{"protocolVersion":"' // ft_json_escape(neg_ver) // &
           '","capabilities":{"tools":{},"resources":{},"prompts":{}},' // &
-          '"serverInfo":{"name":"fortransformer","version":"' // MCP_SERVER_VER // '"}}')
+          '"serverInfo":{"name":"fortransformer","version":"' // FT_VERSION // '"}}')
       end block
 
     case ("prompts/list")
@@ -396,9 +352,9 @@ contains
 
       case ("gguf_info")
         call extract_json_str(s, "path", arg_path, fnd)
-        if (.not. fnd .or. .not. safe_rel_path(arg_path)) then
+        if (.not. fnd .or. .not. path_is_safe_relative(arg_path) .or. path_is_hidden(arg_path)) then
           reply = mcp_ok_envelope(id_raw, mcp_tool_result( &
-            "error: gguf_info requires a safe relative path without '..'", .true.))
+            "error: gguf_info requires a safe relative path without '..' or hidden names", .true.))
           return
         end if
         call ft_gguf_inspect(trim(arg_path), ginfo, st)
@@ -513,7 +469,8 @@ contains
         sp = ft_sampler_default()
         call ft_rng_seed(rng, 42_int64)
         call ft_agent_run(model, kv, ws, ctx, arg_goal, 4, srv%max_tokens, sp, rng, ares, st, &
-                          no_think=srv%no_think, use_opt=srv%use_opt, use_par=srv%use_par)
+                          no_think=srv%no_think, use_opt=srv%use_opt, use_par=srv%use_par, &
+                          allow_files=srv%allow_files)
         if (.not. ft_is_ok(st)) then
           reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
         else
@@ -533,7 +490,8 @@ contains
         sp = ft_sampler_default()
         call ft_rng_seed(rng, 42_int64)
         call ft_team_run(model, kv, ws, arg_goal, 2, 3, srv%max_tokens, sp, rng, tres, st, &
-                         no_think=srv%no_think, use_opt=srv%use_opt, use_par=srv%use_par)
+                         no_think=srv%no_think, use_opt=srv%use_opt, use_par=srv%use_par, &
+                          allow_files=srv%allow_files)
         if (.not. ft_is_ok(st)) then
           reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
         else

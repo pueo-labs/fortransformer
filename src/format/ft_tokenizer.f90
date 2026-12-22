@@ -958,26 +958,43 @@ contains
     end do
   end subroutine match_special_at
 
+  !> Longest first, equal lengths in file order. A file can hold many of these.
   pure subroutine sort_specials_by_len_desc(ids, offsets)
     integer(int32), intent(inout) :: ids(:)
     integer(int64), intent(in) :: offsets(:)
-    integer :: i, j, n
-    integer(int32) :: key_id
-    integer(int64) :: key_len, cur_len
+    integer(int32), allocatable :: work(:)
+    integer :: n, width, lo, mid, hi, a, b, k
+    logical :: left
 
     n = size(ids)
-    do i = 2, n
-      key_id = ids(i)
-      key_len = offsets(int(key_id, int64) + 2_int64) - offsets(int(key_id, int64) + 1_int64)
-      j = i - 1
-      do while (j >= 1)
-        cur_len = offsets(int(ids(j), int64) + 2_int64) - offsets(int(ids(j), int64) + 1_int64)
-        if (cur_len >= key_len) exit
-        ids(j + 1) = ids(j)
-        j = j - 1
+    allocate (work(n))
+    width = 1
+    do while (width < n)
+      do lo = 1, n, 2 * width
+        mid = min(lo + width, n + 1)
+        hi = min(lo + 2 * width, n + 1)
+        a = lo
+        b = mid
+        do k = lo, hi - 1
+          left = b >= hi
+          if (.not. left .and. a < mid) left = piece_len(ids(a)) >= piece_len(ids(b))
+          if (left) then
+            work(k) = ids(a)
+            a = a + 1
+          else
+            work(k) = ids(b)
+            b = b + 1
+          end if
+        end do
       end do
-      ids(j + 1) = key_id
+      ids = work
+      width = 2 * width
     end do
+  contains
+    pure integer(int64) function piece_len(id)
+      integer(int32), intent(in) :: id
+      piece_len = offsets(int(id, int64) + 2_int64) - offsets(int(id, int64) + 1_int64)
+    end function piece_len
   end subroutine sort_specials_by_len_desc
 
   subroutine append_id(buf, n, cap, id0)
