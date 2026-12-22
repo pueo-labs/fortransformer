@@ -219,7 +219,8 @@ contains
     if (val > 0.0_real64) then
       log_size = log(val)
       if (abs(log_size) > 0.0_real64 .and. (log_size > 0.0_real64 .eqv. power > 0.0_real64)) then
-        ! The margin covers rounding in the logarithm and the division.
+        ! The margin covers rounding in the logarithm and the division. It also refuses
+        ! finite powers within about one part in 1e12 of the largest real64.
         if (abs(power) >= LOG_HUGE / abs(log_size) * (1.0_real64 - 4.0_real64 * epsilon(val))) then
           call calc_overflow(val, st)
           return
@@ -233,8 +234,9 @@ contains
   !> True when an unsigned decimal literal is too large for real64.
   pure logical function literal_too_large(s) result(yes)
     character(len=*), intent(in) :: s
-    character(len=*), parameter :: LARGEST = "17976931348623157"
-    character(len=len(LARGEST)) :: digits
+    ! Halfway from the largest real64 to the next power of two. This and above round to infinity.
+    character(len=*), parameter :: LIMIT = "179769313486231580793728971405"
+    character(len=len(LIMIT)) :: digits
     integer(int64) :: power, ten
     integer :: i, n
     logical :: point, below
@@ -263,7 +265,7 @@ contains
       if (is_digit(s(i:i))) ten = min(ten * 10 + iachar(s(i:i)) - iachar('0'), 100000000_int64)
     end do
     power = power + merge(-ten, ten, below)
-    yes = n > 0 .and. (power > 309 .or. (power == 309 .and. digits > LARGEST))
+    yes = n > 0 .and. (power > 309 .or. (power == 309 .and. digits >= LIMIT))
   end function literal_too_large
 
   pure subroutine skip_ws(s, pos)

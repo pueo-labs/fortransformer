@@ -177,13 +177,14 @@ contains
 
   !> Overflow is predicted, so check both sides of the limit for every operation.
   subroutine calc_edges()
-    character(len=26), parameter :: over(16) = [character(len=26) :: &
+    character(len=26), parameter :: over(17) = [character(len=26) :: &
       "1.7976931348623157e308*1.1", "1e308+1e308", "0-1e308-1e308", "1e308/0.1", "2^1024", "10^309", &
       "(-10)^309", "0.1^(-309)", "1e200^1e300", "exp(710)", "1.8e308", "0.00018e312", &
-      "2**1024", "2^1023*2", "atan(2^1024)", "1/(-2)^1025"]
-    character(len=26), parameter :: fits(12) = [character(len=26) :: &
+      "2**1024", "2^1023*2", "atan(2^1024)", "1/(-2)^1025", "1.7976931348623158080e308"]
+    character(len=26), parameter :: fits(14) = [character(len=26) :: &
       "1.7976931348623157e308", "2^1023*1.9999", "9e307+8e307", "1e308-1e308+1", "1e300/1e-8", &
-      "(-10)^(-309)+1", "exp(709.7)", "0*1e308", "1e-400+1", "(-1e200)^(-2)+1", "1^1e300", "0.5^2000+1"]
+      "(-10)^(-309)+1", "exp(709.7)", "0*1e308", "1e-400+1", "(-1e200)^(-2)+1", "1^1e300", "0.5^2000+1", &
+      "1.7976931348623158e308", "1.79769313486231580793e308"]
     real(real64) :: v
     type(ft_status_t) :: st
     integer :: i
