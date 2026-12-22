@@ -46,6 +46,7 @@ program main
                             ft_print_agent_report, ft_print_eval_suite_report, &
                             ft_choice_result_t, ft_generate_choices_constrained, &
                             ft_generate_json_constrained, ft_generate_namelist_constrained, &
+                            ft_schema_t, ft_schema_compile, ft_generate_schema_constrained, &
                             ft_team_result_t, ft_team_run, ft_print_team_report, &
                             ft_team_format_json, ft_team_save_trace_md, &
                             ft_mcp_server_t, ft_mcp_serve_stdio, &
@@ -672,7 +673,8 @@ contains
     character(len=:), allocatable :: p1, p2, detok_gen, detok_all, stop_seq
     character(len=:), allocatable :: receipt_path
     character(len=:), allocatable :: save_kv_path, load_kv_path, kv_dir_path, draft_path
-    character(len=:), allocatable :: choices_csv, constrained_json, bias_csv
+    character(len=:), allocatable :: choices_csv, constrained_json, bias_csv, schema_path
+    type(ft_schema_t) :: schema
     character(len=64) :: model_sha
     logical :: has_draft, has_lookup, json_mode, has_choices, json_obj_mode, nml_mode, has_kv_dir, did_stream
     integer :: draft_k, lookup_n, lookup_k, yarn_orig_override
@@ -722,7 +724,7 @@ contains
     allocate (character(len=0) :: stop_seq, draft_path, choices_csv, constrained_json, kv_dir_path, bias_csv)
     chat_fmt = 0
     kv_mode = FT_KV_F32
-    max_new = 16
+    max_new = -1
     seed = 42_int64
     sp = ft_sampler_default()
     idx = 2
@@ -754,6 +756,10 @@ contains
         json_obj_mode = .true.; idx = idx + 1
       else if (a == "--namelist") then
         nml_mode = .true.; idx = idx + 1
+      else if (a == "--schema") then
+        if (idx + 1 > total_args) call fail_usage("--schema requires a file", "run")
+        call get_arg_alloc(idx + 1, schema_path)
+        idx = idx + 2
       else if (a == "--kv-dir") then
         if (idx + 1 > total_args) call print_usage_and_fail()
         call get_arg_alloc(idx + 1, kv_dir_path)
@@ -1004,8 +1010,17 @@ contains
       end if
     end if
 
+    if (allocated(schema_path)) then
+      if (has_choices .or. json_obj_mode .or. has_draft .or. has_lookup) then
+        call fail_usage("--schema cannot be combined with another output mode or a draft", "run")
+      end if
+      call load_schema(schema_path, nml_mode, schema)
+    end if
+    if (max_new < 0) max_new = merge(256, 16, json_obj_mode .or. nml_mode .or. allocated(schema_path))
+
     if (allocated(receipt_path)) then
       if (has_draft .or. has_lookup .or. has_choices .or. json_obj_mode .or. nml_mode .or. dump_ops .or. &
+          allocated(schema_path) .or. &
           has_load_kv .or. has_kv_dir .or. yarn_scale_override > 0.0_real32 .or. yarn_orig_override > 0) then
         call fail_usage("--receipt records plain generation from an empty cache only", "run")
       end if
@@ -1169,16 +1184,24 @@ contains
       end block
       call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(model)
       return
+    else if (allocated(schema_path)) then
+      call ft_generate_schema_constrained(model, kv, ws, prompt_ids, max_new, sp, rng, schema, &
+                                          gen_ids, constrained_json, st, &
+                                          use_opt=use_opt, use_par=use_par, &
+                                          deterministic=det_mode, gen_stats=gstats)
+      call show_partial(constrained_json, st)
     else if (json_obj_mode) then
       call ft_generate_json_constrained(model, kv, ws, prompt_ids, max_new, sp, rng, &
                                         gen_ids, constrained_json, st, &
                                         use_opt=use_opt, use_par=use_par, &
                                         deterministic=det_mode, gen_stats=gstats)
+      call show_partial(constrained_json, st)
     else if (nml_mode) then
       call ft_generate_namelist_constrained(model, kv, ws, prompt_ids, max_new, sp, rng, &
                                             gen_ids, constrained_json, st, &
                                             use_opt=use_opt, use_par=use_par, &
                                             deterministic=det_mode, gen_stats=gstats)
+      call show_partial(constrained_json, st)
     else if (has_lookup) then
       did_stream = (stream_mode .or. (.not. plain_mode .and. .not. json_mode))
       if (did_stream) then
@@ -1376,7 +1399,8 @@ contains
     logical :: quiet_mode, json_mode, json_obj_mode, namelist_mode, has_choices
     logical :: use_color, no_color_opt, has_env_m
     character(len=:), allocatable :: a, val_s, model_path, prompt_text, sys_msg
-    character(len=:), allocatable :: choices_csv, detok_gen, stop_seq, path_lbl
+    character(len=:), allocatable :: choices_csv, detok_gen, stop_seq, path_lbl, schema_path
+    type(ft_schema_t) :: schema
     character(len=160) :: footer_buf
     type(ft_model_t) :: model
     type(ft_kv_cache_t) :: kv
@@ -1441,6 +1465,10 @@ contains
           json_obj_mode = .true.; idx = idx + 1
         else if (a == "--namelist") then
           namelist_mode = .true.; idx = idx + 1
+        else if (a == "--schema") then
+          if (idx + 1 > total_args) call fail_usage("--schema requires a file", "ask")
+          call get_arg_alloc(idx + 1, schema_path)
+          idx = idx + 2
         else if (a == "--quiet" .or. a == "-q") then
           quiet_mode = .true.; idx = idx + 1
         else if (a == "--no-color") then
@@ -1540,6 +1568,13 @@ contains
       end if
     end if
 
+    if (allocated(schema_path)) then
+      if (has_choices .or. json_obj_mode) then
+        call fail_usage("--schema cannot be combined with --choices or --json-object", "ask")
+      end if
+      call load_schema(schema_path, namelist_mode, schema)
+    end if
+
     use_color = ft_ui_color_enabled(no_color_opt .or. json_mode .or. quiet_mode)
 
     call ft_model_load(model_path, model, st)
@@ -1629,23 +1664,26 @@ contains
           write (output_unit, '(a)') ft_ui_dim(trim(footer_buf), use_color)
         end if
       end if
-    else if (json_obj_mode) then
-      call ft_generate_json_constrained(model, kv, ws, prompt_ids, max_new, sp, rng, &
-                                        gen_ids, detok_gen, st, &
-                                        use_opt=use_opt, use_par=use_par, &
-                                        deterministic=det_mode, gen_stats=gstats)
-      if (.not. ft_is_ok(st)) then
-        call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(model)
-        call fail_status(st)
-      end if
-      write (output_unit, '(a)') detok_gen
-    else if (namelist_mode) then
-      call ft_generate_namelist_constrained(model, kv, ws, prompt_ids, max_new, sp, rng, &
+    else if (allocated(schema_path) .or. json_obj_mode .or. namelist_mode) then
+      if (allocated(schema_path)) then
+        call ft_generate_schema_constrained(model, kv, ws, prompt_ids, max_new, sp, rng, schema, &
                                             gen_ids, detok_gen, st, &
                                             use_opt=use_opt, use_par=use_par, &
                                             deterministic=det_mode, gen_stats=gstats)
+      else if (json_obj_mode) then
+        call ft_generate_json_constrained(model, kv, ws, prompt_ids, max_new, sp, rng, &
+                                          gen_ids, detok_gen, st, &
+                                          use_opt=use_opt, use_par=use_par, &
+                                          deterministic=det_mode, gen_stats=gstats)
+      else
+        call ft_generate_namelist_constrained(model, kv, ws, prompt_ids, max_new, sp, rng, &
+                                              gen_ids, detok_gen, st, &
+                                              use_opt=use_opt, use_par=use_par, &
+                                              deterministic=det_mode, gen_stats=gstats)
+      end if
       if (.not. ft_is_ok(st)) then
         call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(model)
+        call show_partial(detok_gen, st)
         call fail_status(st)
       end if
       write (output_unit, '(a)') detok_gen
@@ -4304,6 +4342,28 @@ contains
     end do
   end subroutine parse_logit_bias_csv
 
+  subroutine load_schema(path, namelist, schema)
+    character(len=*), intent(in) :: path
+    logical, intent(in) :: namelist
+    type(ft_schema_t), intent(out) :: schema
+    character(len=:), allocatable :: text
+    type(ft_status_t) :: st
+
+    call read_entire_file(path, text, st)
+    if (ft_is_ok(st)) call ft_schema_compile(text, schema, st, namelist=namelist)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+  end subroutine load_schema
+
+  !> Keep unfinished constrained text off standard output, where a program
+  !> could take it for a complete result.
+  subroutine show_partial(text, st)
+    character(len=*), intent(in) :: text
+    type(ft_status_t), intent(in) :: st
+
+    if (ft_is_ok(st) .or. len(text) == 0) return
+    write (error_unit, '(a,a)') "incomplete output: ", text
+  end subroutine show_partial
+
   subroutine read_entire_file(path, text, st)
     character(len=*), intent(in) :: path
     character(len=:), allocatable, intent(out) :: text
@@ -4458,7 +4518,8 @@ contains
     print '(a)', ""
     print '(a)', ft_ui_bold("Chat & Generation:", cli_color)
     print '(a)', "  fortransformer ask [--raw] [--no-think] [--system MSG] [--temp T] [--max-tokens N]"
-    print '(a)', "                     [--choices A,B,C | --json-object | --namelist] [--json] [--quiet]"
+    print '(a)', "                     [--choices A,B,C | --json-object | --schema FILE | --namelist]"
+    print '(a)', "                     [--json] [--quiet]"
     print '(a)', "                     [--kv-f16|--kv-q8] [--ref|--opt|--par] [--no-color] [model.gguf] <prompt>"
     print '(a)', "  fortransformer chat [--chat auto|chatml|llama3] [--system MSG] [--no-think] [--ctx C]"
     print '(a)', "                      [--max-tokens N] [--temp T] [--kv-f16|--kv-q8] [--ref|--opt|--par]"
@@ -4468,7 +4529,8 @@ contains
     print '(a)', "                     [--dry-multiplier M] [--xtc-prob P] [--top-n-sigma N] [--typical-p P]"
     print '(a)', "                     [--mirostat-tau T] [--mirostat-eta E] [--logit-bias ID:V]"
     print '(a)', "                     [--yarn-scale S] [--yarn-orig-ctx N] [--seed S] [--gumbel]"
-    print '(a)', "                     [--draft M] [--lookup] [--choices A,B,C] [--json-object] [--namelist]"
+    print '(a)', "                     [--draft M] [--lookup] [--choices A,B,C] [--json-object] [--schema FILE]"
+    print '(a)', "                     [--namelist]"
     print '(a)', "                     [--chat auto|chatml|llama3] [--system MSG] [--no-think] [--stop S]"
     print '(a)', "                     [--save-kv NEW_FILE] [--load-kv F] [--kv-dir DIR] [--kv-f16|--kv-q8]"
     print '(a)', "                     [--opt|--par] [--deterministic] [--stream] [--plain|--json]"
@@ -4514,6 +4576,7 @@ contains
       print '(a)', "  Zero-ceremony streamed prompt (--par + auto chat template by default)."
       print '(a)', "  Options: --raw --no-think --system MSG --temp T --max-tokens N --ctx C"
       print '(a)', "           --choices A,B,C --json-object --namelist --json --quiet --no-color"
+      print '(a)', "           --schema FILE   fill a JSON Schema; add --namelist for a Fortran namelist"
       print '(a)', "           --kv-f16 --kv-q8 --ref --opt --par --deterministic --seed S"
       print '(a)', ft_ui_bold("Examples:", cli_color)
       print '(a)', "  fortransformer model.gguf ""Explain RMSNorm concisely."""

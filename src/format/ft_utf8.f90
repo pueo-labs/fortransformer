@@ -7,7 +7,7 @@ module ft_utf8
   private
 
   public :: ft_utf8_len_nibble, ft_utf8_symbol_step
-  public :: ft_utf8_decode_strict, ft_utf8_incomplete_tail
+  public :: ft_utf8_decode_strict, ft_utf8_incomplete_tail, ft_utf8_next
 
   ! High-nibble lookup table matching llama.cpp src/unicode.cpp:17-21 verbatim:
   ! index = (unsigned_byte >> 4) + 1 in 1..16.
@@ -16,6 +16,45 @@ module ft_utf8
     1_int32, 1_int32, 1_int32, 1_int32, 2_int32, 2_int32, 3_int32, 4_int32 ]
 
 contains
+
+  !> Check well-formed UTF-8 (RFC 3629) one byte at a time. need counts the
+  !> continuation bytes still expected and is zero between characters. lo and
+  !> hi bound the next one, which rules out overlong forms, surrogates and code
+  !> points past U+10FFFF. Start with need = 0.
+  pure subroutine ft_utf8_next(ch, need, lo, hi, ok)
+    character(len=1), intent(in) :: ch
+    integer, intent(inout) :: need, lo, hi
+    logical, intent(out) :: ok
+    integer :: b
+
+    b = iand(iachar(ch), 255)
+    if (need > 0) then
+      ok = b >= lo .and. b <= hi
+      need = need - 1
+      lo = 128
+      hi = 191
+      return
+    end if
+    lo = 128
+    hi = 191
+    ok = .true.
+    select case (b)
+    case (0:127)
+      continue
+    case (194:223)
+      need = 1
+    case (224:239)
+      need = 2
+      if (b == 224) lo = 160
+      if (b == 237) hi = 159
+    case (240:244)
+      need = 3
+      if (b == 240) lo = 144
+      if (b == 244) hi = 143
+    case default
+      ok = .false.
+    end select
+  end subroutine ft_utf8_next
 
   !> Return the UTF-8 sequence length from the lead byte's high nibble with no
   !> validation (exact llama.cpp tokenizer symbol-splitting semantics).

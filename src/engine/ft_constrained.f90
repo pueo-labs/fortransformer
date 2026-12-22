@@ -1,9 +1,11 @@
-!> Pure standard Fortran 2018 logit-level constrained / structured decoding:
-!>   - Closed-set choice decoding (exact token-prefix masking over allowed choices)
-!>   - Strict RFC 8259 JSON-object FSM masking (balanced braces, valid strings,
-!>     automatic stop on closing '}' at brace depth 0)
-!>   - Masks illegal tokens to -huge(1.0_real32) directly before sampling so even
-!>     small 0.5B-1.7B models cannot break output schemas.
+!> Constrained output. Each step rules out every token that would break the
+!> chosen form, then samples from the rest:
+!>   - one entry of a closed list
+!>   - one JSON object (RFC 8259)
+!>   - one object or namelist with the fields and types of a schema
+!>   - a loosely checked Fortran namelist
+!> A run that reaches its token limit early returns FT_ERR_LIMIT, so partial
+!> text is never reported as a complete result.
 module ft_constrained
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use ft_kinds, only: int32, int64, real32, real64
@@ -14,8 +16,10 @@ module ft_constrained
   use ft_forward, only: ft_gen_stats_t, ft_prefill_ref, ft_forward_token_ref
   use ft_sampler, only: ft_sampler_params_t, ft_sample_next_token
   use ft_rng, only: ft_rng_t
-  use ft_tokenizer, only: ft_tokenizer_t, ft_tokenizer_encode, ft_tokenizer_token_text, &
-                          ft_tokenizer_detokenize, ft_tokenizer_is_eog
+  use ft_schema, only: ft_schema_t, ft_schema_state_t, ft_schema_step, ft_schema_is_done
+  use ft_tokenizer, only: ft_tokenizer_t, ft_tokenizer_encode, ft_tokenizer_token_bytes, &
+                          ft_tokenizer_is_eog, FT_TOK_CONTROL, FT_TOK_UNKNOWN, FT_TOK_UNUSED
+  use ft_utf8, only: ft_utf8_next
   implicit none
   private
 
@@ -23,14 +27,16 @@ module ft_constrained
   public :: ft_json_fsm_init, ft_json_fsm_can_accept, ft_json_fsm_step, ft_json_fsm_is_done
   public :: ft_nml_fsm_init, ft_nml_fsm_can_accept, ft_nml_fsm_step, ft_nml_fsm_is_done
   public :: ft_generate_choices_constrained, ft_generate_json_constrained, &
-            ft_generate_namelist_constrained
+            ft_generate_namelist_constrained, ft_generate_schema_constrained
 
-  ! JSON-object structural FSM states
-  integer, parameter :: JS_EXPECT_LBRACE = 0
-  integer, parameter :: JS_IN_OBJ        = 1
-  integer, parameter :: JS_IN_STRING     = 2
-  integer, parameter :: JS_IN_ESCAPE     = 3
-  integer, parameter :: JS_DONE          = 4
+  ! JSON object states. Number states come last so one comparison finds them.
+  integer, parameter :: JS_START = 0, JS_FIRST_KEY = 1, JS_KEY = 2, JS_COLON = 3
+  integer, parameter :: JS_FIRST_ITEM = 4, JS_VALUE = 5, JS_AFTER = 6, JS_STRING = 7
+  integer, parameter :: JS_ESCAPE = 8, JS_HEX = 9, JS_TRUE = 10, JS_FALSE = 11
+  integer, parameter :: JS_NULL = 12, JS_DONE = 13
+  integer, parameter :: JS_MINUS = 14, JS_ZERO = 15, JS_WHOLE = 16, JS_POINT = 17
+  integer, parameter :: JS_FRACTION = 18, JS_E = 19, JS_E_SIGN = 20, JS_EXPONENT = 21
+  integer, parameter :: JSON_MAX_DEPTH = 16
 
   ! Fortran &namelist ... / structural FSM states
   integer, parameter :: NM_EXPECT_AMP    = 0
@@ -40,10 +46,16 @@ module ft_constrained
   integer, parameter :: NM_IN_DQUOTE     = 4
   integer, parameter :: NM_DONE          = 5
 
+  integer, parameter :: RULE_JSON = 1, RULE_NAMELIST = 2, RULE_SCHEMA = 3
+
   type :: ft_json_fsm_t
-    integer :: state = JS_EXPECT_LBRACE
-    integer :: brace_depth = 0
-    integer :: bracket_depth = 0
+    integer :: state = JS_START
+    integer :: depth = 0
+    integer :: objects = 0             !! one bit for each open bracket
+    logical :: in_key = .false.
+    integer :: pos = 0                 !! place in a literal or \u escape
+    integer :: need = 0                !! UTF-8 continuation bytes still expected
+    integer :: next_lo = 128, next_hi = 191
     integer :: chars_seen = 0
     integer :: max_chars = 4096
   end type ft_json_fsm_t
@@ -54,6 +66,20 @@ module ft_constrained
     integer :: chars_seen = 0
     integer :: max_chars = 4096
   end type ft_nml_fsm_t
+
+  !> The one position that masked generation tracks.
+  type :: rule_t
+    integer :: kind = RULE_JSON
+    type(ft_json_fsm_t) :: json
+    type(ft_nml_fsm_t) :: nml
+    type(ft_schema_state_t) :: schema
+  end type rule_t
+
+  !> The bytes each token writes. Tokens that never may appear are empty.
+  type :: token_table_t
+    integer, allocatable :: first(:)   !! token t covers first(t) to first(t+1)-1
+    character(len=:), allocatable :: pool
+  end type token_table_t
 
   type :: ft_choice_result_t
     integer :: chosen_idx = 0
@@ -70,11 +96,7 @@ contains
     type(ft_json_fsm_t), intent(out) :: fsm
     integer, intent(in), optional :: max_chars
 
-    fsm%state = JS_EXPECT_LBRACE
-    fsm%brace_depth = 0
-    fsm%bracket_depth = 0
-    fsm%chars_seen = 0
-    fsm%max_chars = 4096
+    fsm = ft_json_fsm_t()
     if (present(max_chars)) fsm%max_chars = max(16, max_chars)
   end subroutine ft_json_fsm_init
 
@@ -90,96 +112,212 @@ contains
     is_ws = (c == 32 .or. c == 9 .or. c == 10 .or. c == 13)
   end function is_ws
 
-  !> Test whether appending piece keeps the JSON-object FSM in a valid prefix state.
-  !> Does not mutate fsm; outputs next_fsm if accepted.
+  !> Test whether piece keeps the text a prefix of one RFC 8259 object. The
+  !> state is not changed; next_fsm holds the new one when ok is true. One
+  !> space may come first, and only space may follow the closing brace.
   pure subroutine ft_json_fsm_can_accept(fsm, piece, ok, next_fsm)
     type(ft_json_fsm_t), intent(in) :: fsm
     character(len=*), intent(in) :: piece
     logical, intent(out) :: ok
     type(ft_json_fsm_t), intent(out) :: next_fsm
-    integer :: i, n, c
-    character(len=1) :: ch
+    integer :: i
 
-    ok = .false.
     next_fsm = fsm
-    n = len(piece)
-    if (n == 0) return
-    if (fsm%state == JS_DONE) return
-    if (fsm%chars_seen + n > fsm%max_chars) return
-
-    do i = 1, n
-      ch = piece(i:i)
-      c = iachar(ch)
+    ok = len(piece) > 0 .and. fsm%state /= JS_DONE
+    if (ok) ok = len(piece) <= fsm%max_chars - fsm%chars_seen
+    if (.not. ok) return
+    do i = 1, len(piece)
+      call json_byte(next_fsm, piece(i:i), ok)
+      if (.not. ok) return
       next_fsm%chars_seen = next_fsm%chars_seen + 1
-
-      select case (next_fsm%state)
-      case (JS_EXPECT_LBRACE)
-        if (is_ws(ch)) then
-          if (next_fsm%chars_seen > 1) return
-          cycle
-        else if (ch == '{') then
-          next_fsm%brace_depth = 1
-          next_fsm%state = JS_IN_OBJ
-        else
-          return
-        end if
-
-      case (JS_IN_STRING)
-        if (c < 32) return
-        if (ch == '\') then
-          next_fsm%state = JS_IN_ESCAPE
-        else if (ch == '"') then
-          next_fsm%state = JS_IN_OBJ
-        end if
-
-      case (JS_IN_ESCAPE)
-        if (ch == '"' .or. ch == '\' .or. ch == '/' .or. ch == 'b' .or. &
-            ch == 'f' .or. ch == 'n' .or. ch == 'r' .or. ch == 't' .or. ch == 'u') then
-          next_fsm%state = JS_IN_STRING
-        else
-          return
-        end if
-
-      case (JS_IN_OBJ)
-        if (ch == '"') then
-          next_fsm%state = JS_IN_STRING
-        else if (ch == '{') then
-          next_fsm%brace_depth = next_fsm%brace_depth + 1
-          if (next_fsm%brace_depth > 16) return
-        else if (ch == '}') then
-          next_fsm%brace_depth = next_fsm%brace_depth - 1
-          if (next_fsm%brace_depth < 0) return
-          if (next_fsm%brace_depth == 0) then
-            if (next_fsm%bracket_depth /= 0) return
-            next_fsm%state = JS_DONE
-            if (i < n) then
-              ! Only allow trailing whitespace after final closing brace
-              if (.not. is_ws(piece(i + 1:i + 1))) return
-            end if
-          end if
-        else if (ch == '[') then
-          next_fsm%bracket_depth = next_fsm%bracket_depth + 1
-          if (next_fsm%bracket_depth > 16) return
-        else if (ch == ']') then
-          next_fsm%bracket_depth = next_fsm%bracket_depth - 1
-          if (next_fsm%bracket_depth < 0) return
-        else if (is_ws(ch) .or. ch == ':' .or. ch == ',' .or. &
-                 ch == '-' .or. ch == '+' .or. ch == '.' .or. &
-                 (ch >= '0' .and. ch <= '9') .or. &
-                 ch == 't' .or. ch == 'r' .or. ch == 'u' .or. ch == 'e' .or. &
-                 ch == 'f' .or. ch == 'a' .or. ch == 'l' .or. ch == 's' .or. &
-                 ch == 'n' .or. ch == 'E') then
-          cycle
-        else
-          return
-        end if
-
-      case (JS_DONE)
-        if (.not. is_ws(ch)) return
-      end select
     end do
-    ok = .true.
   end subroutine ft_json_fsm_can_accept
+
+  pure subroutine json_byte(fsm, ch, ok)
+    type(ft_json_fsm_t), intent(inout) :: fsm
+    character(len=1), intent(in) :: ch
+    logical, intent(out) :: ok
+    character(len=5) :: word
+    logical :: used
+
+    ok = .true.
+    if (fsm%state >= JS_MINUS) then
+      call json_number_byte(fsm, ch, used, ok)
+      if (used .or. .not. ok) return
+      fsm%state = JS_AFTER
+    end if
+    select case (fsm%state)
+    case (JS_STRING)
+      if (fsm%need == 0 .and. ch == '"') then
+        fsm%state = merge(JS_COLON, JS_AFTER, fsm%in_key)
+      else if (fsm%need == 0 .and. ch == achar(92)) then
+        fsm%state = JS_ESCAPE
+      else
+        call ft_utf8_next(ch, fsm%need, fsm%next_lo, fsm%next_hi, ok)
+        if (iachar(ch) < 32) ok = .false.
+      end if
+      return
+    case (JS_ESCAPE)
+      if (ch == "u") then
+        fsm%state = JS_HEX
+        fsm%pos = 0
+      else
+        ok = index('"/bfnrt' // achar(92), ch) > 0
+        fsm%state = JS_STRING
+      end if
+      return
+    case (JS_HEX)
+      ok = index("0123456789abcdefABCDEF", ch) > 0
+      fsm%pos = fsm%pos + 1
+      if (fsm%pos == 4) fsm%state = JS_STRING
+      return
+    case (JS_TRUE, JS_FALSE, JS_NULL)
+      word = "true"
+      if (fsm%state == JS_FALSE) word = "false"
+      if (fsm%state == JS_NULL) word = "null"
+      fsm%pos = fsm%pos + 1
+      ok = word(fsm%pos:fsm%pos) == ch
+      if (fsm%pos == len_trim(word)) fsm%state = JS_AFTER
+      return
+    end select
+
+    if (is_ws(ch)) then
+      if (fsm%state == JS_START) ok = fsm%chars_seen == 0
+      return
+    end if
+    select case (fsm%state)
+    case (JS_START)
+      ok = ch == "{"
+      if (ok) call json_open(fsm, .true., ok)
+    case (JS_FIRST_KEY, JS_KEY)
+      if (ch == '"') then
+        fsm%state = JS_STRING
+        fsm%in_key = .true.
+      else if (ch == "}" .and. fsm%state == JS_FIRST_KEY) then
+        call json_close(fsm)
+      else
+        ok = .false.
+      end if
+    case (JS_COLON)
+      ok = ch == ":"
+      fsm%state = JS_VALUE
+    case (JS_FIRST_ITEM, JS_VALUE)
+      select case (ch)
+      case ('"')
+        fsm%state = JS_STRING
+        fsm%in_key = .false.
+      case ("{")
+        call json_open(fsm, .true., ok)
+      case ("[")
+        call json_open(fsm, .false., ok)
+      case ("]")
+        ok = fsm%state == JS_FIRST_ITEM
+        if (ok) call json_close(fsm)
+      case ("t")
+        fsm%state = JS_TRUE
+        fsm%pos = 1
+      case ("f")
+        fsm%state = JS_FALSE
+        fsm%pos = 1
+      case ("n")
+        fsm%state = JS_NULL
+        fsm%pos = 1
+      case ("-")
+        fsm%state = JS_MINUS
+      case ("0")
+        fsm%state = JS_ZERO
+      case ("1":"9")
+        fsm%state = JS_WHOLE
+      case default
+        ok = .false.
+      end select
+    case (JS_AFTER)
+      if (ch == ",") then
+        fsm%state = merge(JS_KEY, JS_VALUE, btest(fsm%objects, 0))
+      else if (ch == "}" .or. ch == "]") then
+        ok = btest(fsm%objects, 0) .eqv. (ch == "}")
+        if (ok) call json_close(fsm)
+      else
+        ok = .false.
+      end if
+    case default
+      ok = .false.
+    end select
+  end subroutine json_byte
+
+  !> used=.false. means the number ended before ch.
+  pure subroutine json_number_byte(fsm, ch, used, ok)
+    type(ft_json_fsm_t), intent(inout) :: fsm
+    character(len=1), intent(in) :: ch
+    logical, intent(out) :: used, ok
+    logical :: digit, may_end
+
+    digit = ch >= "0" .and. ch <= "9"
+    used = .true.
+    ok = .true.
+    may_end = .false.
+    select case (fsm%state)
+    case (JS_MINUS)
+      if (digit) then
+        fsm%state = merge(JS_ZERO, JS_WHOLE, ch == "0")
+        return
+      end if
+    case (JS_ZERO, JS_WHOLE)
+      if (digit .and. fsm%state == JS_WHOLE) return
+      if (ch == ".") then
+        fsm%state = JS_POINT
+        return
+      end if
+      may_end = .not. digit
+    case (JS_POINT, JS_FRACTION)
+      may_end = fsm%state == JS_FRACTION
+      if (digit) then
+        fsm%state = JS_FRACTION
+        return
+      end if
+    case (JS_E)
+      if (ch == "+" .or. ch == "-") then
+        fsm%state = JS_E_SIGN
+        return
+      end if
+      if (digit) fsm%state = JS_EXPONENT
+      ok = digit
+      return
+    case default
+      may_end = fsm%state == JS_EXPONENT
+      if (digit) then
+        fsm%state = JS_EXPONENT
+        return
+      end if
+    end select
+    if (may_end .and. fsm%state /= JS_EXPONENT .and. (ch == "e" .or. ch == "E")) then
+      fsm%state = JS_E
+      return
+    end if
+    used = .false.
+    ok = may_end
+  end subroutine json_number_byte
+
+  !> objects is a stack of bits, one for each open bracket. The lowest bit is
+  !> the innermost one and is set for an object.
+  pure subroutine json_open(fsm, object, ok)
+    type(ft_json_fsm_t), intent(inout) :: fsm
+    logical, intent(in) :: object
+    logical, intent(out) :: ok
+
+    ok = fsm%depth < JSON_MAX_DEPTH
+    fsm%depth = fsm%depth + 1
+    fsm%objects = 2 * fsm%objects + merge(1, 0, object)
+    fsm%state = merge(JS_FIRST_KEY, JS_FIRST_ITEM, object)
+  end subroutine json_open
+
+  pure subroutine json_close(fsm)
+    type(ft_json_fsm_t), intent(inout) :: fsm
+
+    fsm%depth = fsm%depth - 1
+    fsm%objects = fsm%objects / 2
+    fsm%state = merge(JS_DONE, JS_AFTER, fsm%depth == 0)
+  end subroutine json_close
 
   pure subroutine ft_json_fsm_step(fsm, piece, ok)
     type(ft_json_fsm_t), intent(inout) :: fsm
@@ -319,147 +457,6 @@ contains
     lp = real(logits(int(tid0) + 1), real64) - (m + log(s))
   end function log_softmax_at
 
-  !> Logit-level JSON-object constrained generation: masks every vocab token whose
-  !> piece violates the RFC 8259 JSON-object FSM to -huge(1.0_real32) before sampling,
-  !> stopping cleanly as soon as brace depth returns to 0.
-  subroutine ft_generate_json_constrained(model, kv, ws, prompt_ids, max_new_tokens, &
-                                          sampler, rng, gen_ids, out_json, status, &
-                                          use_opt, use_par, deterministic, gen_stats)
-    type(ft_model_t), intent(in) :: model
-    type(ft_kv_cache_t), intent(inout) :: kv
-    type(ft_workspace_t), intent(inout) :: ws
-    integer(int32), contiguous, intent(in) :: prompt_ids(:)
-    integer, intent(in) :: max_new_tokens
-    type(ft_sampler_params_t), intent(in) :: sampler
-    type(ft_rng_t), intent(inout) :: rng
-    integer(int32), allocatable, intent(out) :: gen_ids(:)
-    character(len=:), allocatable, intent(out) :: out_json
-    type(ft_status_t), intent(out) :: status
-    logical, intent(in), optional :: use_opt, use_par, deterministic
-    type(ft_gen_stats_t), intent(out), optional :: gen_stats
-
-    integer :: n_p, v_sz, step, produced, tid, n_allowed
-    integer(int32) :: next_id, one_tok(1)
-    integer(int32), allocatable :: buf(:)
-    real(real32), allocatable :: masked(:)
-    character(len=:), allocatable :: ptxt, raw_p
-    type(ft_json_fsm_t) :: fsm, nxt
-    type(ft_status_t) :: pst
-    type(ft_gen_stats_t) :: gst
-    logical :: ok
-    integer(int64) :: t0, t1, t2, crate
-
-    out_json = ""
-    n_p = size(prompt_ids)
-    v_sz = model%hp%n_vocab
-    if (n_p <= 0 .or. max_new_tokens <= 0) then
-      status = ft_status_err(FT_ERR_INVALID_ARG, "prompt_ids and max_new_tokens must be positive")
-      return
-    end if
-    if (n_p + max_new_tokens > kv%n_ctx) then
-      status = ft_status_err(FT_ERR_LIMIT, "prompt_len + max_new_tokens exceeds active context")
-      return
-    end if
-
-    call system_clock(t0, crate)
-    call ft_prefill_ref(model, kv, ws, prompt_ids, status, &
-                        use_opt=use_opt, use_par=use_par, deterministic=deterministic)
-    call system_clock(t1)
-    if (.not. ft_is_ok(status)) return
-
-    call ft_json_fsm_init(fsm, max_chars=max(256, max_new_tokens * 16))
-    allocate (buf(max_new_tokens), masked(v_sz))
-    produced = 0
-
-    do step = 1, max_new_tokens
-      ! Mask all tokens that violate the JSON-object FSM
-      n_allowed = 0
-      do tid = 0, v_sz - 1
-        if (ft_tokenizer_is_eog(model%tok, int(tid, int32))) then
-          if (ft_json_fsm_is_done(fsm) .and. ieee_is_finite(ws%logits(tid + 1))) then
-            masked(tid + 1) = ws%logits(tid + 1)
-            n_allowed = n_allowed + 1
-          else
-            masked(tid + 1) = -huge(1.0_real32)
-          end if
-        else
-          one_tok(1) = int(tid, int32)
-          call ft_tokenizer_detokenize(model%tok, one_tok, ptxt, pst)
-          if (.not. ft_is_ok(pst)) ptxt = ""
-          if (len(ptxt) == 0) then
-            call ft_tokenizer_token_text(model%tok, int(tid, int32), raw_p, pst)
-            ptxt = raw_p
-          end if
-          call ft_json_fsm_can_accept(fsm, ptxt, ok, nxt)
-          if (ok .and. ieee_is_finite(ws%logits(tid + 1))) then
-            masked(tid + 1) = ws%logits(tid + 1)
-            n_allowed = n_allowed + 1
-          else
-            masked(tid + 1) = -huge(1.0_real32)
-          end if
-        end if
-      end do
-
-      if (n_allowed == 0) then
-        deallocate (buf, masked)
-        status = ft_status_err(FT_ERR_FORMAT, "JSON-object grammar mask has zero valid tokens")
-        return
-      end if
-
-      call ft_sample_next_token(masked, v_sz, sampler, rng, next_id, status)
-      if (.not. ft_is_ok(status)) then
-        deallocate (buf, masked)
-        return
-      end if
-
-      produced = produced + 1
-      buf(produced) = next_id
-      if (ft_tokenizer_is_eog(model%tok, next_id)) exit
-
-      one_tok(1) = next_id
-      call ft_tokenizer_detokenize(model%tok, one_tok, ptxt, pst)
-      if (.not. ft_is_ok(pst)) ptxt = ""
-      if (len(ptxt) == 0) then
-        call ft_tokenizer_token_text(model%tok, next_id, raw_p, pst)
-        ptxt = raw_p
-      end if
-      call ft_json_fsm_step(fsm, ptxt, ok)
-      out_json = out_json // ptxt
-
-      if (ft_json_fsm_is_done(fsm)) exit
-
-      if (step < max_new_tokens) then
-        call ft_forward_token_ref(model, kv, ws, next_id, n_p + step - 1, status, &
-                                  use_opt=use_opt, use_par=use_par, deterministic=deterministic)
-        if (.not. ft_is_ok(status)) then
-          deallocate (buf, masked)
-          return
-        end if
-      end if
-    end do
-
-    call system_clock(t2)
-    gst%n_prompt = n_p
-    gst%n_generated = produced
-    if (crate > 0_int64) then
-      gst%prefill_secs = real(max(0_int64, t1 - t0), real64) / real(crate, real64)
-      gst%ttft_secs = gst%prefill_secs
-      gst%decode_secs = real(max(0_int64, t2 - t1), real64) / real(crate, real64)
-      if (gst%prefill_secs > 0.0_real64) gst%prefill_tok_s = real(n_p, real64) / gst%prefill_secs
-      if (gst%decode_secs > 0.0_real64) gst%decode_tok_s = real(produced, real64) / gst%decode_secs
-    end if
-    if (present(gen_stats)) gen_stats = gst
-
-    allocate (gen_ids(produced))
-    if (produced > 0) gen_ids = buf(1:produced)
-    deallocate (buf, masked)
-    status = ft_status_ok()
-  end subroutine ft_generate_json_constrained
-
-  ! ============================================================================
-  ! Wave 16: Fortran &namelist ... / Logit-Level Constrained Decoding FSM
-  ! ============================================================================
-
   pure subroutine ft_nml_fsm_init(fsm, max_chars)
     type(ft_nml_fsm_t), intent(out) :: fsm
     integer, intent(in), optional :: max_chars
@@ -498,7 +495,7 @@ contains
     ok = .false.
     n = len(piece)
     if (n == 0) return
-    if (fsm%chars_seen + n > fsm%max_chars) return
+    if (n > fsm%max_chars - fsm%chars_seen) return
 
     do i = 1, n
       ch = piece(i:i)
@@ -575,8 +572,34 @@ contains
     if (ok) fsm = nxt
   end subroutine ft_nml_fsm_step
 
-  !> Logit-level Fortran &namelist ... / constrained generation.
-  !> Guarantees syntactically valid Fortran namelist output readable by Fortran read(u, nml=...).
+  !> Generate one complete RFC 8259 object of any shape.
+  subroutine ft_generate_json_constrained(model, kv, ws, prompt_ids, max_new_tokens, &
+                                          sampler, rng, gen_ids, out_json, status, &
+                                          use_opt, use_par, deterministic, gen_stats)
+    type(ft_model_t), intent(in) :: model
+    type(ft_kv_cache_t), intent(inout) :: kv
+    type(ft_workspace_t), intent(inout) :: ws
+    integer(int32), contiguous, intent(in) :: prompt_ids(:)
+    integer, intent(in) :: max_new_tokens
+    type(ft_sampler_params_t), intent(in) :: sampler
+    type(ft_rng_t), intent(inout) :: rng
+    integer(int32), allocatable, intent(out) :: gen_ids(:)
+    character(len=:), allocatable, intent(out) :: out_json
+    type(ft_status_t), intent(out) :: status
+    logical, intent(in), optional :: use_opt, use_par, deterministic
+    type(ft_gen_stats_t), intent(out), optional :: gen_stats
+    type(ft_schema_t) :: unused
+    type(rule_t) :: rule
+
+    rule%kind = RULE_JSON
+    call ft_json_fsm_init(rule%json, max_chars=huge(1))
+    call generate_masked(model, kv, ws, prompt_ids, max_new_tokens, sampler, rng, rule, unused, &
+                         gen_ids, out_json, status, use_opt, use_par, deterministic, gen_stats)
+  end subroutine ft_generate_json_constrained
+
+  !> Generate text shaped like &group ... /. Quotes, the group name and the
+  !> characters outside quotes are checked, but not that each name has a value.
+  !> Use a schema when a program reads the result.
   subroutine ft_generate_namelist_constrained(model, kv, ws, prompt_ids, max_new_tokens, &
                                               sampler, rng, gen_ids, out_nml, status, &
                                               use_opt, use_par, deterministic, gen_stats)
@@ -592,122 +615,235 @@ contains
     type(ft_status_t), intent(out) :: status
     logical, intent(in), optional :: use_opt, use_par, deterministic
     type(ft_gen_stats_t), intent(out), optional :: gen_stats
+    type(ft_schema_t) :: unused
+    type(rule_t) :: rule
 
-    integer :: n_p, v_sz, step, produced, tid, n_allowed
-    integer(int32) :: next_id, one_tok(1)
+    rule%kind = RULE_NAMELIST
+    call ft_nml_fsm_init(rule%nml, max_chars=huge(1))
+    call generate_masked(model, kv, ws, prompt_ids, max_new_tokens, sampler, rng, rule, unused, &
+                         gen_ids, out_nml, status, use_opt, use_par, deterministic, gen_stats)
+  end subroutine ft_generate_namelist_constrained
+
+  !> Generate every field of a compiled schema, in its order and of its type.
+  subroutine ft_generate_schema_constrained(model, kv, ws, prompt_ids, max_new_tokens, &
+                                            sampler, rng, schema, gen_ids, out_text, status, &
+                                            use_opt, use_par, deterministic, gen_stats)
+    type(ft_model_t), intent(in) :: model
+    type(ft_kv_cache_t), intent(inout) :: kv
+    type(ft_workspace_t), intent(inout) :: ws
+    integer(int32), contiguous, intent(in) :: prompt_ids(:)
+    integer, intent(in) :: max_new_tokens
+    type(ft_sampler_params_t), intent(in) :: sampler
+    type(ft_rng_t), intent(inout) :: rng
+    type(ft_schema_t), intent(in) :: schema
+    integer(int32), allocatable, intent(out) :: gen_ids(:)
+    character(len=:), allocatable, intent(out) :: out_text
+    type(ft_status_t), intent(out) :: status
+    logical, intent(in), optional :: use_opt, use_par, deterministic
+    type(ft_gen_stats_t), intent(out), optional :: gen_stats
+    type(rule_t) :: rule
+
+    rule%kind = RULE_SCHEMA
+    call generate_masked(model, kv, ws, prompt_ids, max_new_tokens, sampler, rng, rule, schema, &
+                         gen_ids, out_text, status, use_opt, use_par, deterministic, gen_stats)
+  end subroutine ft_generate_schema_constrained
+
+  !> Shared loop. On FT_ERR_LIMIT the partial tokens and text are returned.
+  subroutine generate_masked(model, kv, ws, prompt_ids, max_new_tokens, sampler, rng, rule, &
+                             schema, gen_ids, text, status, use_opt, use_par, deterministic, gen_stats)
+    type(ft_model_t), intent(in) :: model
+    type(ft_kv_cache_t), intent(inout) :: kv
+    type(ft_workspace_t), intent(inout) :: ws
+    integer(int32), contiguous, intent(in) :: prompt_ids(:)
+    integer, intent(in) :: max_new_tokens
+    type(ft_sampler_params_t), intent(in) :: sampler
+    type(ft_rng_t), intent(inout) :: rng
+    type(rule_t), intent(inout) :: rule
+    type(ft_schema_t), intent(in) :: schema
+    integer(int32), allocatable, intent(out) :: gen_ids(:)
+    character(len=:), allocatable, intent(out) :: text
+    type(ft_status_t), intent(out) :: status
+    logical, intent(in), optional :: use_opt, use_par, deterministic
+    type(ft_gen_stats_t), intent(out), optional :: gen_stats
+    type(token_table_t) :: table
+    type(rule_t) :: next
     integer(int32), allocatable :: buf(:)
     real(real32), allocatable :: masked(:)
-    character(len=:), allocatable :: ptxt, raw_p
-    type(ft_nml_fsm_t) :: fsm, nxt
-    type(ft_status_t) :: pst
-    type(ft_gen_stats_t) :: gst
-    logical :: ok
-    integer(int64) :: t0, t1, t2, crate
+    integer(int32) :: id
+    integer(int64) :: t0, t1, t2, rate
+    integer :: n_p, n_vocab, step, produced, allowed, ios
+    logical :: ok, done
 
-    out_nml = ""
+    text = ""
     n_p = size(prompt_ids)
-    v_sz = model%hp%n_vocab
+    n_vocab = model%hp%n_vocab
     if (n_p <= 0 .or. max_new_tokens <= 0) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "prompt_ids and max_new_tokens must be positive")
       return
     end if
-    if (n_p + max_new_tokens > kv%n_ctx) then
+    if (n_p > kv%n_ctx - max_new_tokens) then
       status = ft_status_err(FT_ERR_LIMIT, "prompt_len + max_new_tokens exceeds active context")
       return
     end if
-
-    call system_clock(t0, crate)
-    call ft_prefill_ref(model, kv, ws, prompt_ids, status, &
-                        use_opt=use_opt, use_par=use_par, deterministic=deterministic)
-    call system_clock(t1)
+    allocate (buf(max_new_tokens), masked(n_vocab), stat=ios)
+    if (ios /= 0) then
+      status = ft_status_err(FT_ERR_LIMIT, "cannot allocate constrained output buffers")
+      return
+    end if
+    call build_table(model%tok, n_vocab, table, status)
     if (.not. ft_is_ok(status)) return
 
-    call ft_nml_fsm_init(fsm, max_chars=max(256, max_new_tokens * 16))
-    allocate (buf(max_new_tokens), masked(v_sz))
+    call system_clock(t0, rate)
+    call ft_prefill_ref(model, kv, ws, prompt_ids, status, &
+                        use_opt=use_opt, use_par=use_par, deterministic=deterministic)
+    if (.not. ft_is_ok(status)) return
+    call system_clock(t1)
+
     produced = 0
-
+    done = .false.
     do step = 1, max_new_tokens
-      n_allowed = 0
-      do tid = 0, v_sz - 1
-        if (ft_tokenizer_is_eog(model%tok, int(tid, int32))) then
-          if (ft_nml_fsm_is_done(fsm) .and. ieee_is_finite(ws%logits(tid + 1))) then
-            masked(tid + 1) = ws%logits(tid + 1)
-            n_allowed = n_allowed + 1
-          else
-            masked(tid + 1) = -huge(1.0_real32)
-          end if
-        else
-          one_tok(1) = int(tid, int32)
-          call ft_tokenizer_detokenize(model%tok, one_tok, ptxt, pst)
-          if (.not. ft_is_ok(pst)) ptxt = ""
-          if (len(ptxt) == 0) then
-            call ft_tokenizer_token_text(model%tok, int(tid, int32), raw_p, pst)
-            ptxt = raw_p
-          end if
-          call ft_nml_fsm_can_accept(fsm, ptxt, ok, nxt)
-          if (ok .and. ieee_is_finite(ws%logits(tid + 1))) then
-            masked(tid + 1) = ws%logits(tid + 1)
-            n_allowed = n_allowed + 1
-          else
-            masked(tid + 1) = -huge(1.0_real32)
-          end if
-        end if
-      end do
-
-      if (n_allowed == 0) then
-        deallocate (buf, masked)
-        status = ft_status_err(FT_ERR_FORMAT, "Fortran namelist grammar mask has zero valid tokens")
-        return
+      call mask_logits(rule, schema, table, ws%logits(1:n_vocab), masked, allowed)
+      if (allowed == 0) then
+        status = ft_status_err(FT_ERR_FORMAT, "no token in the vocabulary can continue the constrained output")
+        exit
       end if
-
-      call ft_sample_next_token(masked, v_sz, sampler, rng, next_id, status)
-      if (.not. ft_is_ok(status)) then
-        deallocate (buf, masked)
-        return
+      call ft_sample_next_token(masked, n_vocab, sampler, rng, id, status)
+      if (.not. ft_is_ok(status)) exit
+      associate (bytes => table%pool(table%first(id + 1):table%first(id + 2) - 1))
+        call try_bytes(rule, schema, bytes, ok, next)
+        if (ok) text = text // bytes
+      end associate
+      if (.not. ok) then
+        status = ft_status_err(FT_ERR_FORMAT, "sampler chose a token that the constraint rules out")
+        exit
       end if
-
+      rule = next
       produced = produced + 1
-      buf(produced) = next_id
-      if (ft_tokenizer_is_eog(model%tok, next_id)) exit
-
-      one_tok(1) = next_id
-      call ft_tokenizer_detokenize(model%tok, one_tok, ptxt, pst)
-      if (.not. ft_is_ok(pst)) ptxt = ""
-      if (len(ptxt) == 0) then
-        call ft_tokenizer_token_text(model%tok, next_id, raw_p, pst)
-        ptxt = raw_p
-      end if
-      call ft_nml_fsm_step(fsm, ptxt, ok)
-      out_nml = out_nml // ptxt
-
-      if (ft_nml_fsm_is_done(fsm)) exit
-
-      if (step < max_new_tokens) then
-        call ft_forward_token_ref(model, kv, ws, next_id, n_p + step - 1, status, &
-                                  use_opt=use_opt, use_par=use_par, deterministic=deterministic)
-        if (.not. ft_is_ok(status)) then
-          deallocate (buf, masked)
-          return
-        end if
-      end if
+      buf(produced) = id
+      done = rule_done(rule, schema)
+      if (done .or. step == max_new_tokens) exit
+      call ft_forward_token_ref(model, kv, ws, id, n_p + step - 1, status, &
+                                use_opt=use_opt, use_par=use_par, deterministic=deterministic)
+      if (.not. ft_is_ok(status)) exit
     end do
-
     call system_clock(t2)
-    gst%n_prompt = n_p
-    gst%n_generated = produced
-    if (crate > 0_int64) then
-      gst%prefill_secs = real(max(0_int64, t1 - t0), real64) / real(crate, real64)
-      gst%ttft_secs = gst%prefill_secs
-      gst%decode_secs = real(max(0_int64, t2 - t1), real64) / real(crate, real64)
-      if (gst%prefill_secs > 0.0_real64) gst%prefill_tok_s = real(n_p, real64) / gst%prefill_secs
-      if (gst%decode_secs > 0.0_real64) gst%decode_tok_s = real(produced, real64) / gst%decode_secs
-    end if
-    if (present(gen_stats)) gen_stats = gst
 
-    allocate (gen_ids(produced))
-    if (produced > 0) gen_ids = buf(1:produced)
-    deallocate (buf, masked)
+    gen_ids = buf(1:produced)
+    if (ft_is_ok(status) .and. .not. done) then
+      status = ft_status_err(FT_ERR_LIMIT, "constrained output reached the token limit before it was complete")
+    end if
+    if (.not. present(gen_stats)) return
+    gen_stats%n_prompt = n_p
+    gen_stats%n_generated = produced
+    if (rate <= 0_int64) return
+    gen_stats%prefill_secs = real(max(0_int64, t1 - t0), real64) / real(rate, real64)
+    gen_stats%ttft_secs = gen_stats%prefill_secs
+    gen_stats%decode_secs = real(max(0_int64, t2 - t1), real64) / real(rate, real64)
+    if (gen_stats%prefill_secs > 0.0_real64) gen_stats%prefill_tok_s = real(n_p, real64) / gen_stats%prefill_secs
+    if (gen_stats%decode_secs > 0.0_real64) gen_stats%decode_tok_s = real(produced, real64) / gen_stats%decode_secs
+  end subroutine generate_masked
+
+  !> Copy the logits of tokens that can come next and rule out the others.
+  subroutine mask_logits(rule, schema, table, logits, masked, allowed)
+    type(rule_t), intent(in) :: rule
+    type(ft_schema_t), intent(in) :: schema
+    type(token_table_t), intent(in) :: table
+    real(real32), contiguous, intent(in) :: logits(:)
+    real(real32), contiguous, intent(out) :: masked(:)
+    integer, intent(out) :: allowed
+    type(rule_t) :: next
+    logical :: starts(0:255), ok
+    integer :: b, t, p, n
+
+    ! Most tokens fail on their first byte, so test each byte only once.
+    do b = 0, 255
+      call try_bytes(rule, schema, char(b), starts(b), next)
+    end do
+    allowed = 0
+    do t = 1, size(logits)
+      masked(t) = -huge(1.0_real32)
+      p = table%first(t)
+      n = table%first(t + 1) - p
+      if (n == 0) cycle
+      if (.not. starts(ichar(table%pool(p:p)))) cycle
+      if (.not. ieee_is_finite(logits(t))) cycle
+      if (n > 1) then
+        call try_bytes(rule, schema, table%pool(p:p + n - 1), ok, next)
+        if (.not. ok) cycle
+      end if
+      masked(t) = logits(t)
+      allowed = allowed + 1
+    end do
+  end subroutine mask_logits
+
+  pure subroutine try_bytes(rule, schema, bytes, ok, next)
+    type(rule_t), intent(in) :: rule
+    type(ft_schema_t), intent(in) :: schema
+    character(len=*), intent(in) :: bytes
+    logical, intent(out) :: ok
+    type(rule_t), intent(inout) :: next
+
+    next%kind = rule%kind
+    select case (rule%kind)
+    case (RULE_JSON)
+      call ft_json_fsm_can_accept(rule%json, bytes, ok, next%json)
+    case (RULE_NAMELIST)
+      call ft_nml_fsm_can_accept(rule%nml, bytes, ok, next%nml)
+    case default
+      next%schema = rule%schema
+      call ft_schema_step(schema, next%schema, bytes, ok)
+    end select
+  end subroutine try_bytes
+
+  pure logical function rule_done(rule, schema) result(done)
+    type(rule_t), intent(in) :: rule
+    type(ft_schema_t), intent(in) :: schema
+
+    select case (rule%kind)
+    case (RULE_JSON)
+      done = ft_json_fsm_is_done(rule%json)
+    case (RULE_NAMELIST)
+      done = ft_nml_fsm_is_done(rule%nml)
+    case default
+      done = ft_schema_is_done(schema, rule%schema)
+    end select
+  end function rule_done
+
+  subroutine build_table(tok, n_vocab, table, status)
+    type(ft_tokenizer_t), intent(in) :: tok
+    integer, intent(in) :: n_vocab
+    type(token_table_t), intent(out) :: table
+    type(ft_status_t), intent(out) :: status
+    character(len=:), allocatable :: bytes
+    integer(int32) :: id
+    integer :: t, n, ios
+
+    ! No decoded token is longer than its stored text, apart from one-byte tokens.
+    n = n_vocab
+    if (allocated(tok%pool)) n = n + len(tok%pool)
+    allocate (table%first(n_vocab + 1), stat=ios)
+    if (ios == 0) allocate (character(len=n) :: table%pool, stat=ios)
+    if (ios /= 0) then
+      status = ft_status_err(FT_ERR_LIMIT, "cannot allocate the token byte table")
+      return
+    end if
+    n = 0
+    do t = 1, n_vocab
+      table%first(t) = n + 1
+      if (t > int(tok%vocab_size)) cycle
+      id = int(t - 1, int32)
+      select case (tok%token_types(t))
+      case (FT_TOK_CONTROL, FT_TOK_UNKNOWN, FT_TOK_UNUSED)
+        cycle
+      end select
+      if (ft_tokenizer_is_eog(tok, id)) cycle
+      call ft_tokenizer_token_bytes(tok, id, bytes, status)
+      if (.not. ft_is_ok(status)) return
+      table%pool(n + 1:n + len(bytes)) = bytes
+      n = n + len(bytes)
+    end do
+    table%first(n_vocab + 1) = n + 1
     status = ft_status_ok()
-  end subroutine ft_generate_namelist_constrained
+  end subroutine build_table
 
 end module ft_constrained
