@@ -544,6 +544,14 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - Plan session memory and return a status when an allocation fails.
 - Test with threaded Flang and with address and undefined behavior checks on every change. Compile for NVIDIA GPUs when source files change.
 
+## Wave 60. Tools that check the tools
+
+- Run every command that `--help` lists on small generated models, in CI and on each release file before it is published. A command without a case fails the check. Its first run on hosted machines found that `agent` and `team` crashed in the threaded macOS build of Wave 58, before any release.
+- Damage eleven kinds of input in a repeatable way and read them back under the memory checks. Every number in a model header becomes each awkward value in turn. The first version missed an old defect that was put back on purpose, and this one finds it.
+- Check array bounds and string slices in the strict profile.
+- Test pull requests on Windows and macOS with the release flags.
+- Add a security policy and a guide for contributors.
+
 ## Wave 59. Linear attention
 
 - Load the Qwen3.5 layout, with gated linear attention in most layers and gated full attention in the rest.

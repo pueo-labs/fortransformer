@@ -125,6 +125,62 @@ jobs:
       - name: Run every offline test under both checks
         run: fpm test
 
+      - name: Run every command under both checks
+        run: fpm run --example check_commands -- "$(find build -type f -name fortransformer -perm -111 | head -n 1)"
+
+      - name: Read damaged files for 45 seconds under both checks
+        # The first cases are always the same. The rest differ in each run, and
+        # the seed in the log repeats them.
+        run: fpm run --example fuzz_files -- 45 "$GITHUB_RUN_NUMBER"
+
+  desktop:
+    name: Release build on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            exe: .exe
+          - os: macos-15
+            exe: ''
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
+        if: runner.os == 'Windows'
+        id: msys
+        with:
+          msystem: UCRT64
+          update: true
+          install: mingw-w64-ucrt-x86_64-gcc-fortran
+
+      - name: Select the freshly installed UCRT64 compiler
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Add-Content -Path $env:GITHUB_PATH -Value '${{ steps.msys.outputs.msys2-location }}\ucrt64\bin'
+
+      - name: Install gfortran
+        if: runner.os == 'macOS'
+        run: brew install gcc
+
+      - uses: fortran-lang/setup-fpm@5659ecca26f004e0f3cb178692869f61afdbb2d9 # v12
+        with:
+          fpm-version: latest
+          github-token: ${{ github.token }}
+
+      - name: Run every test and every command with the release flags
+        shell: bash
+        run: |
+          set -euo pipefail
+          gfortran --version | head -n 1
+          fpm test --profile release
+          bin=$(find build -type f -name "fortransformer${{ matrix.exe }}" | head -n 1)
+          fpm run --profile release --example check_commands -- "$bin"
+
   build-test:
     name: fpm build and test
     runs-on: ubuntu-latest

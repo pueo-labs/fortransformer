@@ -20,7 +20,7 @@ auto-examples = true
 library = true
 
 [features]
-strict.gfortran.flags = "-std=f2018 -Wall -Wextra -Wimplicit-interface -Wunused -Werror"
+strict.gfortran.flags = "-std=f2018 -fcheck=all,no-array-temps -Wall -Wextra -Wimplicit-interface -Wunused -Werror"
 reference.gfortran.flags = "-std=f2018 -O2 -ffp-contract=off -Wall -Wextra -Wimplicit-interface -Wunused -Werror"
 release.gfortran.flags = "-std=f2018 -O3 -ffp-contract=off -Wall -Wextra"
 

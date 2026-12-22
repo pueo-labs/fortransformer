@@ -255,7 +255,7 @@ Every file in `src/`, `app/` and `test/` follows these rules:
 With `fpm` v0.13.0+ and v0.14.0 (`[features]` and `[profiles]`), compiler flags stay declarative in `fpm.toml` with zero Makefiles or CMake files for the Fortran product:
 
 - **Default build (`fpm build` / `fpm test`):** standard Fortran 2018, zero dependencies, no C, no OpenMP directives, no extras module, no `-ffast-math`.
-- **Strict profile (`--profile strict`):** `-std=f2018 -Wall -Wextra -Wimplicit-interface -Wunused -Werror` (warnings are fatal).
+- **Strict profile (`--profile strict`):** `-std=f2018 -fcheck=all,no-array-temps -Wall -Wextra -Wimplicit-interface -Wunused -Werror`. Warnings stop the build, and a wrong array bound, a bad string slice or an unset pointer stops the program.
 - **Reference profile (`--profile reference`):** `-std=f2018 -O2 -ffp-contract=off -Wall -Wextra -Wimplicit-interface -Wunused -Werror`. Used to generate and verify bit-exact/T0-T1 parity runs.
 - **Release CPU profile (`--profile release`):** `-std=f2018 -O3 -Wall -Wextra` (still without `-ffast-math`; `-Warray-temporaries -Werror=array-temporaries` passes with 0 warnings).
 - **Multicore and GPU builds** use explicit compiler flags, including `-fdo-concurrent-to-openmp=host` for Flang and `-stdpar=gpu` for NVIDIA. See the [compiler notes](research.md).

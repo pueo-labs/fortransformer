@@ -30,15 +30,16 @@ jobs:
         run: |
           gfortran --version | head -n 1
           sha256sum "$(command -v fpm)"
-          fpm test
-          rm -rf build
-          fpm build --profile release --link-flag "-static"
+          flags=(--profile release --link-flag "-static")
+          fpm test "${flags[@]}"
+          fpm build "${flags[@]}"
           mkdir -p dist
           bin=$(find build -type f -name fortransformer -perm -111 | head -n 1)
           test -n "$bin"
           cp "$bin" dist/fortransformer-linux-x86_64
           chmod +x dist/fortransformer-linux-x86_64
           ./dist/fortransformer-linux-x86_64 --version
+          fpm run "${flags[@]}" --example check_commands -- dist/fortransformer-linux-x86_64
           (cd dist && sha256sum fortransformer-linux-x86_64 > fortransformer-linux-x86_64.sha256)
 
       - name: Exercise the offline line-mode workbench
@@ -134,19 +135,20 @@ jobs:
       - name: Build and verify release binary
         shell: bash
         run: |
-          fpm test
-          rm -rf build
           # Darwin can find the Homebrew dylib before the static archive.
           mkdir -p quadmath
           cp "$(gfortran -print-file-name=libquadmath.a)" quadmath/
-          fpm build --profile release --link-flag \
-            "-static-libgfortran -static-libgcc -L$PWD/quadmath -Wl,-search_paths_first -Wl,-dead_strip_dylibs"
+          flags=(--profile release --link-flag
+            "-static-libgfortran -static-libgcc -L$PWD/quadmath -Wl,-search_paths_first -Wl,-dead_strip_dylibs")
+          fpm test "${flags[@]}"
+          fpm build "${flags[@]}"
           mkdir -p dist
           bin=$(find build -type f -name fortransformer -perm +111 | head -n 1)
           test -n "$bin"
           cp "$bin" dist/fortransformer-macos-arm64
           chmod +x dist/fortransformer-macos-arm64
           ./dist/fortransformer-macos-arm64 --version
+          fpm run "${flags[@]}" --example check_commands -- dist/fortransformer-macos-arm64
           (cd dist && shasum -a 256 fortransformer-macos-arm64 > fortransformer-macos-arm64.sha256)
 
       - name: Exercise the offline line-mode workbench
@@ -201,17 +203,20 @@ jobs:
         run: |
           gfortran --version | head -n 1
           fpm --version | head -n 2
-          fpm test
-          rm -rf build
-          # The manifest gives the program UTF-8 arguments and file names.
+          # The manifest gives the program UTF-8 arguments and file names. No
+          # time stamp, so that the same source gives the same file.
           (cd packaging/windows && windres utf8.rc -o ../../utf8.o)
-          fpm build --profile release --link-flag "utf8.o -static -static-libgfortran -static-libgcc"
+          flags=(--profile release --link-flag
+            "utf8.o -static -static-libgfortran -static-libgcc -Wl,--no-insert-timestamp")
+          fpm test "${flags[@]}"
+          fpm build "${flags[@]}"
           mkdir -p dist
           bin=$(find build -type f -name fortransformer.exe | head -n 1)
           test -n "$bin"
           cp "$bin" dist/fortransformer-windows-x86_64.exe
           ./dist/fortransformer-windows-x86_64.exe --version
           ./dist/fortransformer-windows-x86_64.exe doctor
+          fpm run "${flags[@]}" --example check_commands -- dist/fortransformer-windows-x86_64.exe
           (cd dist && sha256sum fortransformer-windows-x86_64.exe > fortransformer-windows-x86_64.exe.sha256)
 
       - name: Exercise the offline line-mode workbench
@@ -285,6 +290,8 @@ jobs:
           fpm build --flag "$FLAGS $X86_FLAGS" --link-flag "-fopenmp -Wl,-rpath,\$ORIGIN -Wl,--as-needed"
           cp "$(find build -type f -name fortransformer -perm -111 | head -n 1)" "dist/$ARTIFACT/fortransformer"
           cp -L /usr/lib/llvm-23/lib/libomp.so.5 "dist/$ARTIFACT/"
+          fpm run --flag "$FLAGS $X86_FLAGS" --link-flag "-fopenmp" --example check_commands -- \
+            "dist/$ARTIFACT/fortransformer"
           curl --retry 3 -fsSL -o "dist/$ARTIFACT/LICENSE-libomp.txt" \
             https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-23.1.8/openmp/LICENSE.TXT
           echo "fdad1758a9e1f9d5a81e18879b3406772115edc92c24bfa36b70c654f325e8e4  dist/$ARTIFACT/LICENSE-libomp.txt" |
@@ -315,6 +322,7 @@ jobs:
           fpm test --flag "$FLAGS" --link-flag "-L$PWD/omp -fopenmp -static-libflangrt"
           cp "$(find build -type f -name fortransformer -perm +111 | head -n 1)" "dist/$ARTIFACT"
           if otool -L "dist/$ARTIFACT" | grep homebrew; then exit 1; fi
+          fpm run --flag "$FLAGS" --link-flag "-L$PWD/omp -fopenmp -static-libflangrt" --example check_commands -- "dist/$ARTIFACT"
           (cd dist && shasum -a 256 "$ARTIFACT" > "$ARTIFACT.sha256")
 
       - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
@@ -345,6 +353,8 @@ jobs:
           ./fpm.exe test --flag "$FLAGS $X86_FLAGS" \
             --link-flag "utf8.o -static -fopenmp -Wl,--stack,67108864"
           cp "$(find build -type f -name fortransformer.exe | head -n 1)" "dist/$ARTIFACT.exe"
+          ./fpm.exe run --flag "$FLAGS $X86_FLAGS" --link-flag "utf8.o -static -fopenmp -Wl,--stack,67108864" \
+            --example check_commands -- "dist/$ARTIFACT.exe"
           (cd dist && sha256sum "$ARTIFACT.exe" > "$ARTIFACT.sha256")
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
