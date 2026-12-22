@@ -1018,12 +1018,15 @@ contains
       else if (a == "--system") then
         if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, sys_msg)
+        if (.not. ft_utf8_valid(sys_msg)) call fail_usage("the system message is not valid UTF-8", "run")
         has_sys = .true.
         if (.not. use_chat) then
           use_chat = .true.
           chat_fmt = FT_CHAT_AUTO
         end if
         idx = idx + 2
+      else if (a == "--") then
+        idx = idx + 1; exit
       else if (index(a, "--") == 1) then
         call reject_unknown_opt(a, "run")
       else
@@ -1049,6 +1052,8 @@ contains
 
     if (json_mode .and. (stream_mode .or. dump_ops)) &
       call fail_usage("--json writes one object, so it takes no --stream or --dump-ops", "run")
+    if (show_trace .and. (json_mode .or. plain_mode)) call fail_usage("--json and --plain leave out the --trace lines", "run")
+    if (do_sha .and. plain_mode .and. .not. json_mode) call fail_usage("--plain leaves out the --sha256 line", "run")
     if (has_kv_dir .and. has_load_kv) call fail_usage("use --kv-dir or --load-kv, not both", "run")
     if (has_save_kv) then
       inquire (file=save_kv_path, exist=file_exists)
@@ -1650,6 +1655,7 @@ contains
         else if (a == "--system") then
           if (idx + 1 > total_args) call fail_usage("--system requires a value", "ask")
           call get_arg_alloc(idx + 1, sys_msg)
+          if (.not. ft_utf8_valid(sys_msg)) call fail_usage("the system message is not valid UTF-8", "ask")
           has_sys = .true.; idx = idx + 2
         else if (a == "--chat") then
           if (idx + 1 > total_args) call fail_usage("--chat requires auto|chatml|llama3", "ask")
@@ -2023,6 +2029,7 @@ contains
         else if (a == "--system") then
           if (idx + 1 > total_args) call fail_usage("--system requires a value", "chat")
           call get_arg_alloc(idx + 1, sys_msg)
+          if (.not. ft_utf8_valid(sys_msg)) call fail_usage("the system message is not valid UTF-8", "chat")
           has_sys = .true.
           idx = idx + 2
         else if (a == "--") then
@@ -2465,6 +2472,8 @@ contains
       end if
     end do
 
+    if (compare_mode .and. kv_mode /= FT_KV_F32) &
+      call fail_usage("--compare times its own list of cache types, so it takes no --kv-f16 or --kv-q8", "bench")
     call take_model(idx, total_args, 0, "bench", model_path)
 
     call ft_model_load(model_path, model, st)
@@ -2762,6 +2771,7 @@ contains
       call take_model(idx, total_args, 0, "ppl", model_path)
       call read_entire_file(file_path, text_buf, st)
       if (.not. ft_is_ok(st)) call fail_status(st)
+      if (.not. ft_utf8_valid(text_buf)) call fail_usage("the file is not valid UTF-8", "ppl")
     else
       call take_model(idx, total_args, 1, "ppl", model_path)
       call take_text(idx, "ppl", text_arg)
@@ -2984,6 +2994,7 @@ contains
     type(ft_workspace_t) :: ws
     type(ft_status_t) :: st
     integer(int32), allocatable :: ids(:)
+    integer, allocatable :: n_tokens(:)
     real(real32), allocatable :: emb(:), all_embs(:, :)
 
     ctx_cap = 2048
@@ -3041,38 +3052,41 @@ contains
     if (.not. ft_is_ok(st)) call fail_status(st)
 
     d = model%hp%n_embd
-    allocate (all_embs(d, n_texts))
-    do t = 1, n_texts
+    allocate (all_embs(d, n_texts), n_tokens(n_texts))
+    do t = 1, n_texts ! print nothing until every text is done
       call get_arg_alloc(idx + t - 1, txt)
       call ft_embed_tokens(model%tok, txt, ids, st)
       if (.not. ft_is_ok(st)) call fail_status(st)
       call ft_eval_embed(model, kv, ws, ids, emb, st, &
                          pool_mean=pool_mean, use_opt=use_opt, use_par=use_par, deterministic=use_det)
       if (.not. ft_is_ok(st)) call fail_status(st)
-      if (t == 1) then ! only now is it known that the file's pooling is one of ours
-        mean = model%hp%pooling == 1
-        if (allocated(pool_mean)) mean = pool_mean
-        if (json_mode) then
-          write (output_unit, '(a,i0,a)', advance="no") '{"model":"' // ft_json_escape(trim(model%hp%name)) // &
-            '","pooling":"' // trim(merge("mean", "last", mean)) // '","dim":', d, ',"embeddings":['
-        else
-          write (output_unit, '(a)') repeat("=", 78)
-          write (output_unit, '(a)') "FORTRANSFORMER HIDDEN-STATE EMBEDDINGS (L2-NORMALIZED)"
-          write (output_unit, '(a)') repeat("=", 78)
-          write (output_unit, '(a,a,a,i0)') "  model          ", trim(model%hp%name), "   dim=", d
-        end if
-      end if
       all_embs(:, t) = emb
+      n_tokens(t) = size(ids)
+      deallocate (ids, emb)
+    end do
+
+    mean = model%hp%pooling == 1
+    if (allocated(pool_mean)) mean = pool_mean
+    if (json_mode) then
+      write (output_unit, '(a,i0,a)', advance="no") '{"model":"' // ft_json_escape(trim(model%hp%name)) // &
+        '","pooling":"' // trim(merge("mean", "last", mean)) // '","dim":', d, ',"embeddings":['
+    else
+      write (output_unit, '(a)') repeat("=", 78)
+      write (output_unit, '(a)') "FORTRANSFORMER HIDDEN-STATE EMBEDDINGS (L2-NORMALIZED)"
+      write (output_unit, '(a)') repeat("=", 78)
+      write (output_unit, '(a,a,a,i0)') "  model          ", trim(model%hp%name), "   dim=", d
+    end if
+    do t = 1, n_texts
+      call get_arg_alloc(idx + t - 1, txt)
       if (json_mode) then
         write (output_unit, '(a,i0,a)', advance="no") trim(merge(",", " ", t > 1)) // '{"text":"' // &
-          ft_json_escape(txt) // '","tokens":', size(ids), ',"embedding":['
-        write (output_unit, '(*(es0.8e2,:,","))', advance="no") emb
+          ft_json_escape(txt) // '","tokens":', n_tokens(t), ',"embedding":['
+        write (output_unit, '(*(es0.8e2,:,","))', advance="no") all_embs(:, t)
         write (output_unit, '(a)', advance="no") "]}"
       else
-        write (output_unit, '(a,i0,a,i0,a,a)') "  [", t, "] tokens=", size(ids), "  text: ", ft_terminal_text(txt)
-        write (output_unit, '(a,6(f8.4,1x))') "      first6: ", emb(1:min(6, d))
+        write (output_unit, '(a,i0,a,i0,a,a)') "  [", t, "] tokens=", n_tokens(t), "  text: ", ft_terminal_text(txt)
+        write (output_unit, '(a,6(f8.4,1x))') "      first6: ", all_embs(1:min(6, d), t)
       end if
-      deallocate (ids, emb)
     end do
 
     if (json_mode) then
@@ -4141,6 +4155,7 @@ contains
       call take_model(idx, total_args, 0, "imatrix", model_path)
       call read_entire_file(file_path, text_buf, st)
       if (.not. ft_is_ok(st)) call fail_status(st)
+      if (.not. ft_utf8_valid(text_buf)) call fail_usage("the file is not valid UTF-8", "imatrix")
     else
       call take_model(idx, total_args, 1, "imatrix", model_path)
       call take_text(idx, "imatrix", text_arg)
@@ -4391,6 +4406,8 @@ contains
         path_mode = 2
       case ("--deterministic")
         force_det = .true.
+      case ("--")
+        idx = idx + 1; exit
       case default
         call reject_unknown_opt(a, "replay")
         exit
@@ -4798,8 +4815,15 @@ contains
     if (n_left == n_after + 1) then
       call get_arg_alloc(idx, model_path)
       ! embed takes any number of texts, so its first text may stand here.
-      if (cmd /= "embed" .or. ft_ui_looks_like_model_path(model_path)) then
+      if (cmd /= "embed" .or. is_model_file(model_path)) then
+        ! Text with spaces but no quotes lands here, as does an option after it.
+        if (.not. ft_ui_looks_like_model_path(model_path)) then
+          inquire (file=model_path, exist=found)
+          if (.not. found) call fail_usage("no model file named '" // ft_terminal_text(model_path) // "'" // &
+            ". Quote text that has spaces" // misplaced(idx, total_args, cmd), cmd)
+        end if
         idx = idx + 1
+        call note_options(idx, total_args, cmd)
         return
       end if
       call ft_ui_resolve_model_env(first, found)
@@ -4808,6 +4832,7 @@ contains
       else
         model_path = first
       end if
+      call note_options(idx, total_args, cmd)
       return
     end if
     if (n_left == n_after) then
@@ -4825,6 +4850,36 @@ contains
     call fail_usage(cmd // " got too many arguments. Quote text that has spaces" // &
                     misplaced(idx, total_args, cmd), cmd)
   end subroutine take_model
+
+  !> Text after the model stays text, even when it looks like an option.
+  subroutine note_options(idx, total_args, cmd)
+    integer, intent(in) :: idx, total_args
+    character(len=*), intent(in) :: cmd
+    character(len=:), allocatable :: hint, a
+
+    call get_arg_alloc(max(1, idx - 2), a)
+    if (a == "--") return
+    hint = misplaced(idx, total_args, cmd)
+    if (len(hint) > 2) write (error_unit, '(a)') "note: what follows the model is read as text" // hint
+  end subroutine note_options
+
+  !> A model by its name, or by its first bytes when the name does not tell.
+  logical function is_model_file(path) result(yes)
+    character(len=*), intent(in) :: path
+    character(len=4) :: magic
+    integer :: u, ios
+
+    yes = ft_ui_looks_like_model_path(path)
+    if (yes) return
+    inquire (file=path, exist=yes)
+    if (.not. yes) return
+    yes = .false.
+    open (newunit=u, file=path, access="stream", form="unformatted", status="old", action="read", iostat=ios)
+    if (ios /= 0) return
+    read (u, iostat=ios) magic
+    close (u)
+    if (ios == 0) yes = magic == "GGUF"
+  end function is_model_file
 
   pure function wanted(cmd) result(noun)
     character(len=*), intent(in) :: cmd

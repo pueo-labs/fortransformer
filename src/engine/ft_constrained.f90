@@ -47,6 +47,7 @@ module ft_constrained
   integer, parameter :: NM_DONE          = 5
   integer, parameter :: NM_NAME          = 6
   integer, parameter :: NM_EQUALS        = 7
+  integer, parameter :: NM_MAX_SPACES    = 32 ! or a model can go on forever
 
   integer, parameter :: RULE_JSON = 1, RULE_NAMELIST = 2, RULE_SCHEMA = 3
 
@@ -67,6 +68,7 @@ module ft_constrained
   type :: ft_nml_fsm_t
     integer :: state = NM_EXPECT_AMP
     integer :: group_len = 0
+    integer :: spaces = 0              !! whitespace since the last other byte
     integer :: chars_seen = 0
     integer :: max_chars = 4096
   end type ft_nml_fsm_t
@@ -470,6 +472,7 @@ contains
 
     fsm%state = NM_EXPECT_AMP
     fsm%group_len = 0
+    fsm%spaces = 0
     fsm%chars_seen = 0
     fsm%max_chars = 4096
     if (present(max_chars)) fsm%max_chars = max(32, max_chars)
@@ -508,6 +511,10 @@ contains
       ch = piece(i:i)
       ic = iachar(ch)
       next_fsm%chars_seen = next_fsm%chars_seen + 1
+      if (next_fsm%state /= NM_IN_SQUOTE .and. next_fsm%state /= NM_IN_DQUOTE) then
+        next_fsm%spaces = merge(next_fsm%spaces + 1, 0, is_ws(ch))
+        if (next_fsm%spaces > NM_MAX_SPACES) return
+      end if
 
       select case (next_fsm%state)
       case (NM_EXPECT_AMP)

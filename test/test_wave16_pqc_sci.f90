@@ -275,6 +275,10 @@ contains
     call ft_nml_fsm_can_accept(fsm, "&run /", ok, nxt)
     if (.not. ok .or. .not. ft_nml_fsm_is_done(nxt)) error stop "namelist FSM rejected an empty group"
 
+    call ft_nml_fsm_can_accept(fsm, "&run view" // repeat(" ", 40), ok, nxt)
+    if (ok) error stop "namelist FSM accepted endless spaces"
+    call ft_nml_fsm_can_accept(fsm, "&run a = '" // repeat(" ", 40) // "' /", ok, nxt)
+    if (.not. ok) error stop "namelist FSM rejected spaces in a string"
     call ft_nml_fsm_step(fsm, "&solver ", ok)
     if (.not. ok .or. ft_nml_fsm_is_done(fsm)) error stop "namelist FSM rejected &solver"
     call ft_nml_fsm_step(fsm, "dt = 1.0e-3, method = 'rk4', adaptive = .true. ", ok)

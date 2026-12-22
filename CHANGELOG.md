@@ -12,8 +12,8 @@ Everyday use is faster and clearer.
 - `ask` writes its speed line to standard error, so `ask ... > file` holds only the answer.
 - `run` and `ask --raw` keep the first space of a continuation with SentencePiece models. "Once" used to continue as "upon a time".
 - `--namelist` output now starts with a name and a value.
-- Say how many tokens do not fit the context, and tell you when `--ctx` is more than the model allows.
-- Refuse text that is not valid UTF-8 in every command.
+- Say how many tokens do not fit the context. `ask`, `run` and `chat` tell you when `--ctx` is more than the model allows.
+- Refuse text that is not valid UTF-8. Only `tokenize --file` still reads any bytes.
 - Add [chat_reply.f90](example/chat_reply.f90), a short program for the library.
 - The threaded x86_64 builds process Q4_K_M prompts 1.7 to 2.2 times and generate 1.1 to 1.3 times as fast on hosted runners, with the same bits. See [whole registers](docs/inference-comparison.md#whole-registers).
 

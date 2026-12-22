@@ -58,8 +58,8 @@ contains
       t = "Usage: fortransformer chat [options] [model.gguf]" // NL // &
           "Talk to a model. Type /help in the session for its commands." // NL // &
           "  --system TEXT, -s      system message" // NL // &
-          "  --max-tokens N, -n     longest reply" // NL // NO_THINK // CHAT // &
-          "  --plain                no header, speed line or colors" // NL // &
+          "  --max-tokens N, -n     longest reply (256)" // NL // NO_THINK // CHAT // &
+          "  --plain, --quiet, -q   no header, speed line or colors" // NL // &
           "  --no-color             no terminal colors" // NL // &
           "  --stop TEXT            stop before this text" // NL // &
           "  --temp T --seed S --presence-penalty P --frequency-penalty F" // NL // &
@@ -187,7 +187,7 @@ contains
           "Run a small question set and report how many answers match." // NL // &
           "  --suite FILE           your own cases: id, prompt, expected text and an" // NL // &
           "                         optional 'agent', separated by tabs" // NL // &
-          "  --max-tokens N, -n     longest reply" // NL // NO_THINK // &
+          "  --max-tokens N, -n     longest reply (128)" // NL // NO_THINK // &
           "  --ctx C                context size (2048)" // NL // KV // PATHS
     case ("agent")
       t = "Usage: fortransformer agent [options] <model.gguf> <goal>" // NL // &
