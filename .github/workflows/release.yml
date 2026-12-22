@@ -306,8 +306,9 @@ jobs:
           mkdir -p omp dist
           cp "$(brew --prefix libomp)/lib/libomp.a" omp/
           export FPM_FC=flang
-          fpm test --flag "$FLAGS" --link-flag "-L$PWD/omp -fopenmp"
+          fpm test --flag "$FLAGS" --link-flag "-L$PWD/omp -fopenmp -static-libflangrt"
           cp "$(find build -type f -name fortransformer -perm +111 | head -n 1)" "dist/$ARTIFACT"
+          if otool -L "dist/$ARTIFACT" | grep homebrew; then exit 1; fi
           (cd dist && shasum -a 256 "$ARTIFACT" > "$ARTIFACT.sha256")
 
       - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
@@ -408,7 +409,7 @@ jobs:
             macOS)
               file "$BIN" | grep -q arm64
               otool -L "$BIN"
-              if otool -L "$BIN" | grep -E 'lib(gfortran|quadmath|gcc_s|omp)|homebrew'; then exit 1; fi
+              if otool -L "$BIN" | grep -E 'lib(gfortran|quadmath|gcc_s|omp|flang)|homebrew'; then exit 1; fi
               export PATH=/usr/bin:/bin ;;
             Windows)
               file "$BIN" | grep -q 'x86-64'
