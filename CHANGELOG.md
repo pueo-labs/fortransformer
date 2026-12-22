@@ -7,7 +7,7 @@ Everyday use is faster and clearer.
 - Run [Qwen3.5 text models](docs/guide.md#linear-attention-models), which use linear attention in three of four layers.
 - Open a chat reply as the file's own template does, with or without a block to think in.
 - `chat` leaves the reasoning of earlier replies out of the next prompt, as the models' templates do. `/save` still writes it.
-- `agent` no longer runs a tool call that appears inside a finished `<think>` block.
+- `agent` no longer runs a tool call that a model writes inside a `<think>` block. It lets the model finish the thought first.
 - Load `Q3_K`, `IQ4_XS`, `IQ4_NL` and `Q5_1` weights, so `Q3_K_S`, `Q3_K_M`, `Q3_K_L` and `IQ4_XS` files now run. They [save memory, not time](docs/inference-comparison.md#small-weight-types).
 - Load tensors whose shape ends in ones, such as `[1024, 2048, 1, 1]`.
 - Every command now uses the parallel path by default. Only `ask` and `chat` did, and the `agent` line of the quickstart took minutes. Choose with `--par`, `--opt` or `--ref`, which every model command now accepts. `run --receipt` keeps the reference path unless you choose one.

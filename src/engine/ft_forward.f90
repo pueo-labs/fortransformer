@@ -59,6 +59,7 @@ module ft_forward
                          ft_kv_cache_mark, ft_kv_cache_rewind
   use ft_model, only: ft_workspace_init, ft_model_cache_init, ft_hparams_t, ft_layer_t, ft_model_t, ft_weight_2d_t, ft_workspace_t
   use ft_experts, only: ft_expert_store_t, ft_expert_fetch
+  use ft_chat, only: ft_chat_find_call
   use ft_tokenizer, only: ft_detok_stream_t, ft_detok_stream_init, ft_detok_stream_push, &
                           ft_detok_stream_flush, ft_tokenizer_is_eog
   use ft_rng, only: ft_rng_t, ft_rng_seed
@@ -1517,7 +1518,7 @@ contains
   subroutine ft_generate_sampled_ref(model, kv, ws, prompt_ids, max_new_tokens, &
                                      sampler, rng, gen_ids, status, stop_on_eos, &
                                      dump_unit, first_trace, use_opt, use_par, deterministic, &
-                                     start_pos0, stop_str, on_token, gen_stats, receipt, cached_ids)
+                                     start_pos0, stop_str, on_token, gen_stats, receipt, cached_ids, call_after)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
@@ -1536,15 +1537,19 @@ contains
     type(ft_gen_stats_t), intent(out), optional :: gen_stats
     type(ft_receipt_t), intent(inout), optional :: receipt
     integer(int32), contiguous, intent(in), optional :: cached_ids(:)
-    logical :: do_eos, do_stop, cancel_gen, is_eog
-    integer :: n_prompt, p0, step, produced, pos0, hist_len, slen
+    !> With this, stop_str stops only once the reply holds a whole tool call
+    !> outside its thoughts. It is the start of the reply that the prompt
+    !> already wrote, such as <think>, or empty.
+    character(len=*), intent(in), optional :: call_after
+    logical :: do_eos, do_stop, cancel_gen, is_eog, stops
+    integer :: n_prompt, p0, step, produced, pos0, hist_len, slen, first, last
     integer(int32) :: next_id
     integer(int64) :: t_start, t_prefill, t_first, t_end, clk_rate
     integer(int32), allocatable :: buf(:), history(:)
     real(real32) :: mirostat_mu
     type(ft_detok_stream_t) :: dstream
     type(ft_status_t) :: dst
-    character(len=:), allocatable :: piece, tail_acc
+    character(len=:), allocatable :: piece, tail_acc, said
     type(ft_gen_stats_t) :: st_loc
 
     do_eos = .true.
@@ -1604,6 +1609,8 @@ contains
 
     call ft_detok_stream_init(dstream, .false.)
     tail_acc = ""
+    said = ""
+    if (present(call_after)) said = call_after
     allocate (buf(max_new_tokens))
     hist_len = n_prompt
     if (present(cached_ids)) hist_len = p0 + n_prompt
@@ -1647,7 +1654,14 @@ contains
         end if
         if (do_stop .and. len(piece) > 0) then
           tail_acc = tail_acc // piece
-          if (index(tail_acc, stop_str) > 0) then
+          if (present(call_after)) said = said // piece
+          stops = index(tail_acc, stop_str) > 0
+          if (stops .and. present(call_after)) then
+            call ft_chat_find_call(said, first, last)
+            stops = last > 0
+            tail_acc = ""
+          end if
+          if (stops) then
             st_loc%stopped_by_seq = .true.
             exit
           end if

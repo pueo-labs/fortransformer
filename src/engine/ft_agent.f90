@@ -14,7 +14,7 @@ module ft_agent
   use ft_sha256, only: ft_sha256_file
   use ft_sci_tools, only: ft_sci_integrate_str, ft_sci_solve_str, ft_sci_fft_str, ft_sci_units_str
   use ft_tokenizer, only: ft_tokenizer_t, ft_tokenizer_encode, ft_tokenizer_detokenize
-  use ft_chat, only: FT_CHAT_AUTO, ft_chat_msg_t, ft_chat_detect_template, &
+  use ft_chat, only: ft_chat_find_call, ft_chat_opens_reasoning, FT_CHAT_AUTO, ft_chat_msg_t, ft_chat_detect_template, &
                      ft_chat_format_tokens
   use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_reset, ft_kv_cache_rewind
   use ft_model, only: ft_model_t, ft_workspace_t
@@ -838,13 +838,13 @@ contains
     call ft_json_extract_string(json_str, field_name, val, found)
   end subroutine extract_json_field
 
-  !> Parse <tool_call>{...}</tool_call> from assistant text. What stands before
-  !> a finished reasoning block's </think> is a thought, not a call.
+  !> Parse <tool_call>{...}</tool_call> from assistant text. A call inside a
+  !> <think> block is a thought and is passed over.
   pure subroutine ft_parse_tool_call(text, call_out, found)
     character(len=*), intent(in) :: text
     type(ft_tool_call_t), intent(out) :: call_out
     logical, intent(out) :: found
-    integer :: s_tag, e_tag, p_open, p_close, skip
+    integer :: p_open, p_close
     character(len=:), allocatable :: body, tmp
     logical :: ok_f
 
@@ -858,16 +858,9 @@ contains
     call_out%arg_value = ""
     call_out%raw_json = ""
 
-    skip = index(text, "</think>")
-    s_tag = index(text(skip + 1:), "<tool_call>")
-    if (s_tag <= 0) return
-    p_open = skip + s_tag + len("<tool_call>")
-    e_tag = index(text(p_open:), "</tool_call>")
-    if (e_tag > 0) then
-      p_close = p_open + e_tag - 2
-    else
-      p_close = len_trim(text)
-    end if
+    call ft_chat_find_call(text, p_open, p_close)
+    if (p_open == 0) return
+    if (p_close == 0) p_close = len_trim(text)
     if (p_close < p_open) return
 
     body = trim(adjustl(text(p_open:p_close)))
@@ -1151,7 +1144,7 @@ contains
     integer :: fmt_eff, n_lim, step, n_prev, n_match, i, start_p0, n_kv_gen
     logical :: do_nt, do_opt, do_par, do_det, compacted, has_call, tool_ok
     integer(int32), allocatable :: prompt_ids(:), prev_ids(:), delta_ids(:), gen_ids(:)
-    character(len=:), allocatable :: reply_text, tool_out, tool_msg
+    character(len=:), allocatable :: reply_text, tool_out, tool_msg, opening
     type(ft_tool_call_t) :: tcall
     type(ft_gen_stats_t) :: gstats
     type(ft_agent_step_t), allocatable :: sbuf(:)
@@ -1175,6 +1168,9 @@ contains
     res%ctx_limit = kv%n_ctx
     res%final_answer = ""
     allocate (sbuf(n_lim))
+    ! Some templates end the prompt inside a thought.
+    opening = ""
+    if (ft_chat_opens_reasoning(model%tok, fmt_eff, do_nt)) opening = "<think>"
 
     call ft_context_add_msg(ctx, "user", user_goal)
     call ft_kv_cache_reset(kv)
@@ -1216,12 +1212,12 @@ contains
         call ft_generate_sampled_ref(model, kv, ws, delta_ids, max_step_tokens, sp, rng, gen_ids, &
                                      status, use_opt=do_opt, use_par=do_par, deterministic=do_det, &
                                      start_pos0=start_p0, cached_ids=prompt_ids(:start_p0), stop_str="</tool_call>", &
-                                     on_token=on_token, gen_stats=gstats)
+                                     on_token=on_token, gen_stats=gstats, call_after=opening)
       else
         call ft_generate_sampled_ref(model, kv, ws, delta_ids, max_step_tokens, sp, rng, gen_ids, &
                                      status, use_opt=do_opt, use_par=do_par, deterministic=do_det, &
                                      start_pos0=start_p0, cached_ids=prompt_ids(:start_p0), stop_str="</tool_call>", &
-                                     gen_stats=gstats)
+                                     gen_stats=gstats, call_after=opening)
       end if
       deallocate (delta_ids)
       if (.not. ft_is_ok(status)) goto 900
@@ -1251,7 +1247,7 @@ contains
       sbuf(step)%tool_output = ""
 
       has_call = .false.
-      if (tools_enabled) call ft_parse_tool_call(reply_text, tcall, has_call)
+      if (tools_enabled) call ft_parse_tool_call(opening // reply_text, tcall, has_call)
       if (has_call) then
         call ft_agent_exec_tool(tcall, ctx, model%tok, tool_out, tool_ok, allow_files)
         sbuf(step)%called_tool = .true.
