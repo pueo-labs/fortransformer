@@ -1,6 +1,6 @@
 # Release notes
 
-## Unreleased
+## 1.6.1
 
 Some supported models gave wrong results without a warning. If you use one of these, please upgrade.
 
