@@ -176,6 +176,20 @@ Executed locally on AMD Ryzen 9 5950X (Linux x86-64 WSL2) against `llama.cpp` co
 | `SwitchXL-Think-SmolLM3-3B.Q4_K_M.gguf` (Dec 5, 2026, 3.08B NoPE) | `1,915,306,848` | `e15fa5b1278d8409a42b7d0ab69b30cc94b1ba0ffe4c9cdb6f9804bbcef9364a` | PASS (`45` KVs, `326` tensors, `exact=YES`, SHA-256 64/64) | PASS (6/6 exact BPE 128k) | **16/16 EXACT MATCH** (`arch=smollm3` 36-layer NoPE vs R2 `-no-cnv -fa off -ctk f32 -ctv f32`) |
 | `OLMoE-1B-7B-0125-Instruct-Q4_K_M.gguf` (AllenAI, 6.92B / 1.18B active `olmoe`) | `4,213,512,192` | `4ddc0e53159ed512b8dd67914a66e27bc618f694672ba43a9a0454eabd9c684f` | PASS (`28` KVs, `195` tensors, `64` experts `used=8`, `exact=YES`, SHA-256 64/64) | PASS (3/3 exact BPE 50k) | **T3 CERTIFIED TIE PASS** (`arch=olmoe` 64-expert Sparse MoE + full QK-Norm + NeoX RoPE): first 9/9 tokens exact vs R2 up to a `0.0158`-margin certified tie at token 10 (`' most'` `48.92%` vs `' world'` `48.15%`) |
 
+### Position, tokenizer and pooling checks of 1.6.1 (22 December 2026)
+
+Run on hosted x86-64 machines against `llama.cpp` `b13043` with its default build, so these are not R2 runs. Token IDs compare plain text in several scripts, with numbers, line breaks and code. The last column is the largest difference in log probability over the shared top 6 tokens, for the next token after 8 prompts of 5 to 340 tokens.
+
+| Model | Equal token lists, 1.6.1 | Largest difference per prompt, 1.6.0 | Same, 1.6.1 |
+|---|---|---|---|
+| Llama-3.2-1B-Instruct | 21 of 21 | 0.10 to 1.43 | 0.02 to 0.09 |
+| DeepSeek-R1-Distill-Qwen-1.5B | in the 30 below | up to 0.77 | 0.07 to 0.30 |
+| MiniCPM5-1B | in the 30 below | not kept | 0.08 to 0.32 |
+| SmolLM3-3B | 21 of 21 | not compared | not compared |
+| Qwen1.5-0.5B-Chat, which names no rule | 21 of 21 | not compared | not compared |
+
+An earlier set of 30 texts over the affected model families gave 6 of 30 equal token lists in 1.6.0 and 30 of 30 in 1.6.1. The likeliest token was the same for all 8 prompts with Llama and DeepSeek. With MiniCPM5 it differed for 4 prompts, each time between two tokens closer than the difference above, so those 4 show nothing in either direction. The first six values of a Qwen3-Embedding-0.6B vector agree within 0.0034. In 1.6.0 they differed by 0.03 to 0.05.
+
 ### `stories260K.gguf` per-op numerical check vs `llama-eval-callback` R2
 
 Prompt `"Once upon a time"` (`5` tokens, `P=0..4`):

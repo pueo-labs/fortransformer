@@ -304,6 +304,10 @@ contains
     n_spec = 0_int64
 
     do i = 1_int64, vcount
+      if (tok%token_types(i) == FT_TOK_USER_DEFINED .or. tok%token_types(i) == FT_TOK_NORMAL) then
+        if (is_control_name(tok%pool(tok%offsets(i):tok%offsets(i + 1_int64) - 1_int64))) &
+          tok%token_types(i) = FT_TOK_CONTROL
+      end if
       call parse_byte_token(tok%pool(tok%offsets(i):tok%offsets(i + 1_int64) - 1_int64), &
                             bval, found)
       if (found) then
@@ -939,6 +943,35 @@ contains
       hex_nibble = -1_int32
     end if
   end function hex_nibble
+
+  !> Some files give the tokens that shape a chat or end a text another type.
+  !> They are control tokens whatever the file says, so that text cannot forge
+  !> them. llama.cpp corrects the same names, except the ones that open a turn.
+  pure logical function is_control_name(name)
+    character(len=*), intent(in) :: name
+    character(len=*), parameter :: BAR = char(239) // char(189) // char(156) ! U+FF5C
+    character(len=*), parameter :: LOW = char(226) // char(150) // char(129) ! U+2581
+
+    is_control_name = .false.
+    if (len(name) < 4 .or. len(name) > 32) return
+    if (scan(name(1:1), "<[_") == 0) return
+    select case (name)
+    case ("<|im_start|>", "<|start_header_id|>", "<|end_header_id|>", "<|begin_of_text|>", &
+          "<|im_end|>", "<|eot_id|>", "<|eom_id|>", "<|eot|>", "<|end|>", "<|return|>", "<|call|>", &
+          "<|calls|>", "<|flush|>", "<|endoftext|>", "<|end_of_text|>", "<end_of_turn>", &
+          "<end_of_utterance>", "</s>", "<EOT>", "_<EOT>", "[EOT]", "[EOS]", "<eos>", &
+          "<turn|>", "<|tool_response>", &
+          "<|fim_prefix|>", "<fim-prefix>", "<fim_prefix>", "<PRE>", "<|code_prefix|>", "<|prefix|>", &
+          "<|fim_suffix|>", "<fim-suffix>", "<fim_suffix>", "<SUF>", "<|code_suffix|>", "<|suffix|>", &
+          "<|fim_middle|>", "<fim-middle>", "<fim_middle>", "<MID>", "<|code_middle|>", "<|middle|>", &
+          "<|fim_pad|>", "<fim-pad>", "<fim_pad>", "<PAD>", "[PAD]", &
+          "<|fim_repo|>", "<|repo_name|>", "<fim-repo>", "<REPO>", "<reponame>", "<|file_sep|>")
+      is_control_name = .true.
+    case default
+      is_control_name = name == "<" // BAR // "end" // LOW // "of" // LOW // "sentence" // BAR // ">" .or. &
+        name == "<" // BAR // "begin" // LOW // "of" // LOW // "sentence" // BAR // ">"
+    end select
+  end function is_control_name
 
   pure subroutine match_special_at(tok, text, pos, controls, match_id, match_len)
     type(ft_tokenizer_t), intent(in) :: tok

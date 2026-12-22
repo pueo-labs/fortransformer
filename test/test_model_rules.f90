@@ -499,5 +499,21 @@ contains
       call ft_tokenizer_encode(tok, "xassistantassistant y", .false., .true., got, st)
       call check(count(got == id) == 2, "both kinds are found on request")
     end do
+    ! The names that shape a chat stay control tokens, whatever the file says.
+    do kind = 1, 4, 3
+      call ft_gen_synthetic_bpe_gguf(path, "smaug-bpe", .true., st)
+      call load_tokenizer(tok)
+      id = ft_tokenizer_lookup(tok, "<|im_start|>")
+      call slurp(path, bytes)
+      at = index(bytes, "tokenizer.ggml.token_type") + 25 + 16 + 4 * id
+      call check(id > 0 .and. bytes(at:at + 3) == i32(3), "the fixture has a control token")
+      bytes(at:at + 3) = i32(kind)
+      call spill(path, bytes)
+      call load_tokenizer(tok)
+      call ft_tokenizer_encode(tok, "a<|im_start|>b", .false., .false., got, st)
+      call check(ft_is_ok(st) .and. count(got == id) == 0, "text cannot forge a chat token")
+      call ft_tokenizer_encode(tok, "a<|im_start|>b", .false., .true., got, st)
+      call check(count(got == id) == 1, "a chat token is found on request")
+    end do
   end subroutine user_tokens
 end program test_model_rules
