@@ -26,6 +26,9 @@ fpm build --profile release
 
 # Multi-core LLVM flang build (unchanged Fortran 2018 source, zero pragmas):
 fpm build --compiler flang --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host" --link-flag "-fopenmp"
+
+# On x86_64 with AVX2, add this to --flag for about twice the prompt speed:
+#   -march=x86-64-v3 -mllvm -vectorizer-maximize-bandwidth
 ```
 
 Release downloads with `-threads` in the name use every core. The others use

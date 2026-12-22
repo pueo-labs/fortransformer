@@ -1,5 +1,9 @@
 # Release notes
 
+## Unreleased
+
+- The threaded x86_64 builds process Q4_K_M prompts 1.7 to 2.2 times and generate 1.1 to 1.3 times as fast on hosted runners, with the same bits. See [whole registers](docs/inference-comparison.md#whole-registers).
+
 ## 1.6.1
 
 Some supported models gave wrong results without a warning. If you use one of these, please upgrade.
@@ -521,6 +525,12 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - Decode Q4_K coefficients once, group experts per tile and share cache rows between query heads. Bits stay the same.
 - Plan session memory and return a status when an allocation fails.
 - Test with threaded Flang and with address and undefined behavior checks on every change. Compile for NVIDIA GPUs when source files change.
+
+## Wave 57. Whole registers
+
+- Choose the integer loops of the K-quant kernels by the compiler options, and tell LLVM to fill whole registers in the x86_64 downloads.
+- Work on four output rows for each pass over the activations, and on eight tokens at once after the integer sums.
+- Test both loops in CI.
 
 ## Wave 56. Threaded downloads and faster K-quants
 

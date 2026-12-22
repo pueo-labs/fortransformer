@@ -317,6 +317,35 @@ Prompts with gfortran and AVX2 flags became 7% slower. Use Flang on such a
 machine if you can. gfortran's own automatic threading was also tried. It made
 prompts slower than one thread, so no download uses it.
 
+### Whole registers
+
+LLVM turns a loop of 16-bit products into 256-bit code only if it is told to
+use the widest register for the narrowest type. The option is
+`-mllvm -vectorizer-maximize-bandwidth`. With it, one plain running sum is the
+fastest loop on x86_64. Without it, and on Apple M1, four sums at a time are
+faster. The kernels read the compiler options, through the standard
+`compiler_options()`, and choose one when they are compiled. The threaded x86_64
+downloads use the option from the next release. Four output rows also share each
+pass over the activations.
+
+These runs compare the version before the change with the one after it on
+Qwen2.5-1.5B-Instruct Q4_K_M, with a prompt of about 140 tokens and 12 generated
+tokens. The builds ran in turn three times in one job on hosted runners with four
+virtual CPUs. The table shows medians in tokens/s, and the last column is the
+new code built with `-march=znver4`, which the downloads do not use.
+
+| Runner | Prompt | Decode | Prompt and decode with AVX-512 |
+|---|---:|---:|---:|
+| Xeon Platinum 8573C | 19.1 to 41.6 | 9.2 to 10.8 | 53.1 and 11.1 |
+| Xeon Platinum 8573C, second job | 19.2 to 39.6 | 9.1 to 10.4 | 51.4 and 10.5 |
+| EPYC 9V74 | 28.0 to 46.7 | 12.2 to 15.5 | 57.7 and 14.4 |
+
+Every build checks its batched kernels bit for bit against single tokens. On
+hosted Apple M1 runners the kernels for 64 tokens became 4 to 15% faster, and
+whole-model rates moved both ways between jobs, so no gain is claimed there. With
+gfortran on one thread, Q4_K prompt kernels were 1.4 to 1.8 times as fast from
+15 tokens up, and Q6_K did not change.
+
 ### Threaded downloads
 
 From 1.6.0 each release also has a `-threads` file for every system, built with
