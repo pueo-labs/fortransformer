@@ -29,7 +29,9 @@ program test_lora
   do k = 1, size(gtypes)
     call every_base_type(gtypes(k))
   end do
+  call mixed_types()
   call alpha_and_identity()
+  call saved_cache()
   call refusals()
   call wipe(base)
   call wipe(adapter)
@@ -81,14 +83,12 @@ contains
     integer :: i
 
     m = 0
-    if (.not. model%hp%tied_embeddings) then
-      call add(rank, "output.weight", model%output_weight)
-      names(m + 1) = "token_embd.weight.lora_a"
-      dims(:, m + 1) = [rank, model%hp%n_vocab]
-      names(m + 2) = "token_embd.weight.lora_b"
-      dims(:, m + 2) = [rank, model%hp%n_embd]
-      m = m + 2
-    end if
+    call add(rank, "output.weight", model%token_embd) ! the output has this shape too
+    names(m + 1) = "token_embd.weight.lora_a"
+    dims(:, m + 1) = [rank, model%hp%n_vocab]
+    names(m + 2) = "token_embd.weight.lora_b"
+    dims(:, m + 2) = [rank, model%hp%n_embd]
+    m = m + 2
     do i = 1, model%hp%n_layers
       write (pre, '(a,i0,a)') "blk.", i - 1, "."
       associate (layer => model%layers(i))
@@ -170,10 +170,15 @@ contains
     type(ft_model_t), intent(inout) :: model
     integer :: i
 
+    ! Merging gives a tied model an output of its own.
+    if (model%hp%tied_embeddings) then
+      model%output_weight = model%token_embd
+      model%hp%tied_embeddings = .false.
+    end if
     call fold(model%output_weight)
-    if (allocated(model%token_embd%lora_a)) model%token_embd%f32 = real(real(model%token_embd%f32, real64) + &
-      real(model%token_embd%lora_scale, real64) * matmul(transpose(real(model%token_embd%lora_b, real64)), &
-                                                        real(model%token_embd%lora_a, real64)), real32)
+    if (allocated(model%token_embd%embd_a)) model%token_embd%f32 = real(real(model%token_embd%f32, real64) + &
+      real(model%token_embd%embd_scale, real64) * matmul(transpose(real(model%token_embd%embd_b, real64)), &
+                                                        real(model%token_embd%embd_a, real64)), real32)
     do i = 1, model%hp%n_layers
       call fold(model%layers(i)%wq)
       call fold(model%layers(i)%wk)
@@ -213,7 +218,8 @@ contains
     call ft_lora_load(model, adapter, 0.75, st)
     call check(ft_is_ok(st), arch // " adapter: " // st%message)
     if (failed > 0) return
-    tensors = merge(5, 7, arch == "olmoe") * L + merge(0, 2, model%hp%tied_embeddings)
+    tensors = merge(5, 7, arch == "olmoe") * L + 2
+    call check(model%hp%tied_embeddings .eqv. arch == "qwen2", arch // " output is tied or not")
     call check(model%has_lora .and. model%lora_tensors == tensors, arch // " adapts every projection")
     call ft_memory_plan(model, CTX, FT_KV_F32, after, st)
     call check(after%steady - before%steady == model%lora_bytes .and. model%lora_bytes > 0, "adapter memory is planned")
@@ -301,11 +307,79 @@ contains
     call ft_model_free(model)
   end subroutine every_base_type
 
+  !> Projections of different types cannot share a fused loop. The paths they
+  !> take instead must apply every factor too.
+  subroutine mixed_types()
+    type(ft_model_t), allocatable :: model, other
+    real(real32), allocatable :: got(:, :), fast(:, :), plain(:, :)
+    integer :: p, i
+
+    allocate (model, other)
+    call ft_gen_synthetic_llama_quant_gguf(base, L, 256, 4, 2, 256, CTX, GGML_TYPE_BF16, GGML_TYPE_F16, .true., .false., st)
+    call ft_model_load(base, other, st)
+    call check(ft_is_ok(st), "second type")
+    call ft_gen_synthetic_llama_quant_gguf(base, L, 256, 4, 2, 256, CTX, GGML_TYPE_F16, GGML_TYPE_F16, .true., .false., st)
+    call ft_model_load(base, model, st)
+    call check(ft_is_ok(st), "first type")
+    do i = 1, L
+      model%layers(i)%wk = other%layers(i)%wk
+      model%layers(i)%wup = other%layers(i)%wup
+    end do
+    plain = run(model, 1, .false.)
+    call make_adapter(model, 4, GGML_TYPE_F32, .true., 0.0)
+    call ft_lora_load(model, adapter, 1.0, st)
+    call check(ft_is_ok(st), "adapter over mixed types")
+    got = run(model, 1, .false.)
+    call check(gap(got, plain) > 1.0e-2, "adapter changes a model of mixed types")
+    do p = 2, 4
+      fast = run(model, p, .false.)
+      call check(gap(fast, got) < 1.0e-4, "mixed types agree with the reference")
+      call check(same(run(model, p, .true.), fast), "mixed types, same bits in a batch")
+    end do
+    call ft_model_free(model)
+    call ft_model_free(other)
+  end subroutine mixed_types
+
+  !> A saved cache loads under the adapter it was made with and no other state.
+  subroutine saved_cache()
+    character(len=*), parameter :: path = "test_lora_kv.tmp.ftkv"
+    type(ft_model_t), allocatable :: model
+    type(ft_kv_cache_t) :: kv
+    type(ft_workspace_t) :: ws
+    integer(int32) :: ids(4)
+    integer(int32), allocatable :: back(:)
+    character(len=64) :: sha
+
+    allocate (model)
+    call make_base("llama", model)
+    call make_adapter(model, 4, GGML_TYPE_F32, .true., 0.0)
+    call ft_lora_load(model, adapter, 1.0, st)
+    sha = repeat("c", 64)
+    ids = [3_int32, 1_int32, 4_int32, 1_int32]
+    call ft_kv_cache_init(kv, L, model%hp%n_kv_heads, model%hp%d_head, CTX, st)
+    call ft_workspace_init(ws, model%hp, st, max_ctx=CTX)
+    call ft_prefill_ref(model, kv, ws, ids, st, use_par=.true.)
+    call check(ft_is_ok(st), "prefill")
+    call wipe(path)
+    call ft_kv_cache_save(path, kv, ft_lora_state_id(model, sha), ids, st)
+    call check(ft_is_ok(st), "save cache: " // st%message)
+    call ft_kv_cache_load(path, kv, ft_lora_state_id(model, sha), back, st)
+    call check(ft_is_ok(st), "load cache: " // st%message)
+    call ft_lora_free(model)
+    call ft_kv_cache_load(path, kv, ft_lora_state_id(model, sha), back, st)
+    call check(.not. ft_is_ok(st), "a cache made with an adapter is refused without it")
+    call wipe(path)
+    call ft_workspace_free(ws)
+    call ft_kv_cache_free(kv)
+    call ft_model_free(model)
+  end subroutine saved_cache
+
   subroutine alpha_and_identity()
     type(ft_model_t), allocatable :: model
     real(real32), allocatable :: one(:, :), logits(:)
     character(len=64) :: sha, id, other
     type(ft_status_t) :: trace_st
+    type(ft_receipt_t) :: record, again
 
     allocate (model)
     call make_base("llama", model)
@@ -323,6 +397,12 @@ contains
     call check(.not. ft_is_ok(st) .and. model%has_lora, "one adapter at a time")
     call ft_trace_replay(model, [1_int32, 2_int32], logits, trace_st)
     call check(.not. ft_is_ok(trace_st), "trace lab refuses an adapter")
+    call ft_receipt_begin(record, sha, [1_int32], 2, 1_int64, ft_sampler_params_t(), FT_KV_F32, .false., .false., &
+                          .false., st)
+    call check(ft_is_ok(st), "receipt")
+    record%n_steps = 1
+    call ft_receipt_replay(model, record, again, st)
+    call check(index(st%message, "adapter") > 0, "replay refuses an adapter")
     call ft_lora_free(model)
     call check(ft_lora_state_id(model, sha) == sha, "digest returns without the adapter")
     call ft_lora_load(model, adapter, 0.25, st)
@@ -366,6 +446,16 @@ contains
     call pair("adapter", "lora", "llama", "token_embd.weight", qa, qb, "shape")
     call pair("adapter", "lora", "llama", "blk.0.ffn_gate_inp.weight", qa, qb, "no adapter can be applied")
 
+    call pair("adapter", "lora", "llama", "output.weight ", qa, [4, subject%hp%n_vocab], "blank")
+    call list([character(len=40) :: q // ".lora_a", q // ".lora_b", q // " .lora_a", q // " .lora_b"], &
+              reshape([qa, qb, qa, qb], [2, 4]), "blank")
+    call ft_gen_adapter_gguf(adapter, "adapter", "lora", "llama", 16.0, [character(len=40) :: q // ".lora_a", &
+                             q // ".lora_b"], reshape([qa, qb], [2, 2]), GGML_TYPE_F32, .true., st, alpha_as_int=.true.)
+    call refused(1.0, "floating-point")
+    call ft_gen_adapter_gguf(adapter, "adapter", "lora", "llama", 0.0, [character(len=40) :: q // ".lora_a", &
+                             q // ".lora_b"], reshape([qa, qb], [2, 2]), GGML_TYPE_F32, .true., st, alora=.true.)
+    call refused(1.0, "invocation token")
+
     call list([character(len=40) :: q // ".lora_a"], reshape(qa, [2, 1]), "no tensors")
     call list([character(len=40) :: q // ".lora_a", "blk.1.attn_q.weight.lora_a"], reshape([qa, qa], [2, 2]), "one factor")
     call list([character(len=40) :: q // ".lora_a", q // ".lora_b", "blk.0.attn_norm.weight"], &
@@ -402,13 +492,15 @@ contains
     call ft_lora_load(subject, adapter, 1.0, st)
     call check(.not. ft_is_ok(st), "an adapter needs a loaded model")
 
-    ! A tied output has no tensor of its own, and experts are stacked.
+    ! A tied model takes factors for either use of its one matrix.
     call ft_gen_synthetic_llama_f32_gguf(base, L, 64, 4, 2, 96, CTX, .true., .true., st)
     call ft_model_load(base, subject, st)
     call check(ft_is_ok(st) .and. subject%hp%tied_embeddings, "tied model")
-    call pair("adapter", "lora", "llama", "output.weight", qa, [4, subject%hp%n_vocab], "no adapter can be applied")
-    call pair("adapter", "lora", "llama", "token_embd.weight", [4, subject%hp%n_vocab], qb, "no adapter can be applied")
+    call pair("adapter", "lora", "llama", "output.weight", qa, [4, subject%hp%n_vocab], "")
+    call pair("adapter", "lora", "llama", "token_embd.weight", [4, subject%hp%n_vocab], qb, "")
+    call pair("adapter", "lora", "llama", "output.weight", [4, subject%hp%n_vocab], qb, "shape")
     call ft_model_free(subject)
+    ! Experts are stacked.
     call make_base("olmoe", subject)
     call pair("adapter", "lora", "olmoe", "blk.0.ffn_gate_exps.weight", qa, [4, 32], "no adapter can be applied")
     call pair("adapter", "lora", "olmoe", "blk.0.ffn_gate.weight", qa, [4, 32], "no adapter can be applied")

@@ -10,8 +10,8 @@
 !> For token_embd.weight the shapes are A [rank, n_vocab] and B [rank, n_embd].
 !>
 !> Some files also hold whole normalization vectors. Copies equal to the model's
-!> own need no work. Any other value is refused, because skipping it would give
-!> results the adapter's author never saw.
+!> own need no work. Any other value is refused. It can mean a trained vector,
+!> but also a base file whose weights were rescaled, which the factors do not fit.
 module ft_lora
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use ft_kinds, only: int8, int32, int64, real32, real64
@@ -55,7 +55,7 @@ contains
     type(factors_t), allocatable :: part(:)
     type(ft_weight_2d_t) :: spare
     character(len=64) :: digest
-    real(real64) :: alpha
+    real(real64) :: alpha, product
     integer(int64) :: i, n_bytes
     integer :: p, n_in, n_out, astat
 
@@ -110,11 +110,14 @@ contains
         if (ft_is_ok(status)) call read_factor(info, stream, part(p)%name // END_B, part(p)%b, status)
         if (.not. ft_is_ok(status)) exit
         part(p)%scale = scale
-        if (abs(alpha) > 0.0_real64) &
-          part(p)%scale = real(real(scale, real64) * alpha / real(size(part(p)%b, 1), real64), real32)
-        if (.not. ieee_is_finite(part(p)%scale)) then
-          status = ft_status_err(FT_ERR_FORMAT, "adapter scale times alpha is too large")
-          exit
+        if (abs(alpha) > 0.0_real64) then
+          product = real(scale, real64) * alpha / real(size(part(p)%b, 1), real64)
+          ! Checked first, because the conversion itself can trap.
+          if (abs(product) > real(huge(1.0_real32), real64)) then
+            status = ft_status_err(FT_ERR_FORMAT, "adapter scale times alpha is too large")
+            exit
+          end if
+          part(p)%scale = real(product, real32)
         end if
         n_bytes = n_bytes + 4_int64 * (size(part(p)%a, kind=int64) + size(part(p)%b, kind=int64))
       end do
@@ -187,6 +190,9 @@ contains
     if (allocated(w%lora_a)) deallocate (w%lora_a)
     if (allocated(w%lora_b)) deallocate (w%lora_b)
     w%lora_scale = 0.0_real32
+    if (allocated(w%embd_a)) deallocate (w%embd_a)
+    if (allocated(w%embd_b)) deallocate (w%embd_b)
+    w%embd_scale = 0.0_real32
   end subroutine detach
 
   subroutine check_header(info, model, alpha, status)
@@ -231,8 +237,15 @@ contains
     call ft_gguf_get_real64(info, "adapter.lora.alpha", alpha, found)
     if (.not. found) then
       alpha = 0.0_real64
+      if (ft_gguf_find_kv(info, "adapter.lora.alpha") > 0_int64) then
+        status = ft_status_err(FT_ERR_FORMAT, "adapter.lora.alpha must be a floating-point number")
+        return
+      end if
     else if (.not. ieee_is_finite(alpha)) then
       status = ft_status_err(FT_ERR_FORMAT, "adapter.lora.alpha must be finite")
+      return
+    else if (abs(alpha) > real(huge(1.0_real32), real64)) then
+      status = ft_status_err(FT_ERR_FORMAT, "adapter.lora.alpha is too large")
       return
     end if
     status = ft_status_ok()
@@ -250,6 +263,11 @@ contains
     logical :: fits
 
     name = info%tensors(i)%name
+    ! Fortran compares "x" and "x " as equal, so one weight could be named twice.
+    if (index(name, " ") > 0) then
+      status = ft_status_err(FT_ERR_FORMAT, "an adapter tensor has a blank in its name: " // shown(name))
+      return
+    end if
     if (.not. is_factor(name)) then
       status = ft_status_ok()
       if (.not. is_norm(model, name)) &
@@ -347,7 +365,7 @@ contains
     end if
     status = ft_status_ok()
     if (.not. equal) status = ft_status_err(FT_ERR_UNSUPPORTED, &
-      "the adapter changes a normalization vector, which is not supported: " // shown(info%tensors(i)%name))
+      "the adapter changes a normalization vector, or is for other base weights: " // shown(info%tensors(i)%name))
   end subroutine compare_norm
 
   !> Split blk.N.rest. l is the 1-based layer, or 0 if the name has no valid one.
@@ -375,8 +393,9 @@ contains
 
   !> Find the weights a base tensor name stands for. Returns their shape, or 0
   !> if this engine cannot adapt them. With new present, moves the factors in.
-  !> Tied embeddings are refused, since their adapter would have to say whether
-  !> it also changes the output. Stacked experts are refused too.
+  !> Factors act where the file names them: those of token_embd.weight on the
+  !> embedding, and those of output.weight on the output, even in a model that
+  !> shares one matrix for both. Stacked experts are refused.
   subroutine visit(model, name, n_in, n_out, new)
     type(ft_model_t), intent(inout) :: model
     character(len=*), intent(in) :: name
@@ -387,10 +406,20 @@ contains
 
     n_in = 0
     n_out = 0
-    if (name == "output.weight" .or. name == "token_embd.weight") then
-      if (model%hp%tied_embeddings) return
-      if (name == "output.weight") call one(model%output_weight)
-      if (name == "token_embd.weight") call one(model%token_embd)
+    if (name == "token_embd.weight") then
+      n_in = model%token_embd%n_in
+      n_out = model%token_embd%n_out
+      if (.not. present(new)) return
+      model%token_embd%embd_scale = new%lora_scale
+      call move_alloc(new%lora_a, model%token_embd%embd_a)
+      call move_alloc(new%lora_b, model%token_embd%embd_b)
+      return
+    else if (name == "output.weight") then
+      if (model%hp%tied_embeddings) then
+        call one(model%token_embd)
+      else
+        call one(model%output_weight)
+      end if
       return
     end if
     call split_name(model, name, l, rest)

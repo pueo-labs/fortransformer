@@ -733,6 +733,9 @@ contains
     if (allocated(w%lora_a)) deallocate (w%lora_a)
     if (allocated(w%lora_b)) deallocate (w%lora_b)
     w%lora_scale = 0.0_real32
+    if (allocated(w%embd_a)) deallocate (w%embd_a)
+    if (allocated(w%embd_b)) deallocate (w%embd_b)
+    w%embd_scale = 0.0_real32
   end subroutine free_weight_2d
 
   subroutine ft_model_free(model)

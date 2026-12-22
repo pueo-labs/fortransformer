@@ -294,6 +294,8 @@ jobs:
           cmp original "$model"
           "${run[@]}" --load-kv prefix.ftkv --save-kv shorter.ftkv "$model" he > warm.json
           grep -q '"cached_tokens":1,' warm.json
+          if "${run[@]}" --yarn-scale 4 --load-kv prefix.ftkv "$model" he 2> other.log; then exit 1; fi
+          grep -q 'rope setting' other.log
           "${run[@]}" --save-kv cold.ftkv "$model" he
           cmp shorter.ftkv cold.ftkv
           printf 'preserve\n' > keep.md
@@ -330,7 +332,7 @@ jobs:
 
       - name: Exercise numerical error paths with IEEE traps enabled
         run: |
-          fpm test test_security_fuzz test_parity test_phase_e test_agent test_session_retrieval test_checkpoint test_qwen4 test_decision --flag \
+          fpm test test_security_fuzz test_parity test_phase_e test_agent test_session_retrieval test_checkpoint test_qwen4 test_decision test_lora --flag \
             "-std=f2018 -O2 -ffp-contract=off -ffpe-trap=invalid,zero,overflow -Wall -Wextra -Werror"
 
       - name: Enforce language rule

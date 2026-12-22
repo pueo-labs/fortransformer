@@ -1483,6 +1483,10 @@ contains
       status = ft_status_err(FT_ERR_INVALID_ARG, "replay needs a loaded model and a complete receipt")
       return
     end if
+    if (model%has_lora) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "a receipt names one model file, so replay refuses an adapter")
+      return
+    end if
     n_pos = size(recorded%prompt, kind=int64) + recorded%n_steps
     if (n_pos > int(model%hp%n_ctx, int64)) then
       status = ft_status_err(FT_ERR_LIMIT, "the recorded run is longer than the model context")
@@ -1585,8 +1589,8 @@ contains
       call ft_dequant_q6_k_row_ref(out, emb%raw, row_off, emb%n_in, emb%is_le)
     end select
     ! An embedding adapter keeps one short column for each token.
-    if (allocated(emb%lora_a) .and. abs(emb%lora_scale) > 0.0_real32) &
-      call ft_lora_add_ref(out, emb%lora_b, emb%lora_a(:, token_id + 1_int32), emb%lora_scale)
+    if (allocated(emb%embd_a) .and. abs(emb%embd_scale) > 0.0_real32) &
+      call ft_lora_add_ref(out, emb%embd_b, emb%embd_a(:, token_id + 1_int32), emb%embd_scale)
   end subroutine embed_weight_ref
 
   pure integer function ggml_to_qt(gtype) result(qt)

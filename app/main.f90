@@ -1157,7 +1157,7 @@ contains
         sp%temperature, "  top_k=", sp%top_k, "  top_p=", sp%top_p, "  seed=", seed
       if (has_draft) write (output_unit, '(a,a,a,i0)') "  speculative    draft=", draft_path, "   k=", draft_k
       if (do_sha) write (output_unit, '(a,a)') "  sha256         ", model_sha
-      if (model%has_lora) write (output_unit, '(a,a,a,f0.3,a,i0)') "  adapter        ", lora_path, &
+      if (model%has_lora) write (output_unit, '(a,a,a,g0.4,a,i0)') "  adapter        ", lora_path, &
         "   scale=", model%lora_scale, "   projections=", model%lora_tensors
       write (output_unit, '(a,a)') "  compiler       ", ft_compiler_version_str()
       write (output_unit, '(a,a)') "  prompt         ", prompt_text
@@ -4734,7 +4734,8 @@ contains
     character(len=:), allocatable, intent(inout) :: path
     real(real32), allocatable, intent(inout) :: scale
     character(len=:), allocatable :: text
-    integer :: ios
+    real(real64) :: value
+    integer :: ios, i
 
     taken = a == "--lora" .or. a == "--lora-scale"
     if (.not. taken) return
@@ -4747,10 +4748,18 @@ contains
       return
     end if
     if (.not. allocated(scale)) allocate (scale)
-    scale = 0.0_real32
-    read (text, *, iostat=ios) scale
+    value = 0.0_real64
+    read (text, *, iostat=ios) value
     if (len(text) == 0 .or. verify(text, "0123456789+-.eE") > 0) ios = 1
+    ! Fortran reads 1+2 as 1e2. A sign belongs at the start or after an e.
+    do i = 2, len(text)
+      if (scan(text(i:i), "+-") > 0 .and. scan(text(i-1:i-1), "eE") == 0) ios = 1
+    end do
     if (ios /= 0) call fail_usage("--lora-scale must be a number", cmd)
+    if (abs(value) > real(huge(1.0_real32), real64) .or. &
+        (abs(value) > 0.0_real64 .and. abs(value) < real(tiny(1.0_real32), real64))) &
+      call fail_usage("--lora-scale is out of range", cmd)
+    scale = real(value, real32)
   end function lora_option
 
   subroutine attach_lora(model, cmd, path, scale)

@@ -1954,7 +1954,7 @@ contains
   !> Build a GGUF adapter from any list of tensor names and shapes, so a test can
   !> also make files that a loader must refuse. alpha 0 leaves the key out.
   subroutine ft_gen_adapter_gguf(path, general_type, adapter_type, arch, alpha, names, dims, gtype, is_le, &
-                                 status, weight, norms)
+                                 status, weight, norms, alpha_as_int, alora)
     character(len=*), intent(in) :: path, general_type, adapter_type, arch, names(:)
     real(real32), intent(in) :: alpha
     integer, intent(in) :: dims(:, :)
@@ -1963,21 +1963,39 @@ contains
     type(ft_status_t), intent(out) :: status
     real(real32), intent(in), optional :: weight   !! every element, in place of varied ones
     real(real32), intent(in), optional :: norms(:) !! values of each tensor with one column
+    logical, intent(in), optional :: alpha_as_int  !! write alpha with the wrong type
+    logical, intent(in), optional :: alora         !! name an invocation token
     integer(int64), parameter :: ALIGN = 32_int64
     type(ft_byte_builder_t) :: b
     real(real32), allocatable :: col(:)
     integer(int64) :: rel_off
+    integer(int64) :: n_kv
     integer :: t, i, j
+    logical :: as_int, with_alora
 
+    as_int = .false.
+    with_alora = .false.
+    if (present(alpha_as_int)) as_int = alpha_as_int
+    if (present(alora)) with_alora = alora
+    n_kv = 3_int64
+    if (abs(alpha) > 0.0_real32) n_kv = n_kv + 1_int64
+    if (with_alora) n_kv = n_kv + 1_int64
     call ft_buf_init(b, 65536_int64)
-    call append_gguf_header(b, 3_int64, size(names, kind=int64), merge(3_int64, 4_int64, abs(alpha) <= 0.0_real32), is_le)
+    call append_gguf_header(b, 3_int64, size(names, kind=int64), n_kv, is_le)
+    if (with_alora) then
+      call append_kv_header(b, "adapter.alora.invocation_tokens", GGUF_TYPE_UINT32, is_le)
+      call ft_buf_append_i32(b, 1_int32, is_le)
+    end if
     call append_kv_header(b, "general.type", GGUF_TYPE_STRING, is_le)
     call ft_buf_append_string(b, general_type, is_le)
     call append_kv_header(b, "adapter.type", GGUF_TYPE_STRING, is_le)
     call ft_buf_append_string(b, adapter_type, is_le)
     call append_kv_header(b, "general.architecture", GGUF_TYPE_STRING, is_le)
     call ft_buf_append_string(b, arch, is_le)
-    if (abs(alpha) > 0.0_real32) then
+    if (abs(alpha) > 0.0_real32 .and. as_int) then
+      call append_kv_header(b, "adapter.lora.alpha", GGUF_TYPE_UINT32, is_le)
+      call ft_buf_append_i32(b, nint(alpha, int32), is_le)
+    else if (abs(alpha) > 0.0_real32) then
       call append_kv_header(b, "adapter.lora.alpha", GGUF_TYPE_FLOAT32, is_le)
       call ft_buf_append_f32(b, alpha, is_le)
     end if

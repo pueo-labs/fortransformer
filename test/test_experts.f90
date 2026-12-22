@@ -46,7 +46,11 @@ contains
     character(len=*), intent(in) :: arch
     integer(int32), intent(in) :: gtype
     logical, intent(in) :: is_le
-    call ft_gen_synthetic_moe_gguf(path, arch, L, 256, 4, 4, 256, E, USED, 32, gtype, is_le, st)
+    integer :: width
+
+    ! K-quant blocks hold 256 weights. The other types need no more than 64.
+    width = merge(256, 64, any(gtype == [GGML_TYPE_Q4_K, GGML_TYPE_Q6_K]))
+    call ft_gen_synthetic_moe_gguf(path, arch, L, width, 4, 4, width, E, USED, 32, gtype, is_le, st)
     call check(ft_is_ok(st), "fixture: " // st%message)
   end subroutine make
 
