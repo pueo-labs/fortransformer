@@ -43,7 +43,7 @@ wrong value. Check the values as you would check any other input.
 
 | Type | Keywords | Notes |
 |---|---|---|
-| `object` | `properties`, `required`, `additionalProperties` | Every property is always written, in the order given. Up to 64 in one object, nested 8 deep. A schema with too many values is refused, counting each list at its full length. Flat lists and objects have room for 1,300, nested lists for fewer. |
+| `object` | `properties`, `required`, `additionalProperties` | Every property is always written, in the order given. Up to 64 in one object, nested 8 deep. A schema with too many values is refused, counting each list at its full length. Flat lists and objects have room for 1,000 values, nested lists for fewer. |
 | `string` | `minLength`, `maxLength` or `enum` | The default limit is 256 characters. |
 | `integer` | `minimum`, `maximum` or `enum` | Up to 18 digits. A namelist without bounds stays within a default 32-bit integer. |
 | `number` | none | Up to 17 digits and a two-digit exponent, so a `real64` can hold it. |
