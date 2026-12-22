@@ -8,7 +8,7 @@ with the same compiler and version as the consumer. Module files are compiler-sp
 
 ```toml
 [dependencies]
-fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.4.0" }
+fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.5.0" }
 ```
 
 To install the CLI, static archive and compiler modules to a private prefix,
@@ -82,7 +82,7 @@ The official Linux executable runs without the ROCm toolchain.
 
 ## Local registry preview on main
 
-The 1.4.0 tag is usable directly and declares the `ft_` module prefix for registry checks. Availability of that custom
+The 1.5.0 tag is usable directly and declares the `ft_` module prefix for registry checks. Availability of that custom
 prefix is subject to the [registry naming rules](https://fpm.fortran-lang.org/registry/naming.html).
 The [fpm 0.14 publisher](https://github.com/fortran-lang/fpm/blob/v0.14.0/src/fpm/cmd/publish.f90)
 archives the model before dumping it. In a clean disposable Git checkout with
@@ -102,28 +102,28 @@ description or the archive. Prefix allocation and actual listing are separate.
 
 This directory contains draft recipes for external package ecosystems
 that require review against upstream requirements. The conda and Homebrew
-templates use the named [1.4.0 source archive](https://github.com/pueo-labs/fortransformer/releases/download/v1.4.0/fortransformer-source.tar.gz)
-with SHA-256 `5e29ee4febe65ee43e2466262ac5a35a695f137821edd832b646fdb7165e5c4a`.
+templates use the named [1.5.0 source archive](https://github.com/pueo-labs/fortransformer/releases/download/v1.5.0/fortransformer-source.tar.gz)
+with SHA-256 `b310f565ab86f75ebf135ca9186498f6ae8beb31e0b4b84abdabf6f75d34804b`.
 The automatically generated GitHub source links have different archive bytes.
 No external package listing is implied.
 
-The [1.4.0 release run](https://github.com/pueo-labs/fortransformer/actions/runs/50932446423)
+The [1.5.0 release run](https://github.com/pueo-labs/fortransformer/actions/runs/50950327285)
 tested the offline workbench and ran each CLI on a fresh host, including
 synthetic inference, selective retrieval, abstention, checkpoint restore,
 source reattachment and still SVG export. All six
 asset digests matched GitHub. The five entries in `SHA256SUMS.txt`
-matched their downloads and all 241 archived files matched their Git
-blobs at `e0609fdd516030f99e91fdac92b4dd00df699dfa`. The tag contains the
-previous draft package digests. Use the recipes on main for 1.4.0.
+matched their downloads and all 248 archived files matched their Git
+blobs at `17d3757352e1d7a88dd81b1b797e88617889fdd5`. The tag contains the
+previous draft package digests. Use the recipes on main for 1.5.0.
 The named source digest becomes available only after publication.
 An offline CI check compares the draft formula, recipe and registry pins.
 It cannot confirm upstream availability.
 
 | Check | Observed result |
 |---|---|
-| Windows x86_64, fpm 0.14.0, GCC 16.2.0 UCRT64 | A fresh 1.4.0 Git dependency resolved to the tagged commit and predicted `right` with the [two-class head](../docs/decisions.md#fortran-api) under `-fcheck=all`. |
+| Windows x86_64, fpm 0.14.0, GCC 16.2.0 UCRT64 | A fresh 1.5.0 Git dependency resolved to the tagged commit, then compiled and matched a [schema](../docs/schema-output.md) under `-fcheck=all`. |
 | Windows and Linux x86_64 downloads, 1.3.0 | Both gave the same eight-token continuation as the mandatory Radeon build on the generated `release_fixture` model with `hello world`. |
-| Linux x86_64 conda, rattler-build 0.82.0 | The 1.4.0 recipe built from the named source with conda-forge gfortran 16.2.0 on a hosted runner, and its package tests passed. They include a [separately linked Fortran consumer](conda-forge/consumer.f90) that fits a head and checks the class index and label. |
+| Linux x86_64 conda, rattler-build 0.82.0 | The 1.5.0 recipe built from the named source with conda-forge gfortran 16.2.0 on a hosted runner, and its package tests passed. They include a [separately linked Fortran consumer](conda-forge/consumer.f90) that fits a head and checks the class index and label. |
 | Homebrew | Source URL and digest checked. Native formula audit and install remain open. |
 
 To reproduce the Linux package test from the repository root, run
