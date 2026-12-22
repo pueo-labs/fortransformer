@@ -49,6 +49,7 @@ module ft_forward
   use ft_math_portable, only: ft_exp_portable, ft_swiglu_portable, ft_attention_gqa_portable
   use ft_kv_cache, only: ft_kv_cache_init, FT_KV_F16, FT_KV_Q8_0, ft_kv_cache_t, ft_kv_cache_store
   use ft_model, only: ft_workspace_init, ft_hparams_t, ft_layer_t, ft_model_t, ft_weight_2d_t, ft_workspace_t
+  use ft_experts, only: ft_expert_store_t, ft_expert_fetch
   use ft_tokenizer, only: ft_detok_stream_t, ft_detok_stream_init, ft_detok_stream_push, &
                           ft_detok_stream_flush, ft_tokenizer_is_eog
   use ft_rng, only: ft_rng_t, ft_rng_seed
@@ -422,7 +423,12 @@ contains
           ws%xb(1:d) = ws%x(1:d)
         end if
         if (do_dump) call dump_op(du, "ffn_norm", l - 1, pos0, ws%xb, d)
-        call moe_ffn_token(model%layers(l), model%hp, ws%xb, ws%xb2, ws, do_opt, do_par, do_det)
+        call moe_ffn_token(model%layers(l), l, model%experts, model%hp, ws%xb, ws%xb2, ws, &
+                           do_opt, do_par, do_det, status)
+        if (.not. ft_is_ok(status)) then
+          kv%n_used = min(kv%n_used, pos0) ! this position is incomplete
+          return
+        end if
         if (allocated(model%layers(l)%ffn_post_norm)) then
           call rmsnorm_inplace(ws%xb2, d, model%layers(l)%ffn_post_norm, model%hp%rms_eps)
         end if
@@ -678,7 +684,10 @@ contains
                                   deterministic=deterministic, &
                                   compute_logits=(present(dump_unit) .or. i == n_prompt))
       end if
-      if (.not. ft_is_ok(status)) return
+      if (.not. ft_is_ok(status)) then
+        kv%n_used = min(kv%n_used, p0)
+        return
+      end if
     end do
     status = ft_status_ok()
   end subroutine ft_prefill_ref
@@ -732,7 +741,10 @@ contains
       call ft_forward_token_ref(model, kv, ws, token_ids(i), start_pos0 + i - 1, status, &
                                 use_opt=do_opt, use_par=do_par, deterministic=do_det, &
                                 compute_logits=.true.)
-      if (.not. ft_is_ok(status)) return
+      if (.not. ft_is_ok(status)) then
+        kv%n_used = min(kv%n_used, start_pos0)
+        return
+      end if
       all_logits(1:model%hp%n_vocab, i) = ws%logits(1:model%hp%n_vocab)
     end do
     status = ft_status_ok()
@@ -1004,7 +1016,12 @@ contains
         end do
 
         if (model%layers(l)%is_moe) then
-          call moe_ffn_batch(model%layers(l), model%hp, xb_blk, xb2_blk, nb, ws, moe, do_opt, do_par, do_det)
+          call moe_ffn_batch(model%layers(l), l, model%experts, model%hp, xb_blk, xb2_blk, nb, ws, moe, &
+                             do_opt, do_par, do_det, status)
+          if (.not. ft_is_ok(status)) then
+            kv%n_used = min(kv%n_used, p0) ! drop the whole prompt
+            return
+          end if
           do t = 1, nb
             if (allocated(model%layers(l)%ffn_post_norm)) then
               call rmsnorm_inplace(xb2_blk(:, t), d, model%layers(l)%ffn_post_norm, model%hp%rms_eps)
@@ -1897,15 +1914,20 @@ contains
 
   !> Sparse Mixture-of-Experts FFN for one token (olmoe, qwen3moe): route, then
   !> accumulate the selected experts in rank order. Allocates nothing.
-  subroutine moe_ffn_token(layer, hp, x_in, x_out, ws, do_opt, do_par, do_det)
+  subroutine moe_ffn_token(layer, l, store, hp, x_in, x_out, ws, do_opt, do_par, do_det, status)
     type(ft_layer_t), intent(in) :: layer
+    integer, intent(in) :: l
+    type(ft_expert_store_t), intent(in) :: store
     type(ft_hparams_t), intent(in) :: hp
     real(real32), contiguous, intent(in) :: x_in(:)
     real(real32), contiguous, intent(out) :: x_out(:)
     type(ft_workspace_t), intent(inout) :: ws
     logical, intent(in) :: do_opt, do_par, do_det
-    integer :: d, k, n_ff_e, e, r, tg, tu, i
+    type(ft_status_t), intent(out) :: status
+    integer :: d, k, n_ff_e, e, r, tg, tu, i, s
     real(real32) :: w_e
+
+    status = ft_status_ok()
 
     d = hp%n_embd
     k = hp%n_experts_used
@@ -1929,34 +1951,16 @@ contains
     do r = 1, k
       e = ws%moe_sel(r)
       w_e = ws%moe_sel_w(r)
-      if (do_par .and. layer%wgate_exps(e)%ggml_type == GGML_TYPE_F32 .and. &
-          layer%wup_exps(e)%ggml_type == GGML_TYPE_F32) then
-        call ft_matvec_gate_up_f32_dc(ws%hb(1:n_ff_e), ws%hb2(1:n_ff_e), &
-                                      layer%wgate_exps(e)%f32, layer%wup_exps(e)%f32, x_in)
-      else if (do_par .and. tg > 0 .and. tu > 0 .and. &
-               allocated(layer%wgate_exps(e)%raw) .and. allocated(layer%wup_exps(e)%raw) .and. &
-               (layer%wgate_exps(e)%is_le .eqv. layer%wup_exps(e)%is_le)) then
-        call ft_matvec_gate_up_q_dc(ws%hb(1:n_ff_e), ws%hb2(1:n_ff_e), &
-                                    layer%wgate_exps(e)%raw, layer%wup_exps(e)%raw, &
-                                    tg, tu, d, n_ff_e, layer%wgate_exps(e)%is_le, x_in, &
-                                    ws%moe_x_q8_sc, ws%moe_x_q8_q, ws%moe_x_qk_sc, ws%moe_x_qk_q, ws%moe_x_qk_bs)
+      if (store%on_demand) then
+        call ft_expert_fetch(ws%experts, store, l, e, s, status)
+        if (.not. ft_is_ok(status)) return
+        associate (x => ws%experts%slot(s))
+          call expert_token(x%gate, x%up, x%down, tg, tu, d, n_ff_e, x_in, ws, do_opt, do_par, do_det)
+        end associate
       else
-        call matvec_weight_prequant(ws%hb(1:n_ff_e), layer%wgate_exps(e), x_in, &
-                                    ws%moe_x_q8_sc, ws%moe_x_q8_q, ws%moe_x_qk_sc, ws%moe_x_qk_q, ws%moe_x_qk_bs, do_opt, do_par)
-        call matvec_weight_prequant(ws%hb2(1:n_ff_e), layer%wup_exps(e), x_in, &
-                                    ws%moe_x_q8_sc, ws%moe_x_q8_q, ws%moe_x_qk_sc, ws%moe_x_qk_q, ws%moe_x_qk_bs, do_opt, do_par)
+        call expert_token(layer%wgate_exps(e), layer%wup_exps(e), layer%wdown_exps(e), &
+                          tg, tu, d, n_ff_e, x_in, ws, do_opt, do_par, do_det)
       end if
-
-      if (do_det) then
-        call ft_swiglu_portable(ws%hb_out, ws%hb, ws%hb2, n_ff_e)
-      else
-        call ft_swiglu_f32_ref(ws%hb_out, ws%hb, ws%hb2, n_ff_e)
-      end if
-
-      call matvec_weight_dispatch(ws%moe_out, layer%wdown_exps(e), ws%hb_out(1:n_ff_e), &
-                                  ws%act_q8_scales, ws%act_q8_vals, &
-                                  ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, &
-                                  do_opt, do_par)
       do i = 1, d
         x_out(i) = x_out(i) + w_e * ws%moe_out(i)
       end do
@@ -1964,12 +1968,53 @@ contains
 
   end subroutine moe_ffn_token
 
+  !> One expert applied to one token, from the workspace's quantized input to
+  !> ws%moe_out. The weights may live in ws%experts, which this never changes.
+  subroutine expert_token(gate, up, down, tg, tu, d, n_ff_e, x_in, ws, do_opt, do_par, do_det)
+    type(ft_weight_2d_t), intent(in) :: gate, up, down
+    integer, intent(in) :: tg, tu, d, n_ff_e
+    real(real32), contiguous, intent(in) :: x_in(:)
+    type(ft_workspace_t), intent(inout) :: ws
+    logical, intent(in) :: do_opt, do_par, do_det
+
+    if (do_par .and. gate%ggml_type == GGML_TYPE_F32 .and. &
+        up%ggml_type == GGML_TYPE_F32) then
+      call ft_matvec_gate_up_f32_dc(ws%hb(1:n_ff_e), ws%hb2(1:n_ff_e), &
+                                    gate%f32, up%f32, x_in)
+    else if (do_par .and. tg > 0 .and. tu > 0 .and. &
+             allocated(gate%raw) .and. allocated(up%raw) .and. &
+             (gate%is_le .eqv. up%is_le)) then
+      call ft_matvec_gate_up_q_dc(ws%hb(1:n_ff_e), ws%hb2(1:n_ff_e), &
+                                  gate%raw, up%raw, &
+                                  tg, tu, d, n_ff_e, gate%is_le, x_in, &
+                                  ws%moe_x_q8_sc, ws%moe_x_q8_q, ws%moe_x_qk_sc, ws%moe_x_qk_q, ws%moe_x_qk_bs)
+    else
+      call matvec_weight_prequant(ws%hb(1:n_ff_e), gate, x_in, &
+                                  ws%moe_x_q8_sc, ws%moe_x_q8_q, ws%moe_x_qk_sc, ws%moe_x_qk_q, ws%moe_x_qk_bs, do_opt, do_par)
+      call matvec_weight_prequant(ws%hb2(1:n_ff_e), up, x_in, &
+                                  ws%moe_x_q8_sc, ws%moe_x_q8_q, ws%moe_x_qk_sc, ws%moe_x_qk_q, ws%moe_x_qk_bs, do_opt, do_par)
+    end if
+
+    if (do_det) then
+      call ft_swiglu_portable(ws%hb_out, ws%hb, ws%hb2, n_ff_e)
+    else
+      call ft_swiglu_f32_ref(ws%hb_out, ws%hb, ws%hb2, n_ff_e)
+    end if
+
+    call matvec_weight_dispatch(ws%moe_out, down, ws%hb_out(1:n_ff_e), &
+                                ws%act_q8_scales, ws%act_q8_vals, &
+                                ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, &
+                                do_opt, do_par)
+  end subroutine expert_token
+
   !> Batched MoE FFN: route every column first, then visit each selected expert
   !> once with all of its columns so its weights are read and unpacked once per
   !> tile. Contributions are kept per rank and summed in each token's own rank
   !> order, so grouping cannot change the result.
-  subroutine moe_ffn_batch(layer, hp, x, y, nb, ws, moe, do_opt, do_par, do_det)
+  subroutine moe_ffn_batch(layer, l, store, hp, x, y, nb, ws, moe, do_opt, do_par, do_det, status)
     type(ft_layer_t), intent(in) :: layer
+    integer, intent(in) :: l
+    type(ft_expert_store_t), intent(in) :: store
     type(ft_hparams_t), intent(in) :: hp
     real(real32), contiguous, intent(in) :: x(:, :)
     real(real32), contiguous, intent(inout) :: y(:, :)
@@ -1977,8 +2022,10 @@ contains
     type(ft_workspace_t), intent(inout) :: ws
     type(moe_scratch_t), intent(inout) :: moe
     logical, intent(in) :: do_opt, do_par, do_det
-    integer :: d, k, n_ff, e, r, t, g, n_g, i, tg, tu
+    type(ft_status_t), intent(out) :: status
+    integer :: d, k, n_ff, e, r, t, g, n_g, i, tg, tu, s
 
+    status = ft_status_ok()
     d = hp%n_embd
     k = hp%n_experts_used
     n_ff = hp%n_ff_exp
@@ -2013,19 +2060,15 @@ contains
           call ft_quantize_q8_k_ref(moe%x(:, g), d, moe%qk_sc(:, g), moe%qk_q(:, g), moe%qk_bs(:, g))
         end do
       end if
-      call matmul_weight_prequant(moe%hb, layer%wgate_exps(e), moe%x, moe%q8_sc, moe%q8_q, &
-                                  moe%qk_sc, moe%qk_q, moe%qk_bs, n_g)
-      call matmul_weight_prequant(moe%hb2, layer%wup_exps(e), moe%x, moe%q8_sc, moe%q8_q, &
-                                  moe%qk_sc, moe%qk_q, moe%qk_bs, n_g)
-      do g = 1, n_g
-        if (do_det) then
-          call ft_swiglu_portable(moe%hbo(:, g), moe%hb(:, g), moe%hb2(:, g), n_ff)
-        else
-          call ft_swiglu_f32_ref(moe%hbo(:, g), moe%hb(:, g), moe%hb2(:, g), n_ff)
-        end if
-      end do
-      call matmul_weight_dispatch(moe%out, layer%wdown_exps(e), moe%hbo, moe%q8_sc, moe%q8_q, &
-                                  moe%qk_sc, moe%qk_q, moe%qk_bs, n_g)
+      if (store%on_demand) then
+        call ft_expert_fetch(ws%experts, store, l, e, s, status)
+        if (.not. ft_is_ok(status)) return
+        associate (x_s => ws%experts%slot(s))
+          call expert_batch(x_s%gate, x_s%up, x_s%down, n_ff, n_g, moe, do_det)
+        end associate
+      else
+        call expert_batch(layer%wgate_exps(e), layer%wup_exps(e), layer%wdown_exps(e), n_ff, n_g, moe, do_det)
+      end if
       do g = 1, n_g
         moe%part(1:d, moe%rank(g), moe%col(g)) = moe%out(1:d, g)
       end do
@@ -2040,6 +2083,29 @@ contains
       end do
     end do
   end subroutine moe_ffn_batch
+
+  !> One expert applied to the n_g gathered columns of moe%x, into moe%out.
+  subroutine expert_batch(gate, up, down, n_ff, n_g, moe, do_det)
+    type(ft_weight_2d_t), intent(in) :: gate, up, down
+    integer, intent(in) :: n_ff, n_g
+    type(moe_scratch_t), intent(inout) :: moe
+    logical, intent(in) :: do_det
+    integer :: g
+
+    call matmul_weight_prequant(moe%hb, gate, moe%x, moe%q8_sc, moe%q8_q, &
+                                moe%qk_sc, moe%qk_q, moe%qk_bs, n_g)
+    call matmul_weight_prequant(moe%hb2, up, moe%x, moe%q8_sc, moe%q8_q, &
+                                moe%qk_sc, moe%qk_q, moe%qk_bs, n_g)
+    do g = 1, n_g
+      if (do_det) then
+        call ft_swiglu_portable(moe%hbo(:, g), moe%hb(:, g), moe%hb2(:, g), n_ff)
+      else
+        call ft_swiglu_f32_ref(moe%hbo(:, g), moe%hb(:, g), moe%hb2(:, g), n_ff)
+      end if
+    end do
+    call matmul_weight_dispatch(moe%out, down, moe%hbo, moe%q8_sc, moe%q8_q, &
+                                moe%qk_sc, moe%qk_q, moe%qk_bs, n_g)
+  end subroutine expert_batch
 
   !> Allocate the bounded scratch for one prompt tile of grouped experts.
   subroutine moe_scratch_init(moe, hp, tile, astat)

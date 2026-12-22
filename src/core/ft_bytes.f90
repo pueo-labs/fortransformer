@@ -431,6 +431,7 @@ contains
     end if
 
     fsu_pos = stream%file_pos + 1_int64
+    stream%buf_len = 0_int64 ! a failed read leaves the buffer undefined
     read (stream%unit, pos=fsu_pos, iostat=ios) stream%buf(1:to_read)
     if (ios /= 0) then
       status = ft_status_err(FT_ERR_IO, "stream read failed before declared EOF")

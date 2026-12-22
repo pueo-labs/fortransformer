@@ -47,6 +47,7 @@ program main
                             ft_choice_result_t, ft_generate_choices_constrained, &
                             ft_generate_json_constrained, ft_generate_namelist_constrained, &
                             ft_schema_t, ft_schema_compile, ft_generate_schema_constrained, &
+                            ft_expert_cache_init, &
                             ft_team_result_t, ft_team_run, ft_print_team_report, &
                             ft_team_format_json, ft_team_save_trace_md, &
                             ft_mcp_server_t, ft_mcp_serve_stdio, &
@@ -668,6 +669,7 @@ contains
     integer(int64) :: seed
     logical :: add_bos, show_trace, dump_ops, use_opt, use_par, plain_mode, has_sys, det_mode
     logical :: receipt_exists, default_max
+    integer :: expert_mib
     logical :: use_chat, no_think, stream_mode, do_sha, has_save_kv, has_load_kv
     character(len=:), allocatable :: a, val_s, model_path, prompt_text, sys_msg
     character(len=:), allocatable :: p1, p2, detok_gen, detok_all, stop_seq
@@ -725,6 +727,7 @@ contains
     chat_fmt = 0
     kv_mode = FT_KV_F32
     max_new = -1
+    expert_mib = 0
     seed = 42_int64
     sp = ft_sampler_default()
     idx = 2
@@ -759,6 +762,14 @@ contains
       else if (a == "--schema") then
         if (idx + 1 > total_args) call fail_usage("--schema requires a file", "run")
         call get_arg_alloc(idx + 1, schema_path)
+        idx = idx + 2
+      else if (a == "--expert-cache") then
+        if (idx + 1 > total_args) call fail_usage("--expert-cache requires a size in MiB", "run")
+        call get_arg_alloc(idx + 1, val_s)
+        read (val_s, *, iostat=ios) expert_mib
+        if (verify(val_s, "0123456789") > 0) ios = 1
+        if (ios /= 0 .or. expert_mib < 1 .or. expert_mib > 16777216) &
+          call fail_usage("--expert-cache must be a whole number of MiB from 1", "run")
         idx = idx + 2
       else if (a == "--kv-dir") then
         if (idx + 1 > total_args) call print_usage_and_fail()
@@ -1026,7 +1037,7 @@ contains
 
     if (allocated(receipt_path)) then
       if (has_draft .or. has_lookup .or. has_choices .or. json_obj_mode .or. nml_mode .or. dump_ops .or. &
-          allocated(schema_path) .or. &
+          allocated(schema_path) .or. expert_mib > 0 .or. &
           has_load_kv .or. has_kv_dir .or. yarn_scale_override > 0.0_real32 .or. yarn_orig_override > 0) then
         call fail_usage("--receipt records plain generation from an empty cache only", "run")
       end if
@@ -1035,7 +1046,7 @@ contains
       if (receipt_exists) call fail_usage("the receipt file already exists", "run")
     end if
 
-    call ft_model_load(model_path, model, st)
+    call ft_model_load(model_path, model, st, experts_on_demand=expert_mib > 0)
     if (.not. ft_is_ok(st)) call fail_status(st)
     if (allocated(receipt_path) .and. model%hp%n_shards > 1) then
       call fail_usage("--receipt needs a single-file model", "run")
@@ -1057,6 +1068,8 @@ contains
     end if
 
     call ft_workspace_init(ws, model%hp, st, max_ctx=run_ctx)
+    if (ft_is_ok(st) .and. expert_mib > 0) &
+      call ft_expert_cache_init(ws%experts, model%experts, int(expert_mib, int64) * 1048576_int64, st)
     if (.not. ft_is_ok(st)) then
       call ft_kv_cache_free(kv); call ft_model_free(model); call fail_status(st)
     end if
@@ -1336,6 +1349,10 @@ contains
       write (output_unit, '(a,f8.1,a,f7.1,a,f7.1,a)') "  telemetry      ttft=", &
         gstats%ttft_secs * 1000.0_real64, " ms   prefill=", gstats%prefill_tok_s, &
         " tok/s   decode=", gstats%decode_tok_s, " tok/s"
+      if (expert_mib > 0) then
+        write (output_unit, '(a,i0,a,i0,a,f0.1,a)') "  expert cache   hits=", ws%experts%hits, &
+          "   reads=", ws%experts%misses, "   read=", real(ws%experts%bytes_read, real64) / 1048576.0_real64, " MiB"
+      end if
       write (output_unit, '(a,a)') "  full_text      ", detok_all
 
       if (show_trace .and. trace%valid) then
@@ -1422,8 +1439,9 @@ contains
     type(ft_status_t) :: st
     integer(int32), allocatable :: prompt_ids(:), gen_ids(:)
     character(len=128), allocatable :: choice_items(:)
-    integer :: n_ch, p0, pc, k_ch
+    integer :: n_ch, p0, pc, k_ch, expert_mib
 
+    expert_mib = 0
     chat_fmt = FT_CHAT_AUTO
     kv_mode = FT_KV_F32
     max_new = 256
@@ -1477,6 +1495,14 @@ contains
         else if (a == "--schema") then
           if (idx + 1 > total_args) call fail_usage("--schema requires a file", "ask")
           call get_arg_alloc(idx + 1, schema_path)
+          idx = idx + 2
+        else if (a == "--expert-cache") then
+          if (idx + 1 > total_args) call fail_usage("--expert-cache requires a size in MiB", "ask")
+          call get_arg_alloc(idx + 1, val_s)
+          read (val_s, *, iostat=ios) expert_mib
+          if (verify(val_s, "0123456789") > 0) ios = 1
+          if (ios /= 0 .or. expert_mib < 1 .or. expert_mib > 16777216) &
+            call fail_usage("--expert-cache must be a whole number of MiB from 1", "ask")
           idx = idx + 2
         else if (a == "--quiet" .or. a == "-q") then
           quiet_mode = .true.; idx = idx + 1
@@ -1588,7 +1614,7 @@ contains
 
     use_color = ft_ui_color_enabled(no_color_opt .or. json_mode .or. quiet_mode)
 
-    call ft_model_load(model_path, model, st)
+    call ft_model_load(model_path, model, st, experts_on_demand=expert_mib > 0)
     if (.not. ft_is_ok(st)) call fail_status(st)
 
     run_ctx = min(model%hp%n_ctx, ctx_cap)
@@ -1598,6 +1624,8 @@ contains
       call ft_model_free(model); call fail_status(st)
     end if
     call ft_workspace_init(ws, model%hp, st, max_ctx=run_ctx)
+    if (ft_is_ok(st) .and. expert_mib > 0) &
+      call ft_expert_cache_init(ws%experts, model%experts, int(expert_mib, int64) * 1048576_int64, st)
     if (.not. ft_is_ok(st)) then
       call ft_kv_cache_free(kv); call ft_model_free(model); call fail_status(st)
     end if
@@ -4545,7 +4573,7 @@ contains
     print '(a)', "                     [--chat auto|chatml|llama3] [--system MSG] [--no-think] [--stop S]"
     print '(a)', "                     [--save-kv NEW_FILE] [--load-kv F] [--kv-dir DIR] [--kv-f16|--kv-q8]"
     print '(a)', "                     [--opt|--par] [--deterministic] [--stream] [--plain|--json]"
-    print '(a)', "                     [--receipt NEW_FILE] <model.gguf> <prompt>"
+    print '(a)', "                     [--receipt NEW_FILE] [--expert-cache MIB] <model.gguf> <prompt>"
     print '(a)', "  fortransformer replay [--ref|--opt|--par] [--deterministic] <model.gguf> <receipt>"
     print '(a)', "  fortransformer tokenize [--bos|--no-bos] [--special] [--ids|--count|--file|--decode|--vocab] <model.gguf> <arg>"
     print '(a)', ""
@@ -4589,6 +4617,7 @@ contains
       print '(a)', "           --choices A,B,C --json-object --namelist --json --quiet --no-color"
       print '(a)', "           --schema FILE   fill a JSON Schema; add --namelist for a Fortran namelist"
       print '(a)', "           --kv-f16 --kv-q8 --ref --opt --par --deterministic --seed S"
+      print '(a)', "           --expert-cache MIB   read mixture-of-experts weights from the file as needed"
       print '(a)', ft_ui_bold("Examples:", cli_color)
       print '(a)', "  fortransformer model.gguf ""Explain RMSNorm concisely."""
       print '(a)', "  FORTRANSFORMER_MODEL=model.gguf fortransformer ask --choices ""Yes,No"" " // &

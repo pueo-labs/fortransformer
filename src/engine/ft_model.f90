@@ -23,6 +23,8 @@ module ft_model
   use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES, &
                           FT_QK5_0, FT_Q5_0_BYTES
   use ft_kquants_ref, only: FT_QK_K, FT_Q4_K_BYTES, FT_Q5_K_BYTES, FT_Q6_K_BYTES
+  use ft_experts, only: ft_weight_2d_t, ft_expert_part_t, ft_expert_store_t, ft_expert_cache_t, &
+                        ft_expert_store_file, ft_expert_store_reset, ft_expert_cache_free
   use ft_tokenizer, only: ft_tokenizer_t, ft_tokenizer_load_gguf, ft_tokenizer_free
   implicit none
   private
@@ -72,18 +74,6 @@ module ft_model
     real(real32) :: moe_weights_scale = 1.0_real32
   end type ft_hparams_t
 
-  !> 2D weight matrix stored in GGUF column-contiguous order (n_in, n_out):
-  !> F32 tensors occupy f32(n_in, n_out); quantized tensors stay packed in
-  !> single-stream AoS raw(:) for optimal hardware prefetching and zero extra RAM.
-  type :: ft_weight_2d_t
-    integer(int32) :: ggml_type = -1_int32
-    integer :: n_in = 0
-    integer :: n_out = 0
-    logical :: is_le = .true.
-    real(real32), allocatable :: f32(:, :)
-    integer(int8), allocatable :: raw(:)
-  end type ft_weight_2d_t
-
   type :: ft_layer_t
     real(real32), allocatable :: attn_norm(:)
     real(real32), allocatable :: attn_post_norm(:)
@@ -118,6 +108,8 @@ module ft_model
     logical :: loaded = .false.
     integer(int64) :: weight_bytes = 0_int64    ! every tensor payload in the file
     integer(int64) :: load_copy_bytes = 0_int64 ! largest temporary while loading
+    integer(int64) :: expert_bytes = 0_int64    ! part of weight_bytes held by experts
+    type(ft_expert_store_t) :: experts          ! where to read experts on demand
     type(ft_hparams_t) :: hp
     type(ft_tokenizer_t) :: tok
     type(ft_weight_2d_t) :: token_embd
@@ -166,6 +158,7 @@ module ft_model
     real(real32), allocatable :: moe_x_q8_sc(:), moe_x_qk_sc(:)
     integer(int8), allocatable :: moe_x_q8_q(:), moe_x_qk_q(:)
     integer(int32), allocatable :: moe_x_qk_bs(:)
+    type(ft_expert_cache_t) :: experts          ! used only with experts on demand
   end type ft_workspace_t
 
 contains
@@ -175,12 +168,14 @@ contains
   !> max_bytes refuses a file whose tensors plus the largest loading copy exceed
   !> the budget, before any tensor is read. header_only stops at the same point
   !> and returns hyperparameters and byte totals with model%loaded false.
-  subroutine ft_model_load(path, model, status, max_bytes, header_only)
+  !> experts_on_demand leaves expert weights in the file. Every workspace then
+  !> needs ft_expert_cache_init, and max_bytes does not count the experts.
+  subroutine ft_model_load(path, model, status, max_bytes, header_only, experts_on_demand)
     character(len=*), intent(in) :: path
     type(ft_model_t), intent(out) :: model
     type(ft_status_t), intent(out) :: status
     integer(int64), intent(in), optional :: max_bytes
-    logical, intent(in), optional :: header_only
+    logical, intent(in), optional :: header_only, experts_on_demand
     type(ft_gguf_info_t) :: info0
     type(ft_gguf_split_t) :: split_info
     type(ft_gguf_info_t), allocatable :: shards(:)
@@ -188,6 +183,7 @@ contains
     character(len=:), allocatable :: arch, mname, prefix, scale_type
     character(len=32) :: lnum
     integer(int64) :: v_ctx, v_embd, v_layers, v_ff, v_heads, v_kv, v_dhead, v_rot
+    integer(int64) :: resident
     integer(int64) :: v_swa, v_norope, v_exp, v_exp_used, v_ff_exp, s_idx, t_idx
     real(real64) :: r_eps, r_base, r_scale, r_wscale
     logical :: found, is_split_load, b_norm
@@ -447,10 +443,16 @@ contains
       kn_dim = model%hp%d_head
     end if
 
-    call tensor_totals(shards, model%weight_bytes, model%load_copy_bytes)
+    call tensor_totals(shards, model%weight_bytes, model%load_copy_bytes, model%expert_bytes)
+    if (present(experts_on_demand)) model%experts%on_demand = experts_on_demand
+    if (model%experts%on_demand .and. (model%hp%n_experts <= 0 .or. model%expert_bytes <= 0_int64)) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "this model has no experts to read on demand")
+      goto 900
+    end if
+    resident = model%weight_bytes
+    if (model%experts%on_demand) resident = resident - model%expert_bytes
     if (present(max_bytes)) then
-      if (max_bytes < model%load_copy_bytes .or. &
-          model%weight_bytes > max_bytes - model%load_copy_bytes) then
+      if (max_bytes < model%load_copy_bytes .or. resident > max_bytes - model%load_copy_bytes) then
         status = ft_status_err(FT_ERR_LIMIT, "model weights exceed the memory budget")
         goto 900
       end if
@@ -593,17 +595,7 @@ contains
                                    model%hp%n_embd, model%hp%n_experts, &
                                    model%layers(l)%wmoe_gate, status)
         if (.not. ft_is_ok(status)) goto 900
-        call load_weight_3d_shards(shards, streams, prefix // "ffn_gate_exps.weight", &
-                                   model%hp%n_embd, model%hp%n_ff_exp, model%hp%n_experts, &
-                                   model%layers(l)%wgate_exps, status)
-        if (.not. ft_is_ok(status)) goto 900
-        call load_weight_3d_shards(shards, streams, prefix // "ffn_up_exps.weight", &
-                                   model%hp%n_embd, model%hp%n_ff_exp, model%hp%n_experts, &
-                                   model%layers(l)%wup_exps, status)
-        if (.not. ft_is_ok(status)) goto 900
-        call load_weight_3d_shards(shards, streams, prefix // "ffn_down_exps.weight", &
-                                   model%hp%n_ff_exp, model%hp%n_embd, model%hp%n_experts, &
-                                   model%layers(l)%wdown_exps, status)
+        call load_experts(model, shards, streams, prefix, l, status)
         if (.not. ft_is_ok(status)) goto 900
       else
         model%layers(l)%is_moe = .false.
@@ -631,6 +623,10 @@ contains
       end if
     end do
 
+    if (model%experts%on_demand) then
+      call finish_expert_store(model, shards, streams, status)
+      if (.not. ft_is_ok(status)) goto 900
+    end if
     call close_streams(streams)
     call free_shards(shards)
     if (is_split_load) call ft_gguf_split_free(split_info)
@@ -644,6 +640,73 @@ contains
     if (is_split_load) call ft_gguf_split_free(split_info)
     call ft_model_free(model)
   end subroutine ft_model_load
+
+  subroutine load_experts(model, shards, streams, prefix, l, status)
+    type(ft_model_t), intent(inout) :: model
+    type(ft_gguf_info_t), intent(in) :: shards(:)
+    type(ft_stream_t), intent(inout) :: streams(:)
+    character(len=*), intent(in) :: prefix
+    integer, intent(in) :: l
+    type(ft_status_t), intent(out) :: status
+
+    associate (hp => model%hp, layer => model%layers(l))
+      if (model%experts%on_demand) then
+        if (.not. allocated(model%experts%part)) allocate (model%experts%part(3, hp%n_layers))
+        call load_weight_3d_shards(shards, streams, prefix // "ffn_gate_exps.weight", hp%n_embd, &
+                                   hp%n_ff_exp, hp%n_experts, layer%wgate_exps, status, model%experts%part(1, l))
+        if (ft_is_ok(status)) &
+          call load_weight_3d_shards(shards, streams, prefix // "ffn_up_exps.weight", hp%n_embd, &
+                                     hp%n_ff_exp, hp%n_experts, layer%wup_exps, status, model%experts%part(2, l))
+        if (ft_is_ok(status)) &
+          call load_weight_3d_shards(shards, streams, prefix // "ffn_down_exps.weight", hp%n_ff_exp, &
+                                     hp%n_embd, hp%n_experts, layer%wdown_exps, status, model%experts%part(3, l))
+      else
+        call load_weight_3d_shards(shards, streams, prefix // "ffn_gate_exps.weight", hp%n_embd, &
+                                   hp%n_ff_exp, hp%n_experts, layer%wgate_exps, status)
+        if (ft_is_ok(status)) &
+          call load_weight_3d_shards(shards, streams, prefix // "ffn_up_exps.weight", hp%n_embd, &
+                                     hp%n_ff_exp, hp%n_experts, layer%wup_exps, status)
+        if (ft_is_ok(status)) &
+          call load_weight_3d_shards(shards, streams, prefix // "ffn_down_exps.weight", hp%n_ff_exp, &
+                                     hp%n_embd, hp%n_experts, layer%wdown_exps, status)
+      end if
+    end associate
+  end subroutine load_experts
+
+  !> Sizes the cache needs, and what each file looked like when it was loaded.
+  subroutine finish_expert_store(model, shards, streams, status)
+    type(ft_model_t), intent(inout) :: model
+    type(ft_gguf_info_t), intent(in) :: shards(:)
+    type(ft_stream_t), intent(inout) :: streams(:)
+    type(ft_status_t), intent(out) :: status
+    integer(int64) :: triple
+    integer :: l, k, s
+
+    if (.not. allocated(model%experts%part)) then
+      status = ft_status_err(FT_ERR_FORMAT, "the model names experts but no layer uses them")
+      return
+    end if
+    associate (store => model%experts)
+      store%n_experts = model%hp%n_experts
+      store%n_used = model%hp%n_experts_used
+      store%total_bytes = model%expert_bytes
+      do l = 1, size(store%part, 2)
+        triple = 0_int64
+        do k = 1, 3
+          triple = triple + store%part(k, l)%slice
+          if (store%part(k, l)%ggml_type == GGML_TYPE_F32) &
+            store%copy_bytes = max(store%copy_bytes, store%part(k, l)%slice)
+        end do
+        store%largest = max(store%largest, triple)
+      end do
+      allocate (store%file(size(shards)))
+      do s = 1, size(shards)
+        call ft_expert_store_file(store%file(s), shards(s)%path, shards(s)%file_size, &
+                                  shards(s)%data_offset, streams(s), status)
+        if (.not. ft_is_ok(status)) return
+      end do
+    end associate
+  end subroutine finish_expert_store
 
   !> Wave 3 compatibility alias for ft_model_load.
   subroutine ft_model_load_f32(path, model, status)
@@ -672,6 +735,8 @@ contains
     model%hp = ft_hparams_t()
     model%weight_bytes = 0_int64
     model%load_copy_bytes = 0_int64
+    model%expert_bytes = 0_int64
+    call ft_expert_store_reset(model%experts)
     call ft_tokenizer_free(model%tok)
     call free_weight_2d(model%token_embd)
     if (allocated(model%output_norm)) deallocate (model%output_norm)
@@ -725,18 +790,21 @@ contains
 
   !> Sum tensor payloads and find the largest temporary the loader holds beside
   !> its destination. Only F32 matrices are decoded through a second buffer.
-  subroutine tensor_totals(shards, total, largest_copy)
+  !> Stacked expert tensors are the only ones with three dimensions.
+  subroutine tensor_totals(shards, total, largest_copy, experts)
     type(ft_gguf_info_t), intent(in) :: shards(:)
-    integer(int64), intent(out) :: total, largest_copy
+    integer(int64), intent(out) :: total, largest_copy, experts
     integer(int64) :: i, copy
     integer :: s
 
     total = 0_int64
+    experts = 0_int64
     largest_copy = 0_int64
     do s = 1, size(shards)
       do i = 1_int64, shards(s)%tensor_count
         associate (t => shards(s)%tensors(i))
           total = total + t%n_bytes
+          if (t%n_dims == 3_int32) experts = experts + t%n_bytes
           if (t%ggml_type /= GGML_TYPE_F32 .or. t%n_dims < 2_int32) cycle
           copy = t%n_bytes
           if (t%n_dims == 3_int32) copy = copy / max(1_int64, t%dims(3))
@@ -774,8 +842,10 @@ contains
     nbytes = nbytes + 12_int64 * e + 8_int64 * k
   end function ft_workspace_bytes
 
+  !> A workspace that is already set up is freed first, which closes the file of
+  !> its expert cache.
   subroutine ft_workspace_init(ws, hp, status, max_ctx)
-    type(ft_workspace_t), intent(out) :: ws
+    type(ft_workspace_t), intent(inout) :: ws
     type(ft_hparams_t), intent(in) :: hp
     type(ft_status_t), intent(out) :: status
     integer, intent(in), optional :: max_ctx
@@ -783,6 +853,7 @@ contains
     integer :: n_ff, n_exp, n_sel, astat
     integer(int64) :: ws_bytes
 
+    call ft_workspace_free(ws)
     if (hp%n_embd <= 0 .or. hp%n_ff <= 0 .or. hp%n_vocab <= 0 .or. &
         hp%n_ctx <= 0 .or. hp%n_heads <= 0 .or. hp%n_kv_heads <= 0 .or. &
         hp%d_head <= 0 .or. hp%n_rot <= 0) then
@@ -849,6 +920,7 @@ contains
     type(ft_workspace_t), intent(inout) :: ws
 
     ws%initialized = .false.
+    call ft_expert_cache_free(ws%experts)
     if (allocated(ws%x)) deallocate (ws%x)
     if (allocated(ws%xb)) deallocate (ws%xb)
     if (allocated(ws%xb2)) deallocate (ws%xb2)
@@ -1000,13 +1072,15 @@ contains
     call load_weight_2d(shards(s_idx), streams(s_idx), name, n0, n1, w, status)
   end subroutine load_weight_2d_shards
 
-  subroutine load_weight_3d_shards(shards, streams, name, n0, n1, n_exp, w_exps, status)
+  !> With part present, record where the experts are and read none of them.
+  subroutine load_weight_3d_shards(shards, streams, name, n0, n1, n_exp, w_exps, status, part)
     type(ft_gguf_info_t), intent(in) :: shards(:)
     type(ft_stream_t), intent(inout) :: streams(:)
     character(len=*), intent(in) :: name
     integer, intent(in) :: n0, n1, n_exp
     type(ft_weight_2d_t), allocatable, intent(out) :: w_exps(:)
     type(ft_status_t), intent(out) :: status
+    type(ft_expert_part_t), intent(out), optional :: part
     integer(int64) :: s_idx, tidx
 
     call find_tensor_in_shards(shards, name, s_idx, tidx)
@@ -1014,7 +1088,8 @@ contains
       status = ft_status_err(FT_ERR_FORMAT, "missing required 3D MoE tensor: " // name)
       return
     end if
-    call load_weight_3d(shards(s_idx), streams(s_idx), name, n0, n1, n_exp, w_exps, status)
+    call load_weight_3d(shards(s_idx), streams(s_idx), name, n0, n1, n_exp, w_exps, status, part)
+    if (present(part)) part%file = int(s_idx)
   end subroutine load_weight_3d_shards
 
   subroutine load_f32_1d(info, stream, name, n0, vec, status)
@@ -1145,13 +1220,14 @@ contains
 
   !> Load a 3D stacked MoE expert tensor [n0, n1, n_exp] directly slice-by-slice
   !> via the persistent shard stream with zero extra peak RAM copy.
-  subroutine load_weight_3d(info, stream, name, n0, n1, n_exp, w_exps, status)
+  subroutine load_weight_3d(info, stream, name, n0, n1, n_exp, w_exps, status, part)
     type(ft_gguf_info_t), intent(in) :: info
     type(ft_stream_t), intent(inout) :: stream
     character(len=*), intent(in) :: name
     integer, intent(in) :: n0, n1, n_exp
     type(ft_weight_2d_t), allocatable, intent(out) :: w_exps(:)
     type(ft_status_t), intent(out) :: status
+    type(ft_expert_part_t), intent(out), optional :: part
     integer(int64) :: tidx, slice_bytes, blk_bytes, rel_off, elem_off
     integer(int32) :: gtype
     integer(int8), allocatable :: raw_slice(:)
@@ -1215,6 +1291,20 @@ contains
       return
     end if
 
+    if (present(part)) then
+      ! Every later read stays inside the extent checked here.
+      if (info%tensors(tidx)%abs_offset < 0_int64 .or. &
+          info%tensors(tidx)%n_bytes > info%file_size - info%tensors(tidx)%abs_offset) then
+        status = ft_status_err(FT_ERR_FORMAT, "expert tensor lies outside the file: " // name)
+        return
+      end if
+      part%first = info%tensors(tidx)%abs_offset
+      part%slice = slice_bytes
+      part%ggml_type = gtype
+      part%n_in = n0
+      part%n_out = n1
+      part%is_le = info%is_little_endian
+    end if
     allocate (w_exps(n_exp), stat=astat)
     if (astat /= 0) then
       status = ft_status_err(FT_ERR_LIMIT, "not enough memory for MoE tensor: " // name)
@@ -1225,6 +1315,7 @@ contains
       w_exps(e)%n_in = n0
       w_exps(e)%n_out = n1
       w_exps(e)%is_le = info%is_little_endian
+      if (present(part)) cycle
       rel_off = int(e - 1, int64) * slice_bytes
 
       if (gtype == GGML_TYPE_F32) then

@@ -1,5 +1,9 @@
 # Release notes
 
+## Unreleased
+
+- Run [expert models larger than memory](docs/expert-cache.md) with `--expert-cache MIB`. Experts are read from the file when needed, and every logit keeps the same bits at any budget.
+
 ## 1.5.0
 
 - [Save a receipt and repeat a run](docs/receipts.md) with `run --receipt` and `replay`. The result says whether every logit matched and names the first difference.
@@ -488,6 +492,12 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - Decode Q4_K coefficients once, group experts per tile and share cache rows between query heads. Bits stay the same.
 - Plan session memory and return a status when an allocation fails.
 - Test with threaded Flang and with address and undefined behavior checks on every change. Compile for NVIDIA GPUs when source files change.
+
+## Wave 53. Expert models larger than memory
+
+- Keep only the place of each expert in the model and give each workspace a bounded cache with least-recently-used replacement.
+- Compare every budget with the loaded model bit for bit, over seven tensor types and byte orders and four compute paths.
+- Measure OLMoE-1B-7B from 10 to 100 percent of its expert bytes with the system file cache limited. Reading takes 55 percent of the time at half the bytes on a 432 MB/s disk.
 
 ## Wave 52. Output a program can read
 

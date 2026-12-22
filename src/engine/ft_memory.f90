@@ -9,6 +9,7 @@ module ft_memory
   use ft_kquants_ref, only: FT_QK_K
   use ft_kernels_par, only: FT_PREFILL_TBLK
   use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_bytes, FT_KV_F32, FT_KV_F16, FT_KV_Q8_0
+  use ft_experts, only: ft_expert_cache_min_bytes, ft_expert_cache_max_bytes
   use ft_model, only: ft_hparams_t, ft_model_t, ft_workspace_bytes
   implicit none
   private
@@ -17,11 +18,12 @@ module ft_memory
 
   type :: ft_memory_plan_t
     integer(int64) :: weights = 0_int64
+    integer(int64) :: experts = 0_int64 ! cache for experts read on demand
     integer(int64) :: load_copy = 0_int64
     integer(int64) :: kv = 0_int64
     integer(int64) :: workspace = 0_int64
     integer(int64) :: prefill = 0_int64
-    integer(int64) :: steady = 0_int64 ! weights + kv + workspace
+    integer(int64) :: steady = 0_int64 ! weights + experts + kv + workspace
     integer(int64) :: peak = 0_int64   ! steady or load, whichever is larger
   end type ft_memory_plan_t
 
@@ -70,8 +72,9 @@ contains
   end function blocks
 
   !> Plan a session from a loaded or header_only model. With budget present an
-  !> impossible request returns FT_ERR_LIMIT and still fills the plan.
-  subroutine ft_memory_plan(model, n_ctx, kv_type, plan, status, n_prompt, budget, all_logits)
+  !> impossible request returns FT_ERR_LIMIT and still fills the plan. Pass the
+  !> cache budget as expert_cache to plan for experts read on demand.
+  subroutine ft_memory_plan(model, n_ctx, kv_type, plan, status, n_prompt, budget, all_logits, expert_cache)
     type(ft_model_t), intent(in) :: model
     integer, intent(in) :: n_ctx
     integer(int32), intent(in) :: kv_type
@@ -80,6 +83,7 @@ contains
     integer, intent(in), optional :: n_prompt
     integer(int64), intent(in), optional :: budget
     logical, intent(in), optional :: all_logits
+    integer(int64), intent(in), optional :: expert_cache
     type(ft_kv_cache_t) :: shape
     integer :: prompt
 
@@ -100,9 +104,28 @@ contains
     shape%n_ctx = n_ctx
     plan%kv = ft_kv_cache_bytes(shape)
     plan%weights = model%weight_bytes
+    if (present(expert_cache)) then
+      if (expert_cache < 0_int64 .or. model%expert_bytes <= 0_int64) then
+        plan = ft_memory_plan_t()
+        status = ft_status_err(FT_ERR_INVALID_ARG, "memory plan needs a model with experts and a valid cache size")
+        return
+      end if
+      plan%weights = plan%weights - model%expert_bytes
+      plan%experts = expert_cache
+      ! A header alone does not give the cache's limits, so then the whole
+      ! budget counts.
+      if (model%experts%largest > 0_int64) then
+        if (expert_cache < ft_expert_cache_min_bytes(model%experts)) then
+          plan = ft_memory_plan_t()
+          status = ft_status_err(FT_ERR_LIMIT, "expert cache budget is too small for one token")
+          return
+        end if
+        plan%experts = min(expert_cache, ft_expert_cache_max_bytes(model%experts))
+      end if
+    end if
     plan%load_copy = model%load_copy_bytes
     plan%prefill = ft_prefill_bytes(model%hp, prompt, n_ctx, all_logits)
-    plan%steady = plan%weights + plan%kv + plan%workspace
+    plan%steady = plan%weights + plan%experts + plan%kv + plan%workspace
     plan%peak = max(plan%steady + plan%prefill, plan%weights + plan%load_copy)
     status = ft_status_ok()
     if (present(budget)) then
