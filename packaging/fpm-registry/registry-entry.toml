@@ -11,4 +11,5 @@
 "1.3.0" = {git="https://github.com/pueo-labs/fortransformer", tag="v1.3.0"}
 "1.4.0" = {git="https://github.com/pueo-labs/fortransformer", tag="v1.4.0"}
 "1.5.0" = {git="https://github.com/pueo-labs/fortransformer", tag="v1.5.0"}
+"1.6.0" = {git="https://github.com/pueo-labs/fortransformer", tag="v1.6.0"}
 "latest" = {git="https://github.com/pueo-labs/fortransformer"}
