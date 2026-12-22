@@ -646,7 +646,7 @@ contains
     character(len=:), allocatable :: fpath
     type(ft_kv_cache_t) :: held
     integer(int32), allocatable :: held_ids(:)
-    integer :: n_p
+    integer :: n_p, u, ios
     logical :: exists
 
     n_p = min(n_prefix, min(size(prompt_ids), cache%n_used))
@@ -665,6 +665,11 @@ contains
       call ft_kv_cache_load(fpath, held, model_sha256, held_ids, status)
       call ft_kv_cache_free(held)
       if (ft_is_ok(status)) return
+      ! Delete first, so a link to another file is removed and not written through.
+      ! Flang on Windows cannot delete, and there the file is replaced in place.
+      open (newunit=u, file=fpath, status="old", action="readwrite", iostat=ios)
+      if (ios == 0) close (u, status="delete", iostat=ios)
+      inquire (file=fpath, exist=exists)
     end if
     ! Zero-copy prefix save via n_used_override
     call ft_kv_cache_save(fpath, cache, model_sha256, prompt_ids(1:n_p), status, &

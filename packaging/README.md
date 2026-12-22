@@ -32,6 +32,7 @@ downloaded bytes.
   `windows-latest` with MSYS2 UCRT64 `gfortran`)
 - `fortransformer-linux-x86_64-threads.tar.gz`, `fortransformer-macos-arm64-threads` and
   `fortransformer-windows-x86_64-threads.exe` (Flang builds that use every core, from 1.6.0)
+- `fortransformer-threads-LICENSE-libomp.txt` (licence of the OpenMP library in the `-threads` files)
 - `fortransformer-source.tar.gz` (the tagged project source, including the build workflow)
 - `fortransformer-runtime-sources.tar.gz` (GCC runtime source and notices plus the Debian glibc source package for Linux)
 - `SHA256SUMS.txt` (SHA-256 digests for all binaries and the archives)

@@ -305,6 +305,10 @@ jobs:
           # A folder with only the archive makes the linker use it.
           mkdir -p omp dist
           cp "$(brew --prefix libomp)/lib/libomp.a" omp/
+          # Flang 23 on macOS looks for its static runtime under this other name.
+          rt=$(find -L "$(brew --prefix flang)/lib/clang" -name libflang_rt.runtime.a | head -n 1)
+          test -n "$rt"
+          ln -sf "$rt" "$(dirname "$rt")/libclang_rt.runtime_osx.a"
           export FPM_FC=flang
           fpm test --flag "$FLAGS" --link-flag "-L$PWD/omp -fopenmp -static-libflangrt"
           cp "$(find build -type f -name fortransformer -perm +111 | head -n 1)" "dist/$ARTIFACT"
@@ -475,6 +479,7 @@ jobs:
             artifacts/fortransformer-windows-x86_64.exe
             artifacts/fortransformer-macos-arm64-threads
             artifacts/fortransformer-windows-x86_64-threads.exe
+            artifacts/fortransformer-threads-LICENSE-libomp.txt
             artifacts/*.tar.gz
 
       - name: Assemble SHA256SUMS.txt and attach to GitHub Release
