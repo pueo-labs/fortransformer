@@ -4,7 +4,6 @@
 program test_linear_attention
   use fortransformer
   use ft_bpe, only: ft_bpe_pretokenize
-  use ft_tokenizer, only: FT_THINK_NONE, FT_THINK_OPEN, FT_THINK_CLOSED
   use ft_unicode, only: ft_is_letter, ft_is_mark, ft_is_number, ft_is_space
   use ft_deltanet, only: ft_deltanet_chunk_dc
   use ft_fixture_gen, only: ft_gen_synthetic_qwen35_gguf, ft_gen_synthetic_qwen2_gguf

@@ -6,15 +6,31 @@ A practical guide to using `fortransformer` from the CLI or as an `fpm` Fortran 
 
 `fortransformer` is a 100% standard Fortran 2018 transformer inference engine and math/AI evaluation workbench with zero external dependencies, zero C interop, zero OpenMP pragmas in source, and zero network calls.
 
-- **Supported architectures:** `llama` (Llama-2, Llama-3 to 3.3, TinyLlama, SmolLM2), `qwen2` (Qwen2/2.5 with QKV biases and NeoX RoPE), `qwen3` (per-head QK-Norm), `smollm3` (NoPE periodic non-RoPE layers), `olmo2` / OLMo-3 (full-dimension QK-Norm, post-norm blocks, sliding-window attention, NeoX RoPE), and Wave 14 Sparse Mixture-of-Experts `olmoe` (64-expert top-8 routing + full QK-Norm) and `qwen3moe` (top-k weight-normalized Sparse MoE + per-head QK-Norm).
+- **Supported architectures:** `llama` (Llama-2, Llama-3 to 3.3, TinyLlama, SmolLM2), `qwen2` (Qwen2/2.5 with QKV biases and NeoX RoPE), `qwen3` (per-head QK-Norm), `qwen35` ([Qwen3.5 text models](#linear-attention-models), linear attention in three of four layers), `smollm3` (NoPE periodic non-RoPE layers), `olmo2` / OLMo-3 (full-dimension QK-Norm, post-norm blocks, sliding-window attention, NeoX RoPE), and Wave 14 Sparse Mixture-of-Experts `olmoe` (64-expert top-8 routing + full QK-Norm) and `qwen3moe` (top-k weight-normalized Sparse MoE + per-head QK-Norm).
 - **Supported quantization formats:** `F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q5_0`, `Q4_K`, `Q5_K`, and `Q6_K` weights, with `F32`, `F16` (`--kv-f16`, `2.0x`), or `Q8_0` (`--kv-q8`, `3.76x`) KV cache.
 - **Supported tokenizers and chat templates:** SentencePiece unigram/BPE with byte fallback, Byte-level BPE (`gpt2`/`qwen2`/`llama3`/`smollm` regex pre-tokenizers), auto-detected ChatML and Llama-3 templates (`--chat auto`), multi-EOG stopping, and `--no-think` support for reasoning models.
 - **Explicit limits:**
   - Models are loaded into host RAM via standard Fortran `access="stream"` I/O (no `mmap`). Ensure free RAM exceeds model file size plus active KV cache (`--ctx`).
   - Context budget is strict: `prompt_len + max_tokens <= active_ctx` (no silent context shifting).
-  - Gated DeltaNet linear-recurrent attention kernels (`ft_deltanet`) are implemented and tested; full hybrid-model GGUF graph wiring awaits upstream metadata conventions. Core `src/` and `app/` remain strictly inference-only (the standalone opt-in micro-trainer lives separately in `samples/model_foundry/`).
+  - Models with linear attention cannot save their state, so `--save-kv`, `--load-kv`, `--kv-dir`, `--draft` and `--lookup` stop with an error. Core `src/` and `app/` remain strictly inference-only (the standalone opt-in micro-trainer lives separately in `samples/model_foundry/`).
   - A model file with a tensor or tokenizer rule this engine does not know is [refused](gguf.md#what-the-model-loader-refuses).
   - Small local models hallucinate; never rely on them for factual authority.
+
+### Linear attention models
+
+Qwen3.5 uses gated linear attention in three of every four layers. Such a layer
+has no keys and values to store. It keeps one state of fixed size, which each
+token updates. For Qwen3.5-0.8B a longer context then costs a quarter of the
+memory it would cost with full attention everywhere.
+
+The state has taken in every earlier token, so the engine cannot drop the last
+few and go on from there. It keeps one copy near the end of each long prompt.
+`chat` returns to that copy, or starts again, when a new message changes earlier
+text. The answer is the same as from a fresh start.
+
+The chat template in the file says how a reply opens. The 0.8B model answers
+directly and `/think on` in `chat` lets it think first. The larger models think
+first, and `--no-think` turns that off. Images are not supported.
 
 ## 2. Quickstart CLI cookbook
 

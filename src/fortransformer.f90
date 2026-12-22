@@ -63,6 +63,7 @@ module fortransformer
   use ft_bpe, only: ft_bpe_byte_to_cp, ft_bpe_cp_to_byte, ft_bpe_encode_bytes, &
                     ft_bpe_decode_utf8, ft_bpe_pretokenize
   use ft_tokenizer, only: ft_tokenizer_t, ft_detok_stream_t, &
+                          FT_THINK_NONE, FT_THINK_OPEN, FT_THINK_CLOSED, &
                           ft_tokenizer_load_gguf, ft_tokenizer_free, &
                           ft_tokenizer_lookup, ft_tokenizer_is_eog, &
                           ft_tokenizer_token_text, ft_tokenizer_token_bytes, &
@@ -226,6 +227,7 @@ module fortransformer
   public :: ft_utf8_decode_strict, ft_utf8_incomplete_tail
   public :: ft_bpe_byte_to_cp, ft_bpe_cp_to_byte, ft_bpe_encode_bytes, &
             ft_bpe_decode_utf8, ft_bpe_pretokenize
+  public :: FT_THINK_NONE, FT_THINK_OPEN, FT_THINK_CLOSED
   public :: ft_tokenizer_t, ft_detok_stream_t, ft_tokenizer_load_gguf, &
             ft_tokenizer_free, ft_tokenizer_lookup, ft_tokenizer_is_eog, &
             ft_tokenizer_token_text, ft_tokenizer_token_bytes, &

@@ -33,6 +33,7 @@ program main
                             ft_gguf_free, ft_gguf_split_free, &
                             ft_st_info_t, ft_safetensors_inspect, &
                             ft_safetensors_free, ft_safetensors_print_info, ft_tokenizer_t, &
+                            FT_THINK_OPEN, FT_THINK_CLOSED, &
                             ft_tokenizer_load_gguf, ft_tokenizer_free, &
                             ft_tokenizer_token_text, ft_tokenizer_token_bytes, ft_tokenizer_encode, &
                             ft_tokenizer_detokenize, FT_CHAT_AUTO, FT_CHAT_CHATML, &
@@ -2061,6 +2062,7 @@ contains
       chat_fmt = ft_chat_detect_template(model%tok)
       if (chat_fmt == 0) chat_fmt = FT_CHAT_CHATML
     end if
+    if (model%tok%think == FT_THINK_CLOSED) no_think = .true. ! the file's default, until /think on
     run_ctx = context_size(ctx_cap, model%hp%n_ctx)
     call ft_model_cache_init(model, kv, run_ctx, st, kv_type=kv_mode)
     if (.not. ft_is_ok(st)) call fail_status(st)
@@ -2218,6 +2220,7 @@ contains
       else if (a == "/think" .or. index(a, "/think ") == 1) then
         if (a == "/think on") then
           no_think = .false.
+          if (model%tok%think == FT_THINK_CLOSED) model%tok%think = FT_THINK_OPEN
           write (output_unit, '(a)') "  [thinking mode: on]"
         else if (a == "/think off") then
           no_think = .true.
