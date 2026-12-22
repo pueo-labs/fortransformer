@@ -6,18 +6,20 @@ module ft_kv_cache
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use ft_kinds, only: int8, int16, int32, int64, real32
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
-                       FT_ERR_INVALID_ARG, FT_ERR_LIMIT, FT_ERR_IO, FT_ERR_FORMAT
+                       FT_ERR_INVALID_ARG, FT_ERR_LIMIT, FT_ERR_IO, FT_ERR_FORMAT, FT_ERR_UNSUPPORTED
   use ft_bytes, only: ft_safe_mul_i64
   use ft_f16, only: ft_f32_to_f16_bits, ft_f16_init_lut
+  use ft_deltanet, only: ft_delta_shape_t
   use ft_pqc_hash, only: ft_keccak_ctx_t, ft_keccak_init, ft_keccak_absorb, &
                          ft_keccak_absorb_str, ft_keccak_squeeze
   implicit none
   private
 
   public :: FT_KV_F32, FT_KV_F16, FT_KV_Q8_0, FT_KV_Q8_BLK
-  public :: ft_kv_cache_t
+  public :: ft_kv_cache_t, ft_recurrent_t
   public :: ft_kv_cache_init, ft_kv_cache_reset, ft_kv_cache_free, &
             ft_kv_cache_store, ft_kv_cache_bytes, &
+            ft_kv_cache_add_recurrent, ft_recurrent_bytes, ft_kv_cache_mark, ft_kv_cache_rewind, &
             ft_kv_cache_save, ft_kv_cache_load, &
             ft_kv_radix_key, ft_kv_radix_save, ft_kv_radix_load_longest
 
@@ -29,8 +31,17 @@ module ft_kv_cache
   ! FTKV0001 has eight magic bytes, seven int32 fields and 64 digest bytes.
   integer(int64), parameter :: FT_KV_HEADER_BYTES = 100_int64
 
+  character(len=*), parameter :: NO_SNAPSHOT = &
+    "saved prompts are not available for a model with linear attention layers"
+
   ! Safety cap: 8 GiB for a single KV cache allocation
   integer(int64), parameter :: FT_KV_MAX_BYTES = 8589934592_int64
+
+  !> State of one linear attention layer. Its size does not grow with the text.
+  type :: ft_recurrent_t
+    real(real32), allocatable :: s(:, :, :) ! (value, key, head)
+    real(real32), allocatable :: hist(:, :) ! (channel, kernel - 1), oldest first
+  end type ft_recurrent_t
 
   type :: ft_kv_cache_t
     integer(int32) :: kv_type = FT_KV_F32
@@ -48,6 +59,13 @@ module ft_kv_cache
     integer(int8), allocatable :: v_q8(:, :, :, :)
     integer(int16), allocatable :: k_q8_sc(:, :, :, :)
     integer(int16), allocatable :: v_q8_sc(:, :, :, :)
+    ! Models with linear attention layers. K and V rows can be dropped to go
+    ! back, but this state has absorbed every token and cannot. n_seen counts
+    ! those tokens, or is -1 after a step that failed part way. One copy can be
+    ! kept at an earlier position.
+    integer :: n_seen = 0
+    integer :: n_marked = -1
+    type(ft_recurrent_t), allocatable :: recurrent(:), marked(:)
   end type ft_kv_cache_t
 
 contains
@@ -62,11 +80,120 @@ contains
     end if
   end function u16_to_i16
 
-  !> Return allocated KV cache payload size in bytes (both K and V).
+  !> Bytes for the state of n linear attention layers and the copy at the mark.
+  pure integer(int64) function ft_recurrent_bytes(n, shape) result(nbytes)
+    integer, intent(in) :: n
+    type(ft_delta_shape_t), intent(in) :: shape
+    integer(int64) :: d
+
+    d = int(shape%d, int64)
+    nbytes = d * d * int(shape%heads, int64) + &
+             d * int(2 * shape%key_heads + shape%heads, int64) * int(max(0, shape%kernel - 1), int64)
+    nbytes = 8_int64 * nbytes * int(n, int64)
+  end function ft_recurrent_bytes
+
+  !> Give the cache room for n linear attention layers.
+  subroutine ft_kv_cache_add_recurrent(cache, n, shape, status)
+    type(ft_kv_cache_t), intent(inout) :: cache
+    integer, intent(in) :: n
+    type(ft_delta_shape_t), intent(in) :: shape
+    type(ft_status_t), intent(out) :: status
+    integer :: l, channels, astat
+
+    if (n < 1 .or. shape%d < 1 .or. shape%heads < 1 .or. shape%key_heads < 1 .or. shape%kernel < 1) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "recurrent state needs positive sizes")
+      return
+    end if
+    if (ft_recurrent_bytes(n, shape) > FT_KV_MAX_BYTES) then
+      status = ft_status_err(FT_ERR_LIMIT, "recurrent state exceeds safety byte limit")
+      return
+    end if
+    channels = shape%d * (2 * shape%key_heads + shape%heads)
+    allocate (cache%recurrent(n), cache%marked(n), stat=astat)
+    do l = 1, n
+      if (astat == 0) allocate (cache%recurrent(l)%s(shape%d, shape%d, shape%heads), &
+                                cache%recurrent(l)%hist(channels, shape%kernel - 1), &
+                                cache%marked(l)%s(shape%d, shape%d, shape%heads), &
+                                cache%marked(l)%hist(channels, shape%kernel - 1), stat=astat)
+    end do
+    if (astat /= 0) then
+      call ft_kv_cache_free(cache)
+      status = ft_status_err(FT_ERR_LIMIT, "not enough memory for the recurrent state")
+      return
+    end if
+    call clear_recurrent(cache)
+    status = ft_status_ok()
+  end subroutine ft_kv_cache_add_recurrent
+
+  subroutine clear_recurrent(cache)
+    type(ft_kv_cache_t), intent(inout) :: cache
+    integer :: l
+
+    cache%n_seen = 0
+    cache%n_marked = -1
+    if (.not. allocated(cache%recurrent)) return
+    do l = 1, size(cache%recurrent)
+      cache%recurrent(l)%s = 0.0_real32
+      cache%recurrent(l)%hist = 0.0_real32
+    end do
+  end subroutine clear_recurrent
+
+  !> Remember the present position, so that ft_kv_cache_rewind can return to it.
+  !> A cache without recurrent state can go back anywhere and needs no mark.
+  subroutine ft_kv_cache_mark(cache)
+    type(ft_kv_cache_t), intent(inout) :: cache
+    integer :: l
+
+    if (.not. allocated(cache%recurrent) .or. cache%n_seen < 0) return
+    do l = 1, size(cache%recurrent)
+      cache%marked(l)%s = cache%recurrent(l)%s
+      cache%marked(l)%hist = cache%recurrent(l)%hist
+    end do
+    cache%n_marked = cache%n_seen
+  end subroutine ft_kv_cache_mark
+
+  !> Go back to at most n tokens and return how many are kept. Without recurrent
+  !> state that is n. With it, it is the present position, the mark, or 0,
+  !> whichever is the latest one not past n. Continue from the returned count.
+  subroutine ft_kv_cache_rewind(cache, n, kept)
+    type(ft_kv_cache_t), intent(inout) :: cache
+    integer, intent(in) :: n
+    integer, intent(out) :: kept
+    integer :: l
+
+    kept = max(0, min(n, cache%n_used))
+    if (allocated(cache%recurrent)) then
+      if (cache%n_seen >= 0 .and. cache%n_seen <= kept) then
+        kept = cache%n_seen
+      else if (cache%n_marked >= 0 .and. cache%n_marked <= kept) then
+        kept = cache%n_marked
+        do l = 1, size(cache%recurrent)
+          cache%recurrent(l)%s = cache%marked(l)%s
+          cache%recurrent(l)%hist = cache%marked(l)%hist
+        end do
+        cache%n_seen = kept
+      else
+        kept = 0
+        call clear_recurrent(cache)
+      end if
+      if (cache%n_marked > kept) cache%n_marked = -1
+    end if
+    cache%n_used = kept
+  end subroutine ft_kv_cache_rewind
+
+  !> Return allocated KV cache payload size in bytes (both K and V), with any
+  !> recurrent state.
   pure integer(int64) function ft_kv_cache_bytes(cache) result(nbytes)
     type(ft_kv_cache_t), intent(in) :: cache
-    integer(int64) :: bpe, head_tok_bytes, n_blk
+    integer(int64) :: bpe, head_tok_bytes, n_blk, fixed
+    integer :: l
 
+    fixed = 0_int64
+    if (allocated(cache%recurrent)) then
+      do l = 1, size(cache%recurrent)
+        fixed = fixed + 8_int64 * (size(cache%recurrent(l)%s, kind=int64) + size(cache%recurrent(l)%hist, kind=int64))
+      end do
+    end if
     if (cache%n_layers <= 0 .or. cache%n_kv_heads <= 0 .or. &
         cache%d_h <= 0 .or. cache%n_ctx <= 0) then
       nbytes = 0_int64
@@ -76,7 +203,7 @@ contains
       n_blk = 1_int64 + (int(cache%d_h,int64)-1_int64) / FT_KV_Q8_BLK
       head_tok_bytes = 2_int64 * (int(cache%d_h, int64) + 2_int64 * n_blk)
       nbytes = head_tok_bytes * int(cache%n_kv_heads, int64) * &
-               int(cache%n_ctx, int64) * int(cache%n_layers, int64)
+               int(cache%n_ctx, int64) * int(cache%n_layers, int64) + fixed
       return
     else if (cache%kv_type == FT_KV_F16) then
       bpe = 2_int64
@@ -84,7 +211,7 @@ contains
       bpe = 4_int64
     end if
     nbytes = 2_int64 * bpe * int(cache%d_h, int64) * int(cache%n_kv_heads, int64) * &
-             int(cache%n_ctx, int64) * int(cache%n_layers, int64)
+             int(cache%n_ctx, int64) * int(cache%n_layers, int64) + fixed
   end function ft_kv_cache_bytes
 
   subroutine ft_kv_cache_init(cache, n_layers, n_kv_heads, d_h, n_ctx, status, kv_type)
@@ -198,6 +325,7 @@ contains
     if (allocated(cache%v_q8)) cache%v_q8 = 0_int8
     if (allocated(cache%k_q8_sc)) cache%k_q8_sc = 0_int16
     if (allocated(cache%v_q8_sc)) cache%v_q8_sc = 0_int16
+    call clear_recurrent(cache)
   end subroutine ft_kv_cache_reset
 
   subroutine ft_kv_cache_free(cache)
@@ -211,6 +339,10 @@ contains
     if (allocated(cache%v_q8)) deallocate (cache%v_q8)
     if (allocated(cache%k_q8_sc)) deallocate (cache%k_q8_sc)
     if (allocated(cache%v_q8_sc)) deallocate (cache%v_q8_sc)
+    if (allocated(cache%recurrent)) deallocate (cache%recurrent)
+    if (allocated(cache%marked)) deallocate (cache%marked)
+    cache%n_seen = 0
+    cache%n_marked = -1
     cache%kv_type = FT_KV_F32
     cache%n_layers = 0
     cache%n_kv_heads = 0
@@ -354,6 +486,10 @@ contains
       status = ft_status_err(FT_ERR_INVALID_ARG, "KV cache is not initialized for save")
       return
     end if
+    if (allocated(cache%recurrent)) then
+      status = ft_status_err(FT_ERR_UNSUPPORTED, NO_SNAPSHOT)
+      return
+    end if
     over = .false.
     if (present(replace)) over = replace
     n_save = cache%n_used
@@ -427,6 +563,10 @@ contains
     logical :: finite_payload
     integer :: u, ios, astat
 
+    if (allocated(cache%recurrent)) then
+      status = ft_status_err(FT_ERR_UNSUPPORTED, NO_SNAPSHOT)
+      return
+    end if
     open (newunit=u, file=path, access="stream", form="unformatted", &
           status="old", action="read", iostat=ios)
     if (ios /= 0) then
@@ -697,6 +837,10 @@ contains
     logical :: ex
 
     matched_len = 0
+    if (allocated(cache%recurrent)) then
+      status = ft_status_err(FT_ERR_UNSUPPORTED, NO_SNAPSHOT)
+      return
+    end if
     max_k = min(size(prompt_ids), cache%n_ctx)
     if (max_k <= 0 .or. len_trim(cache_dir) == 0) then
       status = ft_status_ok()

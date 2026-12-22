@@ -54,7 +54,7 @@ contains
     n = min(256, model%hp%n_ctx)
     call ft_workspace_init(ws, model%hp, st, n)
     call need()
-    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, n, st, FT_KV_F16)
+    call ft_model_cache_init(model, kv, n, st, FT_KV_F16)
     call need()
     do mode = 1, 2
       do j = 1, size(lengths)

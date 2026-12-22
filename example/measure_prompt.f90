@@ -5,7 +5,7 @@ program measure_prompt
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite, ieee_value, ieee_quiet_nan
   use fortransformer, only: int32, int64, real32, real64, ft_model_t, ft_workspace_t, &
     ft_kv_cache_t, ft_status_t, ft_logit_stats_t, ft_bench_stats_t, ft_model_load, &
-    ft_model_free, ft_workspace_init, ft_workspace_free, ft_kv_cache_init, ft_kv_cache_reset, &
+    ft_model_free, ft_workspace_init, ft_workspace_free, ft_model_cache_init, ft_kv_cache_reset, &
     ft_kv_cache_free, ft_is_ok, ft_prefill_ref, ft_forward_token_ref, ft_compare_logits, &
     ft_bench_compute_stats
   implicit none
@@ -52,7 +52,7 @@ program measure_prompt
   read(input_unit,*,iostat=ios) expected
   if (ios /= 0) error stop "expected one logit per vocabulary entry"
   if (.not.all(ieee_is_finite(expected))) error stop "nonfinite oracle logits"
-  call ft_kv_cache_init(kv,model%hp%n_layers,model%hp%n_kv_heads,model%hp%d_head,min(ctx,model%hp%n_ctx),st)
+  call ft_model_cache_init(model, kv, min(ctx,model%hp%n_ctx),st)
   call check()
   call ft_workspace_init(ws,model%hp,st,kv%n_ctx)
   call check()

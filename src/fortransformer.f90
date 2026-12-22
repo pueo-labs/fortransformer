@@ -74,11 +74,12 @@ module fortransformer
   use ft_kv_cache, only: FT_KV_F32, FT_KV_F16, FT_KV_Q8_0, FT_KV_Q8_BLK, &
                          ft_kv_cache_t, ft_kv_cache_init, &
                          ft_kv_cache_reset, ft_kv_cache_free, ft_kv_cache_store, &
-                         ft_kv_cache_bytes, ft_kv_cache_save, ft_kv_cache_load, &
+                         ft_kv_cache_mark, ft_kv_cache_rewind, ft_kv_cache_bytes, ft_kv_cache_save, ft_kv_cache_load, &
                          ft_kv_radix_key, ft_kv_radix_save, ft_kv_radix_load_longest
   use ft_model, only: ft_hparams_t, ft_weight_2d_t, ft_layer_t, ft_model_t, &
                       ft_workspace_t, ft_model_load, ft_model_load_f32, &
-                      ft_model_free, ft_workspace_init, ft_workspace_free, ft_workspace_bytes
+                      ft_model_free, ft_workspace_init, ft_workspace_free, ft_workspace_bytes, &
+                      ft_model_cache_init, ft_model_cache_bytes
   use ft_memory, only: ft_memory_plan_t, ft_memory_plan, ft_prefill_bytes
   use ft_lora, only: ft_lora_load, ft_lora_free, ft_lora_state_id
   use ft_experts, only: ft_expert_cache_t, ft_expert_cache_init, ft_expert_cache_free, &
@@ -173,6 +174,7 @@ module fortransformer
             ft_receipt_write, ft_receipt_read, ft_receipt_compare, ft_receipt_flags, &
             FT_RECEIPT_SAME_BITS, FT_RECEIPT_SAME_TOKENS, FT_RECEIPT_DIFFERENT
   public :: ft_memory_plan_t, ft_memory_plan, ft_prefill_bytes, ft_workspace_bytes
+  public :: ft_model_cache_init, ft_model_cache_bytes
   public :: ft_lora_load, ft_lora_free, ft_lora_state_id
   public :: ft_expert_cache_t, ft_expert_cache_init, ft_expert_cache_free, ft_expert_cache_min_bytes
   public :: ft_utf8_valid, ft_display_text, ft_terminal_text
@@ -234,7 +236,7 @@ module fortransformer
   public :: FT_KV_F32, FT_KV_F16, FT_KV_Q8_0, FT_KV_Q8_BLK, &
             ft_kv_cache_t, ft_kv_cache_init, &
             ft_kv_cache_reset, ft_kv_cache_free, ft_kv_cache_store, &
-            ft_kv_cache_bytes, ft_kv_cache_save, ft_kv_cache_load, &
+            ft_kv_cache_mark, ft_kv_cache_rewind, ft_kv_cache_bytes, ft_kv_cache_save, ft_kv_cache_load, &
             ft_kv_radix_key, ft_kv_radix_save, ft_kv_radix_load_longest
   public :: ft_hparams_t, ft_weight_2d_t, ft_layer_t, ft_model_t, ft_workspace_t, &
             ft_model_load, ft_model_load_f32, ft_model_free, ft_workspace_init, &

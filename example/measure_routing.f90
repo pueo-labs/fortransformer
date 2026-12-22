@@ -3,7 +3,7 @@
 program measure_routing
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use fortransformer, only: int32,int64,real64,ft_model_t,ft_workspace_t,ft_model_load,ft_model_free, &
-    ft_workspace_init,ft_workspace_free,ft_kv_cache_t,ft_kv_cache_init,ft_kv_cache_free,FT_KV_F16,FT_KV_F32,FT_KV_Q8_0, &
+    ft_workspace_init,ft_workspace_free,ft_kv_cache_t,ft_model_cache_init,ft_kv_cache_free,FT_KV_F16,FT_KV_F32,FT_KV_Q8_0, &
     ft_status_t,ft_is_ok,ft_chat_msg_t,ft_chat_format_tokens,FT_CHAT_CHATML,ft_prefill_ref,ft_forward_token_ref, &
     ft_tokenizer_encode,ft_tokenizer_detokenize,ft_json_escape,ft_json_real64,ft_sci_signal_stats
   implicit none
@@ -107,7 +107,7 @@ program measure_routing
   if (model%hp%n_ctx<ctx) error stop "model context too small"
   call ft_workspace_init(ws,model%hp,st,ctx)
   call check()
-  call ft_kv_cache_init(kv,model%hp%n_layers,model%hp%n_kv_heads,model%hp%d_head,ctx,st,kv_type)
+  call ft_model_cache_init(model, kv, ctx,st,kv_type)
   call check()
   if (long_run) then
     call sustained()

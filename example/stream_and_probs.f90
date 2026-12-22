@@ -31,7 +31,7 @@ program stream_and_probs
                             ft_rng_t, ft_rng_seed, ft_sampler_params_t, ft_sampler_default, &
                             ft_prob_summary_t, ft_eval_probs, ft_print_probs_report, &
                             ft_model_load, ft_model_free, &
-                            ft_kv_cache_init, ft_kv_cache_reset, ft_kv_cache_free, &
+                            ft_model_cache_init, ft_kv_cache_reset, ft_kv_cache_free, &
                             ft_workspace_init, ft_workspace_free, &
                             ft_tokenizer_encode, ft_prefill_ref, ft_generate_sampled_ref
   implicit none
@@ -70,7 +70,7 @@ program stream_and_probs
   if (.not. ft_is_ok(st)) call fail(st)
 
   ctx_cap = min(512, model%hp%n_ctx)
-  call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, ctx_cap, st)
+  call ft_model_cache_init(model, kv, ctx_cap, st)
   if (.not. ft_is_ok(st)) call fail(st)
   call ft_workspace_init(ws, model%hp, st, ctx_cap)
   if (.not. ft_is_ok(st)) call fail(st)

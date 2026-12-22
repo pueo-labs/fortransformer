@@ -34,7 +34,7 @@ program measure_noise
   call ft_tokenizer_encode(model%tok, text, .false., .false., ids, st); call need()
   if (size(ids) < np) error stop "short prompt"
   prompt = ids(:np)
-  call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, np, st, FT_KV_F16); call need()
+  call ft_model_cache_init(model, kv, np, st, FT_KV_F16); call need()
   call ft_workspace_init(ws, model%hp, st, np); call need()
 
   ! Keep only the vectors that change, not a second copy of the model.

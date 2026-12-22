@@ -64,7 +64,7 @@ contains
       call ft_tokenizer_encode(model%tok, text, .false., .false., ids, st); call need()
       if (size(ids) < np + nd) error stop "the text is too short"
     end if
-    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, np + nd, st, FT_KV_F16)
+    call ft_model_cache_init(model, kv, np + nd, st, FT_KV_F16)
     call need()
     call ft_workspace_init(ws, model%hp, st, np + nd); call need()
     budget = model%expert_bytes

@@ -16,7 +16,7 @@ module ft_agent
   use ft_tokenizer, only: ft_tokenizer_t, ft_tokenizer_encode, ft_tokenizer_detokenize
   use ft_chat, only: FT_CHAT_AUTO, ft_chat_msg_t, ft_chat_detect_template, &
                      ft_chat_format_tokens
-  use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_reset
+  use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_reset, ft_kv_cache_rewind
   use ft_model, only: ft_model_t, ft_workspace_t
   use ft_rng, only: ft_rng_t
   use ft_sampler, only: ft_sampler_params_t
@@ -1196,8 +1196,7 @@ contains
         end do
       end if
       if (n_match > 0) then
-        kv%n_used = n_match
-        start_p0 = n_match
+        call ft_kv_cache_rewind(kv, n_match, start_p0)
       else
         call ft_kv_cache_reset(kv)
         start_p0 = 0

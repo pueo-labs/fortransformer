@@ -5,7 +5,7 @@ program route_numerics
   use fortransformer, only: ft_sci_signal_stats, int32, int64, real64, ft_model_t, ft_workspace_t, &
     ft_kv_cache_t, ft_status_t, ft_model_load, ft_model_free, ft_is_ok, ft_chat_msg_t, &
     ft_chat_format_tokens, FT_CHAT_CHATML, ft_tokenizer_encode, ft_prefill_ref, &
-    ft_workspace_init, ft_workspace_free, ft_kv_cache_init, ft_kv_cache_free
+    ft_workspace_init, ft_workspace_free, ft_model_cache_init, ft_kv_cache_free
   implicit none
   character(*), parameter :: policy = &
     "Select one tool to analyze a sampled signal. Reply with exactly one capital letter. " // &
@@ -78,7 +78,7 @@ program route_numerics
   call ft_model_load(path, model, st)
   call check()
   ctx = min(512, model%hp%n_ctx)
-  call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, ctx, st)
+  call ft_model_cache_init(model, kv, ctx, st)
   call check()
   call ft_workspace_init(ws, model%hp, st, ctx)
   call check()

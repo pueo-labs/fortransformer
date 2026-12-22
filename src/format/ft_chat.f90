@@ -5,7 +5,8 @@ module ft_chat
   use ft_kinds, only: int32
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
                        FT_ERR_FORMAT, FT_ERR_UNSUPPORTED, FT_ERR_INVALID_ARG
-  use ft_tokenizer, only: ft_tokenizer_t, ft_tokenizer_lookup, ft_tokenizer_encode
+  use ft_tokenizer, only: ft_tokenizer_t, ft_tokenizer_lookup, ft_tokenizer_encode, &
+    FT_THINK_OPEN, FT_THINK_CLOSED
   implicit none
   private
 
@@ -98,8 +99,8 @@ contains
         return
       end if
     end if
-    do_no_think = .false.
-    if (present(no_think)) do_no_think = no_think
+    do_no_think = tok%think == FT_THINK_CLOSED
+    if (present(no_think)) do_no_think = do_no_think .or. no_think
 
     n = 0
     cap = 64
@@ -158,6 +159,13 @@ contains
             if (ft_is_ok(status)) call append_ids(buf, n, cap, part)
             call append_id(buf, n, cap, id_th_close)
             call ft_tokenizer_encode(tok, LF // LF, .false., .false., part, status)
+            if (ft_is_ok(status)) call append_ids(buf, n, cap, part)
+          end if
+        else if (tok%think == FT_THINK_OPEN) then
+          id_th_open = ft_tokenizer_lookup(tok, "<think>")
+          if (id_th_open >= 0_int32) then
+            call append_id(buf, n, cap, id_th_open)
+            call ft_tokenizer_encode(tok, LF, .false., .false., part, status)
             if (ft_is_ok(status)) call append_ids(buf, n, cap, part)
           end if
         end if
