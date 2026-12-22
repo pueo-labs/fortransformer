@@ -9,6 +9,7 @@ Everyday use is faster and clearer.
 - `chat` leaves the reasoning of earlier replies out of the next prompt, as the models' templates do. `/save` still writes it.
 - `agent` no longer runs a tool call that a model writes inside a `<think>` block. It lets the model finish the thought first.
 - Load `Q3_K`, `IQ4_XS`, `IQ4_NL` and `Q5_1` weights, so `Q3_K_S`, `Q3_K_M`, `Q3_K_L` and `IQ4_XS` files now run. They [save memory, not time](docs/inference-comparison.md#small-weight-types).
+- Return [lists](docs/schema-output.md#lists) with `--schema`, of numbers, words or objects. A namelist sets each element and then the length, so Fortran reads it into an array.
 - Load tensors whose shape ends in ones, such as `[1024, 2048, 1, 1]`.
 - Every command now uses the parallel path by default. Only `ask` and `chat` did, and the `agent` line of the quickstart took minutes. Choose with `--par`, `--opt` or `--ref`, which every model command now accepts. `run --receipt` keeps the reference path unless you choose one.
 - `embed --json` prints every value and `probs --json` the distribution, with `--logit-lens` too.
@@ -544,6 +545,12 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - Decode Q4_K coefficients once, group experts per tile and share cache rows between query heads. Bits stay the same.
 - Plan session memory and return a status when an allocation fails.
 - Test with threaded Flang and with address and undefined behavior checks on every change. Compile for NVIDIA GPUs when source files change.
+
+## Wave 62. Lists in typed output
+
+- [x] Accept `array` with one item type and a required `maxItems`, as JSON and as a namelist (#146)
+- [x] Compare every output of small list schemas with a separately built list, at every byte. This found a fault in the first version.
+- [x] Read random namelists with lists back through the compiler and rebuild the same text
 
 ## Wave 61. Small weight types
 

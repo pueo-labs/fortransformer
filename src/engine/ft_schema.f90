@@ -8,6 +8,12 @@
 !> between values is fixed, and each value is checked one byte at a time. A
 !> token may therefore end one value and begin the next.
 !>
+!> A list is written out up to its longest form. A fork before each optional
+!> item leads to that item or to the end of the list. What both ways begin with
+!> is written before the fork, so that its first byte decides:
+!>   "tags": ["a", "b"]                              JSON
+!>   tags(1) = 'a', tags(2) = 'b', tags_count = 2    Fortran namelist
+!>
 !> Unknown keywords are refused by name, because ignoring one would promise a
 !> rule that is not enforced.
 module ft_schema
@@ -22,8 +28,11 @@ module ft_schema
   public :: ft_schema_compile, ft_schema_step, ft_schema_is_done
 
   integer, parameter :: SEG_TEXT = 1, SEG_STRING = 2, SEG_INTEGER = 3, SEG_NUMBER = 4, SEG_CHOICE = 5
-  integer, parameter :: MAX_SCHEMA_BYTES = 65536, MAX_SEGS = 512, MAX_KEYS = 64
+  integer, parameter :: SEG_FORK = 6
+  integer, parameter :: MAX_SCHEMA_BYTES = 65536, MAX_SEGS = 4096, MAX_KEYS = 64
   integer, parameter :: MAX_ITEMS = 64, MAX_NAME = 63, MAX_DEPTH = 8, MAX_SKIP_DEPTH = 32
+  integer, parameter :: MAX_LIST = 256
+  character(len=*), parameter :: COUNT_SUFFIX = "_count"
   integer, parameter :: DEFAULT_STRING = 256, MAX_STRING = 65536
   integer(int64), parameter :: TEN18 = 1000000000000000000_int64
   integer(int64), parameter :: JSON_INT = TEN18 - 1_int64, NML_INT = 2147483647_int64
@@ -41,15 +50,18 @@ module ft_schema
 
   type :: segment_t
     integer :: kind = SEG_TEXT
-    character(len=:), allocatable :: s         !! SEG_TEXT
+    character(len=:), allocatable :: s         !! SEG_TEXT, or the end of a list for SEG_FORK
     type(text_t), allocatable :: items(:)      !! SEG_CHOICE, already in output form
     integer(int64) :: lo = 0_int64, hi = 0_int64
+    integer :: next = 0                        !! SEG_FORK: segment after the list
   end type segment_t
 
   type :: ft_schema_t
     private
     logical :: namelist = .false.
     integer :: n = 0
+    logical :: fresh = .false.                 !! a fork leads here, so text starts a new segment
+    integer :: written = 0                     !! bytes of the next text that stand before a fork
     type(segment_t), allocatable :: seg(:)
   end type ft_schema_t
 
@@ -141,6 +153,7 @@ contains
     character(len=1), intent(in) :: ch
     logical, intent(out) :: ok
     logical :: used
+    integer :: after
 
     ! A value without a closing mark ends when the next byte cannot extend it.
     ! That byte then belongs to the fixed text that always follows a value.
@@ -154,6 +167,17 @@ contains
           if (state%pos == len(seg%s)) call advance(state)
           ok = .true.
           return
+        case (SEG_FORK)
+          if (seg%s(state%pos + 1:state%pos + 1) == ch) then
+            state%pos = state%pos + 1
+            after = seg%next
+            if (state%pos == len(seg%s)) state = ft_schema_state_t(seg=after)
+            ok = .true.
+            return
+          end if
+          if (state%pos > 0) return
+          call advance(state)
+          cycle
         case (SEG_STRING)
           if (schema%namelist) then
             call namelist_string(seg, state, ch, used, ok)
@@ -419,15 +443,19 @@ contains
     character(len=*), intent(in) :: s
     type(ft_status_t), intent(inout) :: status
 
+    integer :: first
+
     if (.not. ft_is_ok(status)) return
-    if (schema%n > 0) then
+    first = schema%written + 1
+    schema%written = 0
+    if (schema%n > 0 .and. .not. schema%fresh) then
       if (schema%seg(schema%n)%kind == SEG_TEXT) then
-        schema%seg(schema%n)%s = schema%seg(schema%n)%s // s
+        schema%seg(schema%n)%s = schema%seg(schema%n)%s // s(first:)
         return
       end if
     end if
     call add_segment(schema, SEG_TEXT, status)
-    if (ft_is_ok(status)) schema%seg(schema%n)%s = s
+    if (ft_is_ok(status)) schema%seg(schema%n)%s = s(first:)
   end subroutine add_text
 
   subroutine add_segment(schema, kind, status)
@@ -436,11 +464,12 @@ contains
     type(ft_status_t), intent(inout) :: status
 
     if (schema%n >= size(schema%seg)) then
-      status = ft_status_err(FT_ERR_LIMIT, "schema has too many fields")
+      status = ft_status_err(FT_ERR_LIMIT, "schema has too many fields, counting each list item")
       return
     end if
     schema%n = schema%n + 1
     schema%seg(schema%n)%kind = kind
+    schema%fresh = .false.
   end subroutine add_segment
 
   subroutine read_title(text, title, status)
@@ -460,22 +489,30 @@ contains
     if (.not. is_identifier(title)) call refuse(status, "title must be a Fortran name for namelist output")
   end subroutine read_title
 
-  !> A Fortran variable cannot share the name of its namelist group.
+  !> A Fortran variable cannot share the name of its namelist group. That
+  !> includes the variable that receives the length of a list.
   subroutine check_group(text, title, status)
     character(len=*), intent(in) :: text, title
     type(ft_status_t), intent(out) :: status
     type(node_t) :: node, fields
-    integer :: i, k
+    integer :: i, k, a
+    character(len=:), allocatable :: word
 
     call read_node(text, node, status)
     if (.not. ft_is_ok(status)) return
     k = find(node, "properties")
     if (k == 0) return
-    call read_node(text(node%first(k):node%last(k)), fields, status)
+    a = node%first(k)
+    call read_node(text(a:node%last(k)), fields, status)
     if (.not. ft_is_ok(status)) return
     do i = 1, fields%n
-      if (lower(trim(fields%key(i))) /= lower(title)) cycle
-      call refuse(status, "property """ // title // """ has the same name as the namelist group; set another title")
+      word = trim(fields%key(i))
+      if (lower(word) /= lower(title)) then
+        if (.not. has_type(text(a + fields%first(i) - 1:a + fields%last(i) - 1), "array")) cycle
+        word = word // COUNT_SUFFIX
+        if (lower(word) /= lower(title)) cycle
+      end if
+      call refuse(status, "property """ // word // """ has the same name as the namelist group; set another title")
       return
     end do
   end subroutine check_group
@@ -563,35 +600,143 @@ contains
             return
           end if
         end do
-      else if (i > 1) then
-        call add_text(schema, ", ", status)
       end if
+      if (i > 1) call add_text(schema, ", ", status)
       associate (body => text(a + fields%first(i) - 1:a + fields%last(i) - 1))
         if (schema%namelist) then
-          if (is_object(body)) then
-            if (i > 1) call add_text(schema, ", ", status)
-            call compile_object(body, schema, prefix // word // "%", depth + 1, .false., status)
-          else
-            if (i > 1) call add_text(schema, ", ", status)
-            call add_text(schema, prefix // word // " = ", status)
-            call compile_value(body, schema, word, status)
+          if (has_type(body, "array")) then
+            call check_count_name(fields, word, status)
+            if (.not. ft_is_ok(status)) return
           end if
         else
           call add_text(schema, '"' // word // '": ', status)
-          if (is_object(body)) then
-            call compile_object(body, schema, "", depth + 1, .false., status)
-          else
-            call compile_value(body, schema, word, status)
-          end if
         end if
+        call compile_member(body, schema, prefix // word, word, depth, status)
       end associate
       if (.not. ft_is_ok(status)) return
     end do
     if (.not. schema%namelist) call add_text(schema, "}", status)
   end subroutine compile_object
 
-  logical function is_object(text) result(yes)
-    character(len=*), intent(in) :: text
+  !> One property or list item. path is its designator in a namelist.
+  recursive subroutine compile_member(text, schema, path, name, depth, status)
+    character(len=*), intent(in) :: text, path, name
+    type(ft_schema_t), intent(inout) :: schema
+    integer, intent(in) :: depth
+    type(ft_status_t), intent(inout) :: status
+
+    if (.not. ft_is_ok(status)) return
+    if (has_type(text, "object")) then
+      call compile_object(text, schema, path // "%", depth + 1, .false., status)
+    else if (has_type(text, "array")) then
+      call compile_list(text, schema, path, name, depth, status)
+    else
+      if (schema%namelist) call add_text(schema, path // " = ", status)
+      call compile_value(text, schema, name, status)
+    end if
+  end subroutine compile_member
+
+  !> Write out all maxItems items, with a fork wherever the list may end.
+  !> A namelist sets each element by index. A bare list of values would leave
+  !> a reader to guess whether "t" or "inf" is one more value or a name.
+  recursive subroutine compile_list(text, schema, path, name, depth, status)
+    character(len=*), intent(in) :: text, path, name
+    type(ft_schema_t), intent(inout) :: schema
+    integer, intent(in) :: depth
+    type(ft_status_t), intent(inout) :: status
+    type(node_t) :: node
+    character(len=:), allocatable :: at, ending
+    integer(int64) :: least, most
+    integer, allocatable :: fork(:)
+    integer :: items, last, i, forks
+
+    at = "property """ // name // """"
+    call read_node(text, node, status)
+    call allow_only(node, [character(len=20) :: "type", "items", "minItems", "maxItems", "title", "description"], &
+                    at, status)
+    if (.not. ft_is_ok(status)) return
+    items = find(node, "items")
+    if (items == 0 .or. find(node, "maxItems") == 0) then
+      call refuse(status, at // " needs ""items"" and ""maxItems"" for an array")
+      return
+    end if
+    least = 0_int64
+    most = 0_int64
+    call bound(text, node, "minItems", least, at, status)
+    call bound(text, node, "maxItems", most, at, status)
+    if (.not. ft_is_ok(status)) return
+    if (least < 0_int64 .or. most < max(1_int64, least) .or. most > int(MAX_LIST, int64)) then
+      call refuse(status, at // " needs 0 <= minItems <= maxItems and maxItems from 1 to 256")
+      return
+    end if
+    last = node%last(items)
+    items = node%first(items)
+    if (has_type(text(items:last), "array")) then
+      status = ft_status_err(FT_ERR_UNSUPPORTED, "schema: " // at // " is an array of arrays, which is not supported")
+      return
+    end if
+
+    allocate (fork(int(most)))
+    forks = 0
+    ending = ""
+    if (.not. schema%namelist) call add_text(schema, "[", status)
+    do i = 0, int(most)
+      ending = "]"
+      if (schema%namelist) ending = COUNT_SUFFIX // " = " // decimal(i)
+      if (i == int(most)) exit
+      if (int(i, int64) >= least) then
+        if (schema%namelist) then
+          if (i > 0) call add_text(schema, ", ", status)
+          call add_text(schema, path, status)
+        end if
+        call add_segment(schema, SEG_FORK, status)
+        if (.not. ft_is_ok(status)) return
+        schema%seg(schema%n)%s = ending
+        forks = forks + 1
+        fork(forks) = schema%n
+        ! The first text of an item in a namelist begins with path.
+        if (schema%namelist) schema%written = len(path)
+      end if
+      if (i > 0 .and. .not. (schema%namelist .and. int(i, int64) >= least)) call add_text(schema, ", ", status)
+      call compile_member(text(items:last), schema, path // "(" // decimal(i + 1) // ")", name, depth, status)
+      if (.not. ft_is_ok(status)) return
+    end do
+    if (schema%namelist) call add_text(schema, ", " // path, status)
+    call add_text(schema, ending, status)
+    do i = 1, forks
+      schema%seg(fork(i))%next = schema%n + 1
+    end do
+    schema%fresh = .true.
+  end subroutine compile_list
+
+  !> The length of a list goes to a variable of its own.
+  subroutine check_count_name(fields, word, status)
+    type(node_t), intent(in) :: fields
+    character(len=*), intent(in) :: word
+    type(ft_status_t), intent(inout) :: status
+    integer :: j
+
+    if (len(word) + len(COUNT_SUFFIX) > MAX_NAME) then
+      call refuse(status, "property """ // word // """ is too long for a list, whose length goes to a name with _count")
+      return
+    end if
+    do j = 1, fields%n
+      if (lower(trim(fields%key(j))) /= lower(word // COUNT_SUFFIX)) cycle
+      call refuse(status, "property """ // trim(fields%key(j)) // """ is the name for the length of """ // word // """")
+      return
+    end do
+  end subroutine check_count_name
+
+  pure function decimal(i) result(word)
+    integer, intent(in) :: i
+    character(len=:), allocatable :: word
+    character(len=12) :: buffer
+    write (buffer, '(i0)') i
+    word = trim(buffer)
+  end function decimal
+
+  logical function has_type(text, kind) result(yes)
+    character(len=*), intent(in) :: text, kind
     type(node_t) :: node
     type(ft_status_t) :: st
     integer :: k
@@ -600,8 +745,8 @@ contains
     call read_node(text, node, st)
     if (.not. ft_is_ok(st)) return
     k = find(node, "type")
-    if (k > 0) yes = text(node%first(k):node%last(k)) == '"object"'
-  end function is_object
+    if (k > 0) yes = text(node%first(k):node%last(k)) == '"' // kind // '"'
+  end function has_type
 
   subroutine compile_value(text, schema, name, status)
     character(len=*), intent(in) :: text, name

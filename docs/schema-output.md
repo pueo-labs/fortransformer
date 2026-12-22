@@ -43,11 +43,12 @@ wrong value. Check the values as you would check any other input.
 
 | Type | Keywords | Notes |
 |---|---|---|
-| `object` | `properties`, `required`, `additionalProperties` | Every property is always written, in the order given. Up to 64 in one object, about 250 in all, nested 8 deep. |
+| `object` | `properties`, `required`, `additionalProperties` | Every property is always written, in the order given. Up to 64 in one object, nested 8 deep. A schema with too many values is refused, counting each list at its full length. Flat lists and objects have room for 1,000 values, nested lists for fewer. |
 | `string` | `minLength`, `maxLength` or `enum` | The default limit is 256 characters. |
 | `integer` | `minimum`, `maximum` or `enum` | Up to 18 digits. A namelist without bounds stays within a default 32-bit integer. |
 | `number` | none | Up to 17 digits and a two-digit exponent, so a `real64` can hold it. |
 | `boolean` | none | `true` and `false`, or `.true.` and `.false.` |
+| `array` | `items`, `maxItems`, `minItems` | One type for all items, objects included. `maxItems` is required, up to 256. No arrays of arrays. |
 
 `title` and `description` are allowed everywhere, and `$schema` at the top.
 **Any other keyword is refused by name.** Ignoring one would promise a rule that
@@ -61,6 +62,54 @@ Property names must be Fortran names that differ by more than case.
 
 Strings are written as plain UTF-8. The JSON form uses the short escapes such as
 `\n` but not `\u`.
+
+## Lists
+
+A list ends when the model ends it, between `minItems` and `maxItems`.
+
+```json
+{
+  "title": "review",
+  "type": "object",
+  "properties": {
+    "readings": {"type": "array", "maxItems": 6, "items": {"type": "number"}},
+    "findings": {"type": "array", "maxItems": 3, "items": {
+      "type": "object",
+      "properties": {
+        "line": {"type": "integer", "minimum": 1, "maximum": 999},
+        "problem": {"type": "string", "maxLength": 50}
+      }
+    }}
+  }
+}
+```
+
+```text
+{"readings": [20.5, 21.0], "findings": [{"line": 12, "problem": "File not closed"}]}
+&review readings(1) = 20.5, readings(2) = 21.0, readings_count = 2, findings(1)%line = 12, findings(1)%problem = 'File not closed', findings_count = 1 /
+```
+
+A namelist sets each element by its index and then the length, so the program
+declares one more integer for each list:
+
+```fortran
+type :: finding_t
+  integer :: line
+  character(len=50) :: problem
+end type finding_t
+type(finding_t) :: findings(3)
+real(real64) :: readings(6)
+integer :: readings_count, findings_count
+namelist /review/ readings, readings_count, findings, findings_count
+```
+
+- Declare each array with at least `maxItems` elements and a lower bound of 1.
+  Elements past the length keep their old values.
+- No other field may have the name of a length.
+- Items may repeat. `uniqueItems` is refused, like every other array keyword.
+- **Prefer JSON for lists with a small model.** In one trial, Llama-3.2-1B
+  filled the JSON form of a similar schema with every reading and finding. In
+  the namelist form it left both lists empty. That is one prompt, not a measurement.
 
 ## When the token limit is too small
 
@@ -132,6 +181,10 @@ and not on tokens. [The test](../test/test_schema.f90) does the following:
   must allow exactly the right next bytes after every prefix. Integer ranges and
   enums are tried with all 256 bytes. Strings use an alphabet of about 30 bytes
   that covers every escape, quotes and characters of one to four bytes.
+- It does the same for lists of numbers, words, objects and objects that hold
+  lists, alone and next to other fields.
+- It reads 500 random namelists with lists into arrays. The text rebuilt from
+  those arrays must be the text that was read.
 - It checks the byte rules for UTF-8 against all 1,112,064 characters.
 - It compares the JSON grammar with a separate parser on about 1.6 million short texts.
 - It reads 1,000 random namelist outputs with the compiler's own `read` and compares the values.
