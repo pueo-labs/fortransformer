@@ -50,7 +50,7 @@ fortransformer/
       ft_deltanet.f90          # Gated DeltaNet O(1)-memory recurrent attention & causal conv1d
       ft_qwen4_ref.f90         # Isolated qwen4exp text kernels, not wired into the engine
     engine/
-      ft_kv_cache.f90          # K10: F32 / F16 / Q8_0 KV cache, FTKV0001 snapshots, SHA3-256 radix cache
+      ft_kv_cache.f90          # K10: F32 / F16 / Q8_0 KV cache, FTKV0001 and FTKV0002 snapshots, SHA3-256 radix cache
       ft_experts.f90           # Expert weights read on demand into a bounded cache
       ft_lora.f90              # LoRA adapters checked, loaded and kept beside the weights
       ft_model.f90             # Dense & Sparse MoE model weights, YaRN config, persistent stream loader
@@ -224,6 +224,12 @@ For Q8_0, two binary16 scale arrays follow the signed bytes. The loader
 checks the file length before allocating IDs and rejects exponent 31 in
 half-precision values or scales. A failed payload read invalidates active
 positions. Only positions in the matched prefix can be reused.
+
+`FTKV0002` is for models with linear attention. After the same arrays come six
+32-bit integers (layers, width, heads, channels, history length and marked
+position), the state of each layer as binary32 values, and a second state if the
+marked position is not -1. The loader requires the layout of the present model,
+the exact file length and finite values.
 
 The CLI checks the model digest. Library callers can disable this check by
 passing a blank or all-zero digest. The digest identifies the model and

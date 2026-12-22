@@ -4,7 +4,7 @@
 
 Everyday use is faster and clearer.
 
-- Run [Qwen3.5 text models](docs/guide.md#linear-attention-models), which use linear attention in three of four layers.
+- Run [Qwen3.5 text models](docs/guide.md#linear-attention-models), which use linear attention in three of four layers. `--save-kv`, `--load-kv` and `--kv-dir` work with them.
 - Open a chat reply as the file's own template does, with or without a block to think in.
 - `chat` leaves the reasoning of earlier replies out of the next prompt, as the models' templates do. `/save` still writes it.
 - `agent` no longer runs a tool call that a model writes inside a `<think>` block. It lets the model finish the thought first.
@@ -545,6 +545,12 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - Decode Q4_K coefficients once, group experts per tile and share cache rows between query heads. Bits stay the same.
 - Plan session memory and return a status when an allocation fails.
 - Test with threaded Flang and with address and undefined behavior checks on every change. Compile for NVIDIA GPUs when source files change.
+
+## Wave 63. Saved state for linear attention models
+
+- [x] Save the recurrent state and its mark beside the keys and values, in a second file version with the same checks (#144)
+- [x] Store shared prompt starts at the latest position that can be continued
+- [x] Compare resumed runs with uninterrupted ones bit for bit, for each way to keep keys and values
 
 ## Wave 62. Lists in typed output
 

@@ -6,7 +6,7 @@ module ft_kv_cache
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use ft_kinds, only: int8, int16, int32, int64, real32
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
-                       FT_ERR_INVALID_ARG, FT_ERR_LIMIT, FT_ERR_IO, FT_ERR_FORMAT, FT_ERR_UNSUPPORTED
+                       FT_ERR_INVALID_ARG, FT_ERR_LIMIT, FT_ERR_IO, FT_ERR_FORMAT
   use ft_bytes, only: ft_safe_mul_i64
   use ft_f16, only: ft_f32_to_f16_bits, ft_f16_init_lut
   use ft_deltanet, only: ft_delta_shape_t
@@ -31,8 +31,10 @@ module ft_kv_cache
   ! FTKV0001 has eight magic bytes, seven int32 fields and 64 digest bytes.
   integer(int64), parameter :: FT_KV_HEADER_BYTES = 100_int64
 
-  character(len=*), parameter :: NO_SNAPSHOT = &
-    "saved prompts are not available for a model with linear attention layers"
+  ! FTKV0002 is FTKV0001 with the recurrent state after the KV rows: six int32
+  ! fields (layers, width, heads, channels, history, marked position), the
+  ! state, and the state at the mark unless the marked position is -1.
+  integer(int64), parameter :: FT_KV_STATE_HEADER_BYTES = 24_int64
 
   ! Safety cap: 8 GiB for a single KV cache allocation
   integer(int64), parameter :: FT_KV_MAX_BYTES = 8589934592_int64
@@ -180,6 +182,22 @@ contains
     end if
     cache%n_used = kept
   end subroutine ft_kv_cache_rewind
+
+  !> The latest position up to n that this cache can continue from, or 0.
+  pure integer function resumable(cache, n) result(at)
+    type(ft_kv_cache_t), intent(in) :: cache
+    integer, intent(in) :: n
+
+    at = max(0, min(n, cache%n_used))
+    if (.not. allocated(cache%recurrent)) return
+    if (cache%n_seen >= 0 .and. cache%n_seen <= at) then
+      at = cache%n_seen
+    else if (cache%n_marked >= 0 .and. cache%n_marked <= at) then
+      at = cache%n_marked
+    else
+      at = 0
+    end if
+  end function resumable
 
   !> Return allocated KV cache payload size in bytes (both K and V), with any
   !> recurrent state.
@@ -470,6 +488,8 @@ contains
 
   !> Save the used portion of a KV cache and its cached prompt prefix to a
   !> compact pure-Fortran stream file ("FTKV0001") verified by model SHA-256.
+  !> A cache with recurrent state adds that state and its mark ("FTKV0002").
+  !> It can be saved only at the present position or at the mark.
   subroutine ft_kv_cache_save(path, cache, model_sha256, prompt_ids, status, n_used_override, replace)
     character(len=*), intent(in) :: path
     type(ft_kv_cache_t), intent(in) :: cache
@@ -480,14 +500,12 @@ contains
     logical, intent(in), optional :: replace !! overwrite an existing file
     logical :: over
     integer :: u, ios, n_save, close_ios
-    integer(int32) :: endian_tag, n_prompt, n_used32, n_lay32, n_kvh32, d_h32
+    integer(int32) :: endian_tag, n_prompt, n_used32, n_lay32, n_kvh32, d_h32, mark32
+    character(len=8) :: magic
+    logical :: from_mark
 
     if (cache%n_layers <= 0 .or. cache%n_used < 0 .or. cache%n_used > cache%n_ctx) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "KV cache is not initialized for save")
-      return
-    end if
-    if (allocated(cache%recurrent)) then
-      status = ft_status_err(FT_ERR_UNSUPPORTED, NO_SNAPSHOT)
       return
     end if
     over = .false.
@@ -499,6 +517,16 @@ contains
         return
       end if
       n_save = n_used_override
+    end if
+    magic = "FTKV0001"
+    from_mark = .false.
+    if (allocated(cache%recurrent)) then
+      if (resumable(cache, n_save) /= n_save) then
+        status = ft_status_err(FT_ERR_INVALID_ARG, "the recurrent state was not kept for this position")
+        return
+      end if
+      magic = "FTKV0002"
+      from_mark = cache%n_seen /= n_save
     end if
     if (size(prompt_ids,kind=int64)>cache%n_ctx) then
       status = ft_status_err(FT_ERR_LIMIT, "KV snapshot prompt exceeds active context length")
@@ -518,7 +546,7 @@ contains
       return
     end if
 
-    write (u, iostat=ios) "FTKV0001", endian_tag, cache%kv_type, n_lay32, n_kvh32, &
+    write (u, iostat=ios) magic, endian_tag, cache%kv_type, n_lay32, n_kvh32, &
                           d_h32, n_used32, model_sha256, n_prompt
     if (ios == 0 .and. n_prompt > 0_int32) write (u, iostat=ios) prompt_ids(1:n_prompt)
     if (ios == 0 .and. n_save > 0) then
@@ -535,6 +563,17 @@ contains
         if (ios == 0) write (u, iostat=ios) cache%v(:, :, 1:n_save, :)
       end if
     end if
+    if (ios == 0 .and. allocated(cache%recurrent)) then
+      mark32 = -1_int32
+      if (.not. from_mark .and. cache%n_marked > 0 .and. cache%n_marked < n_save) mark32 = int(cache%n_marked, int32)
+      write (u, iostat=ios) state_shape(cache%recurrent), mark32
+      if (from_mark) then
+        if (ios == 0) call write_state(u, cache%marked, ios)
+      else
+        if (ios == 0) call write_state(u, cache%recurrent, ios)
+        if (ios == 0 .and. mark32 > 0_int32) call write_state(u, cache%marked, ios)
+      end if
+    end if
     ! Leave no half-written snapshot behind.
     if (ios /= 0) then
       close (u, status="delete", iostat=close_ios)
@@ -548,8 +587,49 @@ contains
     status = ft_status_ok()
   end subroutine ft_kv_cache_save
 
-  !> Load a pure-Fortran KV snapshot ("FTKV0001") into an initialized KV cache,
-  !> validating endianness, shape, KV type, and model SHA-256 digest.
+  !> Layers, width, heads, channels and history length, as in the file.
+  pure function state_shape(state) result(shape5)
+    type(ft_recurrent_t), intent(in) :: state(:)
+    integer(int32) :: shape5(5)
+
+    shape5(1) = size(state, kind=int32)
+    shape5(2) = size(state(1)%s, 1, kind=int32)
+    shape5(3) = size(state(1)%s, 3, kind=int32)
+    shape5(4) = size(state(1)%hist, 1, kind=int32)
+    shape5(5) = size(state(1)%hist, 2, kind=int32)
+  end function state_shape
+
+  subroutine write_state(u, state, ios)
+    integer, intent(in) :: u
+    type(ft_recurrent_t), intent(in) :: state(:)
+    integer, intent(out) :: ios
+    integer :: l
+
+    ios = 0
+    do l = 1, size(state)
+      if (ios == 0) write (u, iostat=ios) state(l)%s
+      if (ios == 0) write (u, iostat=ios) state(l)%hist
+    end do
+  end subroutine write_state
+
+  subroutine read_state(u, state, ios, finite)
+    integer, intent(in) :: u
+    type(ft_recurrent_t), intent(inout) :: state(:)
+    integer, intent(out) :: ios
+    logical, intent(inout) :: finite
+    integer :: l
+
+    ios = 0
+    do l = 1, size(state)
+      read (u, iostat=ios) state(l)%s
+      if (ios == 0) read (u, iostat=ios) state(l)%hist
+      if (ios /= 0) return
+      finite = finite .and. all(ieee_is_finite(state(l)%s)) .and. all(ieee_is_finite(state(l)%hist))
+    end do
+  end subroutine read_state
+
+  !> Load a pure-Fortran KV snapshot ("FTKV0001", or "FTKV0002" for a cache with
+  !> recurrent state) into an initialized KV cache, validating endianness, shape, KV type, and model SHA-256 digest.
   subroutine ft_kv_cache_load(path, cache, expected_sha256, prompt_ids, status)
     character(len=*), intent(in) :: path
     type(ft_kv_cache_t), intent(inout) :: cache
@@ -559,14 +639,11 @@ contains
     character(len=8) :: magic
     character(len=64) :: file_sha
     integer(int32) :: endian_tag, kv_t, n_lay32, n_kvh32, d_h32, n_used32, n_prompt
-    integer(int64) :: fsize, expected_bytes, kv_elem_bytes, head_tok_bytes
+    integer(int64) :: fsize, expected_bytes, kv_elem_bytes, head_tok_bytes, state_bytes
+    integer(int32) :: file_shape(5), mark32
     logical :: finite_payload
-    integer :: u, ios, astat
+    integer :: u, ios, astat, l
 
-    if (allocated(cache%recurrent)) then
-      status = ft_status_err(FT_ERR_UNSUPPORTED, NO_SNAPSHOT)
-      return
-    end if
     open (newunit=u, file=path, access="stream", form="unformatted", &
           status="old", action="read", iostat=ios)
     if (ios /= 0) then
@@ -595,7 +672,13 @@ contains
       status = ft_status_err(FT_ERR_FORMAT, "invalid KV snapshot header: " // trim(path))
       return
     end if
-    if (magic /= "FTKV0001") then
+    if ((magic == "FTKV0001" .and. allocated(cache%recurrent)) .or. &
+        (magic == "FTKV0002" .and. .not. allocated(cache%recurrent))) then
+      close (u)
+      status = ft_status_err(FT_ERR_FORMAT, "KV snapshot is from another kind of model")
+      return
+    end if
+    if (magic /= "FTKV0001" .and. magic /= "FTKV0002") then
       close (u)
       status = ft_status_err(FT_ERR_FORMAT, "invalid KV snapshot header: " // trim(path))
       return
@@ -638,6 +721,29 @@ contains
                   kv_elem_bytes * int(cache%d_h, int64) * int(cache%n_kv_heads, int64) * &
                   int(n_used32, int64) * int(cache%n_layers, int64)
     end if
+    mark32 = -1_int32
+    state_bytes = 0_int64
+    if (allocated(cache%recurrent) .and. fsize >= expected_bytes + FT_KV_STATE_HEADER_BYTES) then
+      read (u, pos=expected_bytes + 1_int64, iostat=ios) file_shape, mark32
+      if (ios /= 0) then
+        close (u)
+        status = ft_status_err(FT_ERR_IO, "cannot read the recurrent state header in KV snapshot")
+        return
+      end if
+      if (any(file_shape /= state_shape(cache%recurrent)) .or. mark32 < -1_int32 .or. mark32 == 0_int32 .or. &
+          mark32 >= max(n_used32, 1_int32)) then
+        close (u)
+        status = ft_status_err(FT_ERR_FORMAT, "KV snapshot has another recurrent state layout")
+        return
+      end if
+      do l = 1, size(cache%recurrent)
+        state_bytes = state_bytes + 4_int64 * (size(cache%recurrent(l)%s, kind=int64) + &
+                                               size(cache%recurrent(l)%hist, kind=int64))
+      end do
+      expected_bytes = expected_bytes + FT_KV_STATE_HEADER_BYTES + merge(2_int64, 1_int64, mark32 > 0_int32) * state_bytes
+    else if (allocated(cache%recurrent)) then
+      expected_bytes = expected_bytes + FT_KV_STATE_HEADER_BYTES
+    end if
     if (fsize < expected_bytes) then
       close (u)
       status = ft_status_err(FT_ERR_IO, "KV snapshot truncated relative to header counts")
@@ -655,7 +761,7 @@ contains
       return
     end if
     if (n_prompt > 0_int32) then
-      read (u, iostat=ios) prompt_ids(1:n_prompt)
+      read (u, pos=FT_KV_HEADER_BYTES + 1_int64, iostat=ios) prompt_ids(1:n_prompt)
       if (ios /= 0) then
         close (u)
         status = ft_status_err(FT_ERR_IO, "truncated prompt IDs in KV snapshot")
@@ -720,6 +826,25 @@ contains
         return
       end if
     end if
+    if (allocated(cache%recurrent)) then
+      finite_payload = .true.
+      read (u, pos=fsize - merge(2_int64, 1_int64, mark32 > 0_int32) * state_bytes + 1_int64, iostat=ios)
+      if (ios == 0) call read_state(u, cache%recurrent, ios, finite_payload)
+      if (ios == 0 .and. mark32 > 0_int32) call read_state(u, cache%marked, ios, finite_payload)
+      if (ios /= 0 .or. .not. finite_payload) then
+        close (u)
+        call ft_kv_cache_reset(cache)
+        deallocate (prompt_ids)
+        if (ios /= 0) then
+          status = ft_status_err(FT_ERR_IO, "truncated recurrent state in KV snapshot")
+        else
+          status = ft_status_err(FT_ERR_FORMAT, "non-finite recurrent state in KV snapshot")
+        end if
+        return
+      end if
+      cache%n_seen = int(n_used32)
+      cache%n_marked = int(mark32)
+    end if
     close (u)
     cache%n_used = int(n_used32)
     status = ft_status_ok()
@@ -774,7 +899,9 @@ contains
   end subroutine pack_i32_le
 
   !> Save the prefix KV state into a content-addressed SHA3-256 radix file
-  !> inside cache_dir (<dir>/<sha3_256(1:32)>.ftkv).
+  !> inside cache_dir (<dir>/<sha3_256(1:32)>.ftkv). With recurrent state the
+  !> entry ends at the latest position that can be continued, which may be
+  !> shorter than n_prefix. A short prompt can leave nothing to save.
   subroutine ft_kv_radix_save(cache_dir, cache, model_sha256, prompt_ids, n_prefix, status)
     character(len=*), intent(in) :: cache_dir
     type(ft_kv_cache_t), intent(in) :: cache
@@ -794,6 +921,11 @@ contains
       status = ft_status_err(FT_ERR_INVALID_ARG, "radix KV save requires positive prefix length")
       return
     end if
+    n_p = resumable(cache, n_p)
+    if (n_p == 0) then
+      status = ft_status_ok()
+      return
+    end if
     call ft_kv_radix_key(model_sha256, cache%kv_type, prompt_ids, n_p, key_hex)
     fpath = trim(cache_dir) // "/" // key_hex(1:32) // ".ftkv"
 
@@ -802,6 +934,10 @@ contains
     if (exists) then
       call ft_kv_cache_init(held, cache%n_layers, cache%n_kv_heads, cache%d_h, n_p, status, cache%kv_type)
       if (.not. ft_is_ok(status)) return
+      if (allocated(cache%recurrent)) then
+        held%recurrent = cache%recurrent
+        held%marked = cache%recurrent
+      end if
       call ft_kv_cache_load(fpath, held, model_sha256, held_ids, status)
       call ft_kv_cache_free(held)
       if (ft_is_ok(status)) return
@@ -837,10 +973,6 @@ contains
     logical :: ex
 
     matched_len = 0
-    if (allocated(cache%recurrent)) then
-      status = ft_status_err(FT_ERR_UNSUPPORTED, NO_SNAPSHOT)
-      return
-    end if
     max_k = min(size(prompt_ids), cache%n_ctx)
     if (max_k <= 0 .or. len_trim(cache_dir) == 0) then
       status = ft_status_ok()

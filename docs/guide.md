@@ -12,7 +12,7 @@ A practical guide to using `fortransformer` from the CLI or as an `fpm` Fortran 
 - **Explicit limits:**
   - Models are loaded into host RAM via standard Fortran `access="stream"` I/O (no `mmap`). Ensure free RAM exceeds model file size plus active KV cache (`--ctx`).
   - Context budget is strict: `prompt_len + max_tokens <= active_ctx` (no silent context shifting).
-  - Models with linear attention cannot save their state, so `--save-kv`, `--load-kv`, `--kv-dir`, `--draft` and `--lookup` stop with an error. Core `src/` and `app/` remain strictly inference-only (the standalone opt-in micro-trainer lives separately in `samples/model_foundry/`).
+  - Models with linear attention cannot take back a token, so `--draft` and `--lookup` stop with an error. Core `src/` and `app/` remain strictly inference-only (the standalone opt-in micro-trainer lives separately in `samples/model_foundry/`).
   - A model file with a tensor or tokenizer rule this engine does not know is [refused](gguf.md#what-the-model-loader-refuses).
   - Small local models hallucinate; never rely on them for factual authority.
 
@@ -27,6 +27,13 @@ The state has taken in every earlier token, so the engine cannot drop the last
 few and go on from there. It keeps one copy near the end of each long prompt.
 `chat` returns to that copy, or starts again, when a new message changes earlier
 text. The answer is the same as from a fresh start.
+
+`--save-kv` stores the state and that copy beside the keys and values, and
+`--load-kv` goes on from either one. `--kv-dir` stores a prompt up to the copy,
+which lies 8 to 71 tokens before its end. A first prompt of fewer than 72 tokens
+stores nothing. With Qwen3.5-0.8B and a 735-token prompt that shares all but its
+question, one run on a Ryzen 9 5950X took 7 seconds in place of 19, with the same
+words.
 
 The chat template in the file says how a reply opens. The 0.8B model answers
 directly and `/think on` in `chat` lets it think first. The larger models think
@@ -84,7 +91,7 @@ fortransformer ask --choices "1957,1972,1995" --json "What year was Fortran firs
 # (/help, /stats, /kv, /temp, /top-p, /think on|off, /system, /save <file.md|.ftkv>, /reset, /quit):
 fortransformer chat --no-think /path/to/model.gguf
 
-# Low-level parity/repro controls with explicit KV snapshots (FTKV0001) or SHA3-256 radix cache:
+# Low-level parity/repro controls with explicit KV snapshots or SHA3-256 radix cache:
 fortransformer run --save-kv prefix.ftkv --max-tokens 16 /path/to/model.gguf "Long system prompt..."
 fortransformer run --load-kv prefix.ftkv --max-tokens 32 /path/to/model.gguf "Long system prompt... Follow-up question:"
 mkdir -p kv_cache   # the directory must exist
