@@ -24,21 +24,34 @@ report the architecture, launch the CLI, reject a missing file and run a synthet
 model with a checked digest. As of 1.2.0 each binary must also save
 a pending task, restore it with its sources detached, reattach a local file
 and safely decline a missing match. Only a tag can publish. The checksums identify the
-downloaded bytes. They have no detached signature.
+downloaded bytes.
 
 - `fortransformer-linux-x86_64` (statically linked on `gcc:latest`)
 - `fortransformer-macos-arm64` (built on `macos-15` with Homebrew `gcc`)
 - `fortransformer-windows-x86_64.exe` (static standalone binary built on
   `windows-latest` with MSYS2 UCRT64 `gfortran`)
+- `fortransformer-linux-x86_64-threads.tar.gz`, `fortransformer-macos-arm64-threads` and
+  `fortransformer-windows-x86_64-threads.exe` (Flang builds that use every core, from 1.6.0)
 - `fortransformer-source.tar.gz` (the tagged project source, including the build workflow)
 - `fortransformer-runtime-sources.tar.gz` (GCC runtime source and notices plus the Debian glibc source package for Linux)
-- `SHA256SUMS.txt` (SHA-256 digests for all three binaries and both archives)
+- `SHA256SUMS.txt` (SHA-256 digests for all binaries and both archives)
 
 From 1.6.0, GitHub also keeps a signed record of the commit and workflow run
 that built each file. Check one with
 `gh attestation verify FILE --repo pueo-labs/fortransformer`.
 
-The Linux build is static. macOS uses system libraries and static compiler
+### Which download to use
+
+| File | Speed | Needs |
+|---|---|---|
+| Name ends in `-threads` | Uses every core. [About 2 to 4 times as fast](../docs/inference-comparison.md#threaded-downloads) on hosted runners. | On x86_64, a CPU with AVX2 and FMA (Intel Core from 2013, AMD from 2015). On Linux, glibc 2.34 or later, such as Ubuntu 22.04. |
+| Plain name | One core | Any CPU of the named type. The Linux file runs on any distribution. |
+
+If a threaded file stops with an illegal instruction, use the plain one. Set
+`OMP_NUM_THREADS` to limit the cores. On Linux, unpack the archive and keep
+`libomp.so.5` beside the program. `ask` and `chat` use the parallel kernels already. Add `--par` to other commands.
+
+The plain Linux build is static. macOS uses system libraries and static compiler
 runtimes. Windows uses the UCRT64 build and Windows system DLLs. Match the
 CPU architecture before running. The binaries include GNU runtime code.
 See the accompanying copyright files, GCC Runtime Library Exception,

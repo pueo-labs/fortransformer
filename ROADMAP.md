@@ -47,7 +47,7 @@ Every wave from 3 onward is checked up the same ladder, in this order. Comparing
 
 ## Completed waves
 
-Waves 0 through 55 are recorded in the [development history](CHANGELOG.md#development-history).
+Waves 0 through 56 are recorded in the [development history](CHANGELOG.md#development-history).
 
 ## Next waves
 
@@ -57,7 +57,7 @@ The planned waves are done. The open items below need hardware, outside users or
 
 - **Research workflows:** [measure work per node](https://github.com/pueo-labs/fortransformer/issues/117), [qualify one real workflow](https://github.com/pueo-labs/fortransformer/issues/115) and test the [solver checkout sample](https://github.com/pueo-labs/fortransformer/issues/112) with people who run solvers.
 
-- **[CPU prefill](https://github.com/pueo-labs/fortransformer/issues/95):** Q4_K projections now reuse decoded blocks. Rerun the whole-model test on Gorgon Halo, where an earlier version of the idea was slower, then compare fused prompt projections.
+- **[CPU prefill](https://github.com/pueo-labs/fortransformer/issues/95):** Q4_K projections reuse decoded blocks and 16-bit activations. Rerun the whole-model test on Gorgon Halo, where an earlier version of the idea was slower, then compare fused prompt projections.
 
 - **[Qwen4-35B-A3B text inference](https://github.com/pueo-labs/fortransformer/issues/89)** has isolated text kernels. It still needs tokenizer parity, assembled blocks checked against an oracle layer dump, loading, and a measured comparison on the same weights.
 

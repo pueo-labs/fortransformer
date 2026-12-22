@@ -317,6 +317,21 @@ Prompts with gfortran and AVX2 flags became 6% slower. Use Flang on such a
 machine if you can. gfortran's own automatic threading was also tried. It made
 prompts slower than one thread, so no download uses it.
 
+### Threaded downloads
+
+From 1.6.0 each release also has a `-threads` file for every system, built with
+Flang. These runs compare it with the 1.5.0 download on hosted runners, with
+the same model and prompt. Each program ran twice in alternation, and the table
+shows the first round. The second was within 8%.
+
+| Runner | 1.5.0 prompt | Threaded prompt | 1.5.0 decode | Threaded decode |
+|---|---:|---:|---:|---:|
+| Linux x86_64, 4 virtual CPUs | 12.4 | 20.6 | 2.9 | 9.8 |
+| Windows x86_64, 4 virtual CPUs | 12.8 | 27.9 | 2.7 | 12.1 |
+| macOS arm64, 3 virtual CPUs | 5.4 | 21.5 | 3.4 | 6.8 |
+
+The gain has three parts: threads, AVX2 on x86_64, and the kernel change above.
+
 llama.cpp remains much faster. On a hosted Xeon 6975P-C with its native build
 and four threads, it ran the same model at 226 tokens/s for prompts and 22 for
 decode. The threaded Flang build measured 25 and 10 there before this change.
