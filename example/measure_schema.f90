@@ -31,7 +31,7 @@ program measure_schema
   character(len=512) :: arg
   integer :: notes, i, m, pump, state, hours
   integer :: whole(3), right(4, 3), all_right(3), tokens(3)
-  real(real64) :: secs(3)
+  real(real64) :: secs(3), setup(3)
   logical :: leak, hit(4)
 
   if (command_argument_count() < 1) error stop "usage: measure_schema MODEL [NOTES]"
@@ -48,7 +48,7 @@ program measure_schema
   call ft_workspace_init(ws, model%hp, st, 512); call need()
   sp = ft_sampler_default()
   sp%temperature = 0.0
-  whole = 0; right = 0; all_right = 0; tokens = 0; secs = 0.0_real64
+  whole = 0; right = 0; all_right = 0; tokens = 0; secs = 0.0_real64; setup = 0.0_real64
   do i = 0, notes - 1
     pump = 1 + mod(i, 4)
     state = 1 + mod(i / 4, 3)
@@ -76,6 +76,7 @@ program measure_schema
       end select
       tokens(m) = tokens(m) + stats%n_generated
       secs(m) = secs(m) + stats%decode_secs
+      setup(m) = setup(m) + stats%ttft_secs - stats%prefill_secs
       hit(1) = value_of(out, "pump") == '"' // pumps(pump) // '"'
       hit(2) = value_of(out, "state") == '"' // trim(states(state)) // '"'
       hit(3) = value_of(out, "hours") == decimal(hours)
@@ -89,10 +90,10 @@ program measure_schema
     end do
   end do
   print '(a,i0)', "notes ", notes
-  print '(a)', "mode         object  pump state hours  leak  all  tokens  ms/token"
+  print '(a)', "mode         object  pump state hours  leak  all  tokens  ms/token  setup ms"
   do m = 1, 3
-    print '(a,i8,i6,i6,i6,i6,i5,i8,f10.2)', modes(m), whole(m), right(:, m), all_right(m), tokens(m), &
-      1000.0_real64 * secs(m) / real(max(1, tokens(m)), real64)
+    print '(a,i8,i6,i6,i6,i6,i5,i8,2f10.2)', modes(m), whole(m), right(:, m), all_right(m), tokens(m), &
+      1000.0_real64 * secs(m) / real(max(1, tokens(m)), real64), 1000.0_real64 * setup(m) / real(max(1, notes), real64)
   end do
   call ft_workspace_free(ws)
   call ft_kv_cache_free(kv)

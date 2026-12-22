@@ -1,0 +1,108 @@
+# Output a program can read
+
+`--schema` makes a model fill in the fields you name, in your order and with
+your types. The result is either JSON or a Fortran namelist, so a Fortran
+program can load it with one `read` statement.
+
+```json
+{
+  "title": "checkout",
+  "type": "object",
+  "properties": {
+    "action": {"type": "string", "enum": ["stop", "continue"]},
+    "steps": {"type": "integer", "minimum": 1, "maximum": 500},
+    "note": {"type": "string", "maxLength": 40}
+  }
+}
+```
+
+```sh
+fortransformer ask --schema checkout.json model.gguf "The residual grew for 20 steps. What next?"
+fortransformer ask --schema checkout.json --namelist model.gguf "The residual grew for 20 steps. What next?"
+```
+
+```text
+{"action": "stop", "steps": 20, "note": "The residual is growing."}
+&checkout action = 'stop', steps = 20, note = 'The residual is growing.' /
+```
+
+```fortran
+character(len=8) :: action
+character(len=40) :: note
+integer :: steps
+namelist /checkout/ action, steps, note
+read (unit, nml=checkout)
+```
+
+The values above show the format. They are not a recorded model answer.
+
+**The schema fixes the form, not the facts.** A valid object can still hold a
+wrong value. Check the values as you would check any other input.
+
+## Supported schema
+
+| Type | Keywords | Notes |
+|---|---|---|
+| `object` | `properties`, `required`, `additionalProperties` | Every property is always written, in the order given. Up to 64 in one object, nested 8 deep. |
+| `string` | `minLength`, `maxLength` or `enum` | The default limit is 256 characters. |
+| `integer` | `minimum`, `maximum` or `enum` | Up to 18 digits. A namelist without bounds stays within a default 32-bit integer. |
+| `number` | none | Up to 17 digits and a two-digit exponent, so a `real64` can hold it. |
+| `boolean` | none | `true` and `false`, or `.true.` and `.false.` |
+
+`title` and `description` are allowed everywhere, and `$schema` at the top.
+**Any other keyword is refused by name.** Ignoring one would promise a rule that
+is not enforced. An enum may hold up to 64 values without backslash escapes.
+
+In a namelist, `title` names the group, which is `result` without one. A nested
+field is written as `grid%nx`, so the matching variable is a derived type.
+String limits count bytes, because that is what a character variable holds.
+Property names must be Fortran names that differ by more than case.
+
+Strings are written as plain UTF-8. The JSON form uses the short escapes such as
+`\n` but not `\u`.
+
+## When the token limit is too small
+
+If the limit arrives before the last field, the command prints the partial text
+to standard error and exits with status 1. Nothing goes to standard output.
+`--json-object` and `--namelist` alone now do the same. In the library, the status
+is `FT_ERR_LIMIT` and the partial text is still returned.
+
+## Which option to use
+
+| Option | What is checked |
+|---|---|
+| `--choices A,B` | The answer is one of the listed texts, scored as a whole. |
+| `--schema FILE` | Fields, order, types, ranges and lengths. |
+| `--json-object` | Any one complete JSON object (RFC 8259), up to 16 levels deep. |
+| `--namelist` alone | Quotes, group name and characters. It can still fail a `read`. |
+
+## From a program
+
+```fortran
+type(ft_schema_t) :: schema
+
+call ft_schema_compile(text, schema, status, namelist=.true.)
+call ft_generate_schema_constrained(model, kv, ws, prompt_ids, 200, sampler, rng, &
+                                    schema, ids, output, status, use_par=.true.)
+```
+
+A compiled schema is read only and can serve many requests.
+
+## Does it help?
+
+@@RESULTS@@
+
+## How it is checked
+
+One token can end a string and begin the next field, so the rules work on bytes
+and not on tokens. [The test](../test/test_schema.f90) does the following:
+
+- It lists every valid output of small schemas with separate code. The checker
+  must allow exactly the right next bytes, out of all 256, after every prefix.
+  This covers integer ranges, escapes, enums that share a beginning, and
+  characters of two and three bytes.
+- It compares the JSON grammar with a separate parser on about 1.6 million short texts.
+- It reads 1,000 random namelist outputs with the compiler's own `read` and compares the values.
+- It generates from a synthetic model whose vocabulary holds single bytes, joined
+  tokens and control tokens.

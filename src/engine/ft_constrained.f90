@@ -670,7 +670,7 @@ contains
     integer(int32), allocatable :: buf(:)
     real(real32), allocatable :: masked(:)
     integer(int32) :: id
-    integer(int64) :: t0, t1, t2, rate
+    integer(int64) :: start, t0, t1, t2, rate
     integer :: n_p, n_vocab, step, produced, allowed, ios
     logical :: ok, done
 
@@ -690,10 +690,11 @@ contains
       status = ft_status_err(FT_ERR_LIMIT, "cannot allocate constrained output buffers")
       return
     end if
+    call system_clock(start, rate)
     call build_table(model%tok, n_vocab, table, status)
     if (.not. ft_is_ok(status)) return
 
-    call system_clock(t0, rate)
+    call system_clock(t0)
     call ft_prefill_ref(model, kv, ws, prompt_ids, status, &
                         use_opt=use_opt, use_par=use_par, deterministic=deterministic)
     if (.not. ft_is_ok(status)) return
@@ -737,7 +738,7 @@ contains
     gen_stats%n_generated = produced
     if (rate <= 0_int64) return
     gen_stats%prefill_secs = real(max(0_int64, t1 - t0), real64) / real(rate, real64)
-    gen_stats%ttft_secs = gen_stats%prefill_secs
+    gen_stats%ttft_secs = real(max(0_int64, t1 - start), real64) / real(rate, real64)
     gen_stats%decode_secs = real(max(0_int64, t2 - t1), real64) / real(rate, real64)
     if (gen_stats%prefill_secs > 0.0_real64) gen_stats%prefill_tok_s = real(n_p, real64) / gen_stats%prefill_secs
     if (gen_stats%decode_secs > 0.0_real64) gen_stats%decode_tok_s = real(produced, real64) / gen_stats%decode_secs

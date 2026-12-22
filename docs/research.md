@@ -204,7 +204,7 @@ The rule: GPU support comes only from compile-only flags that make a compiler of
 - **Agent2Agent Protocol (A2A, Linux Foundation Agentic AI Foundation):** Machine-readable `agent-card.json` capability discovery and stateful `Task` lifecycles with decoupled `Message` parts vs `Artifact` deliverables (`src/engine/ft_a2a.f90`).
 - **Session-Tree Harnesses (`pi` pattern):** Minimal core paired with a Git-style branching DAG session tree (`/tree`, `/fork`, `/checkout`) and JSONL export of the complete tree to a new file so exploration branches stay isolated from main context (`src/engine/ft_pi.f90`).
 - **Context Engineering & CSR Knowledge Graphs:** Discrete epoch-based compaction (preserving prompt KV prefix caching), deterministic head+tail tool output capping, and Compressed Sparse Row (CSR) property-graph k-hop BFS neighborhood retrieval for Fortran codebases (`src/engine/ft_graph.f90`, `src/engine/ft_agent.f90`, `src/engine/ft_team.f90`).
-- **Logit-Level Constrained Decoding:** Exact multi-token closed-set sequence scoring (`--choices`), finite-state-machine JSON-object logit masking (`--json-object`), and Fortran `&namelist ... /` block logit masking (`--namelist`) applied directly before sampling (`src/engine/ft_constrained.f90`).
+- **Logit-Level Constrained Decoding:** Exact multi-token closed-set sequence scoring (`--choices`), an RFC 8259 grammar for any object (`--json-object`), [typed fields from a schema](schema-output.md) (`--schema`), and a loose Fortran `&namelist ... /` check (`--namelist`) applied directly before sampling (`src/engine/ft_constrained.f90`).
 
 ### Local retrieval and teams
 

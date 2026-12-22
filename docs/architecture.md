@@ -56,7 +56,8 @@ fortransformer/
       ft_sampler.f90           # K14: DRY, XTC, Top-N-Sigma, Typical-P, Mirostat v2, logit bias, top-k/p/min-p
       ft_forward.f90           # Dense & Sparse MoE prefill/decode forward pass + trace hooks
       ft_speculative.f90       # Exact lossless draft+target & draft-free --lookup n-gram speculative decoding
-      ft_constrained.f90       # Logit-level --choices, --json-object, and Fortran --namelist FSM decoding
+      ft_schema.f90            # JSON Schema subset compiled to a byte automaton, JSON or namelist layout
+      ft_constrained.f90       # Masked generation for --choices, --json-object, --schema and --namelist
       ft_agent.f90             # ReAct agent harness, real64 calculator, scientific tools, epoch compaction, eval
       ft_team.f90              # Blackboard Planner -> Executor -> Verifier bot team
       ft_graph.f90             # Compressed Sparse Row (CSR) Fortran ontology/knowledge graph
@@ -146,7 +147,7 @@ To satisfy Issue [#12](https://github.com/pueo-labs/fortransformer/issues/12) (a
 - **Execution, sampling, speculative, and constrained decoding:**
   - `ft_forward_token_ref`, `ft_forward_batch_logits`, `ft_prefill_ref`, `ft_generate_greedy_ref`, `ft_generate_sampled_ref` (with `on_token` callback supporting cancellation and `ft_gen_stats_t` telemetry).
   - `ft_rng_seed` (`xoshiro128**`), `ft_sampler_params_t`, `ft_sampler_default`, `ft_sample_next_token` (DRY, XTC, Top-N-Sigma, Typical-P, Mirostat v2, logit bias, top-k/min-p/top-p, Gumbel-max).
-  - `ft_generate_speculative`, `ft_generate_prompt_lookup`, `ft_generate_choices_constrained`, `ft_generate_json_constrained`, `ft_generate_namelist_constrained`.
+  - `ft_generate_speculative`, `ft_generate_prompt_lookup`, `ft_generate_choices_constrained`, `ft_generate_json_constrained`, `ft_generate_namelist_constrained`, `ft_schema_compile`, `ft_generate_schema_constrained` ([typed output](schema-output.md)).
 - **Evaluation, parity, roofline, and agentic harness:**
   - `ft_eval_perplexity`, `ft_eval_probs`, `ft_eval_logit_lens`, `ft_eval_embed`, `ft_eval_diff_logits`, `ft_eval_attn_map`, `ft_eval_imatrix`, `ft_print_doctor_report`.
   - `ft_compare_tensors`, `ft_compare_logits`, `ft_model_account`, `ft_stream_probe`, `ft_bench_print_table`.
