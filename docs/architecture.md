@@ -37,6 +37,7 @@ fortransformer/
       ft_gguf.f90              # GGUF v3 header, metadata, tensor table, split & 3D MoE loader
       ft_safetensors.f90       # Safetensors v1 binary inspector & F32/F16/BF16/F64 stream reader
       ft_utf8.f90              # Reference lead-byte UTF-8 table + strict decoder
+      ft_unicode.f90           # Unicode letter, mark, number and punctuation ranges
       ft_bpe.f90               # Byte-level BPE pre-tokenizers and merge scanner
       ft_tokenizer.f90         # K16: SentencePiece & BPE tokenizers + UTF-8 streaming detok
       ft_chat.f90              # K17: auto-detected ChatML and Llama-3 chat templates
@@ -113,7 +114,7 @@ Dependencies flow strictly downward from Layer 5 to Layer 0. No circular depende
 flowchart TD
   CLI["app/main.f90 (CLI)"] --> FACADE["fortransformer (Public API)"]
   FACADE --> ENGINE["Layer 3: ft_model, ft_kv_cache, ft_forward, ft_sampler, ft_speculative, ft_constrained, ft_agent, ft_retrieval, ft_team, ft_graph, ft_session_store, ft_pi, ft_mcp, ft_a2a"]
-  FACADE --> FORMAT["Layer 1: ft_gguf, ft_safetensors, ft_utf8, ft_bpe, ft_tokenizer, ft_chat"]
+  FACADE --> FORMAT["Layer 1: ft_gguf, ft_safetensors, ft_utf8, ft_unicode, ft_bpe, ft_tokenizer, ft_chat"]
   FACADE --> VERIFY["Layer 4: ft_parity, ft_bench, ft_eval, ft_fixture_gen, ft_terminal_svg"]
   ENGINE --> KERNELS["Layer 2: ft_kernels_ref, ft_quant_ref, ft_kquants_ref, ft_kernels_opt, ft_kernels_par, ft_deltanet"]
   ENGINE --> FORMAT

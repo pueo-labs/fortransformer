@@ -148,7 +148,7 @@ module fortransformer
   use ft_eval, only: ft_ppl_result_t, ft_topk_entry_t, ft_prob_summary_t, &
                      ft_logit_lens_row_t, ft_diff_result_t, ft_imatrix_layer_t, &
                      ft_eval_perplexity, ft_eval_probs, ft_eval_logit_lens, &
-                     ft_eval_embed, ft_cosine_sim_f32, ft_eval_diff_logits, &
+                     ft_eval_embed, ft_embed_tokens, ft_cosine_sim_f32, ft_eval_diff_logits, &
                      ft_eval_attn_map, ft_eval_imatrix, ft_json_escape, ft_json_real64, &
                      ft_json_extract_string, ft_json_extract_id, &
                      ft_json_format_run_object, &
@@ -297,7 +297,7 @@ module fortransformer
   public :: ft_ppl_result_t, ft_topk_entry_t, ft_prob_summary_t, &
             ft_logit_lens_row_t, ft_diff_result_t, ft_imatrix_layer_t, &
             ft_eval_perplexity, ft_eval_probs, ft_eval_logit_lens, &
-            ft_eval_embed, ft_cosine_sim_f32, ft_eval_diff_logits, &
+            ft_eval_embed, ft_embed_tokens, ft_cosine_sim_f32, ft_eval_diff_logits, &
             ft_eval_attn_map, ft_eval_imatrix, ft_json_escape, ft_json_real64, &
             ft_json_extract_string, ft_json_extract_id, &
             ft_json_format_run_object, &

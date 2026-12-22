@@ -361,7 +361,7 @@ jobs:
 
       - name: Exercise numerical error paths with IEEE traps enabled
         run: |
-          fpm test test_security_fuzz test_parity test_phase_e test_agent test_session_retrieval test_checkpoint test_qwen4 test_decision test_lora test_untrusted --flag \
+          fpm test test_security_fuzz test_parity test_phase_e test_agent test_session_retrieval test_checkpoint test_qwen4 test_decision test_lora test_untrusted test_model_rules --flag \
             "-std=f2018 -O2 -ffp-contract=off -ffpe-trap=invalid,zero,overflow -Wall -Wextra -Werror"
 
       - name: Enforce language rule

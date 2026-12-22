@@ -125,6 +125,38 @@ Before allocating memory or advancing the cursor, the parser enforces:
    - Duplicate tensor names and duplicate metadata keys are rejected with `FT_ERR_FORMAT`.
    - Overlapping tensor spans are detected after sorting tensor offsets and rejected with `FT_ERR_FORMAT`.
 
+### What the model loader refuses
+
+`info` reads any valid file. Loading a model is stricter, because leaving a part
+out gives wrong text with no sign of it. The loader stops with an error for:
+
+| Part of the file | Accepted |
+|---|---|
+| Tensors | Only names the engine uses for that architecture, in layers `0` to `block_count - 1` |
+| `rope_freqs.weight` | Finite values of at least `1e-6` |
+| `tokenizer.ggml.pre` | Names whose split rule is one of the seven below |
+| `rope.scaling.type` | `none`, `linear` or `yarn` |
+
+| Split rule | Names |
+|---|---|
+| Llama 3 | `llama3`, `llama-v3`, `llama-bpe`, `falcon3`, `falcon-h1`, `midm-2.0`, `jina-v5-nano`, `lfm2`, `dbrx`, `smaug-bpe` |
+| Qwen2 | `qwen2`, `deepseek-r1-qwen`, `kormo`, `f2llmv2`, `domyn-edge`, `megrez`, `stablelm2`, `hunyuan`, `solar-open`, `grok-2` |
+| Qwen3.5 | `qwen35` |
+| MiniCPM5 | `minicpm5` |
+| Single digits | `smollm`, `starcoder`, `refact`, `command-r`, `codeshell`, `exaone`, `minerva-7b`, `mellum2` |
+| GPT-2 | `gpt2`, `gpt-2`, `phi-2`, `gigachat`, `a.x-4.0`, `mellum`, `exaone4`, `mpt`, `olmo`, `jais`, `trillion`, `granite-docling` |
+
+A file with `default` or no name uses the seventh rule, as llama.cpp does. It cuts
+out punctuation, applies the GPT-2 rule, and cuts numbers into groups of three
+digits. The model was probably trained with another rule, so its answers may be
+worse than they could be.
+
+Letters, marks, numbers and punctuation come from the Unicode 17.0.0 character
+database (`src/format/ft_unicode.f90`).
+
+A file without `bos_token_id` or `eos_token_id` gets the ids llama.cpp uses: 11
+for `gpt2` vocabularies, and 1 and 2 for `llama` ones.
+
 ## 7. Split GGUF files
 
 Multi-shard GGUFs carry three metadata keys (`src/llama-arch.cpp:419-421`):

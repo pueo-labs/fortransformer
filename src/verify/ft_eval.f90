@@ -12,7 +12,7 @@ module ft_eval
   use ft_kinds, only: int32, int64, real32, real64
   use ft_utf8, only: ft_terminal_text
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
-                       FT_ERR_INVALID_ARG, FT_ERR_LIMIT
+                       FT_ERR_INVALID_ARG, FT_ERR_LIMIT, FT_ERR_UNSUPPORTED
   use ft_f16, only: ft_f16_init_lut, ft_f16_lut_ready, ft_f16_bits_to_f32_fast
   use ft_sha256, only: ft_compiler_version_str, ft_compiler_options_str
   use ft_utf8, only: ft_utf8_decode_strict
@@ -21,7 +21,7 @@ module ft_eval
   use ft_model, only: ft_model_t, ft_workspace_t
   use ft_forward, only: ft_gen_stats_t, ft_forward_token_ref, ft_prefill_ref, ft_project_hidden_to_logits
   use ft_speculative, only: ft_spec_stats_t
-  use ft_tokenizer, only: ft_tokenizer_t, ft_tokenizer_token_text
+  use ft_tokenizer, only: ft_tokenizer_t, ft_tokenizer_token_text, ft_tokenizer_encode
   use ft_bench, only: ft_stream_result_t, ft_stream_probe
   implicit none
   private
@@ -29,7 +29,7 @@ module ft_eval
   public :: ft_ppl_result_t, ft_topk_entry_t, ft_prob_summary_t, &
             ft_logit_lens_row_t, ft_diff_result_t, ft_imatrix_layer_t
   public :: ft_eval_perplexity, ft_eval_probs, ft_eval_logit_lens, &
-            ft_eval_embed, ft_cosine_sim_f32, ft_eval_diff_logits, &
+            ft_eval_embed, ft_embed_tokens, ft_cosine_sim_f32, ft_eval_diff_logits, &
             ft_eval_attn_map, ft_eval_imatrix, ft_json_escape, ft_json_real64, &
             ft_json_extract_string, ft_json_extract_id, &
             ft_json_format_run_object, &
@@ -469,8 +469,21 @@ contains
     status = ft_status_ok()
   end subroutine ft_eval_logit_lens
 
+  !> The tokens an embedding is made from: the text, with the begin and end
+  !> tokens the file asks for.
+  subroutine ft_embed_tokens(tok, text, ids, status)
+    type(ft_tokenizer_t), intent(in) :: tok
+    character(len=*), intent(in) :: text
+    integer(int32), allocatable, intent(out) :: ids(:)
+    type(ft_status_t), intent(out) :: status
+
+    call ft_tokenizer_encode(tok, text, tok%add_bos_default, .false., ids, status)
+    if (ft_is_ok(status) .and. tok%add_eos_default) ids = [ids, tok%eos_id]
+  end subroutine ft_embed_tokens
+
   !> Extract L2-normalized post-output_norm hidden-state embedding for token_ids.
-  !> Uses last-token pooling by default, or mean pooling when pool_mean=.true.
+  !> Pools as the file asks, or over the last token when it does not say.
+  !> pool_mean chooses the mean or the last token instead.
   subroutine ft_eval_embed(model, kv, ws, token_ids, emb_out, status, &
                            pool_mean, use_opt, use_par, deterministic)
     type(ft_model_t), intent(in) :: model
@@ -491,8 +504,13 @@ contains
       return
     end if
 
-    do_mean = .false.
-    if (present(pool_mean)) do_mean = pool_mean
+    do_mean = model%hp%pooling == 1
+    if (present(pool_mean)) then
+      do_mean = pool_mean
+    else if (model%hp%pooling == 2 .or. model%hp%pooling == 4) then
+      status = ft_status_err(FT_ERR_UNSUPPORTED, "the file asks for a kind of pooling this engine does not have")
+      return
+    end if
     do_opt = .false.
     if (present(use_opt)) do_opt = use_opt
     do_par = .false.

@@ -6,13 +6,14 @@ A practical guide to using `fortransformer` from the CLI or as an `fpm` Fortran 
 
 `fortransformer` is a 100% standard Fortran 2018 transformer inference engine and math/AI evaluation workbench with zero external dependencies, zero C interop, zero OpenMP pragmas in source, and zero network calls.
 
-- **Supported architectures:** `llama` (Llama-2/3, TinyLlama, SmolLM2), `qwen2` (Qwen2/2.5 with QKV biases and NeoX RoPE), `qwen3` (per-head QK-Norm), `smollm3` (NoPE periodic non-RoPE layers), `olmo2` / OLMo-3 (full-dimension QK-Norm, post-norm blocks, sliding-window attention, NeoX RoPE), and Wave 14 Sparse Mixture-of-Experts `olmoe` (64-expert top-8 routing + full QK-Norm) and `qwen3moe` (top-k weight-normalized Sparse MoE + per-head QK-Norm).
+- **Supported architectures:** `llama` (Llama-2, Llama-3 to 3.3, TinyLlama, SmolLM2), `qwen2` (Qwen2/2.5 with QKV biases and NeoX RoPE), `qwen3` (per-head QK-Norm), `smollm3` (NoPE periodic non-RoPE layers), `olmo2` / OLMo-3 (full-dimension QK-Norm, post-norm blocks, sliding-window attention, NeoX RoPE), and Wave 14 Sparse Mixture-of-Experts `olmoe` (64-expert top-8 routing + full QK-Norm) and `qwen3moe` (top-k weight-normalized Sparse MoE + per-head QK-Norm).
 - **Supported quantization formats:** `F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q5_0`, `Q4_K`, `Q5_K`, and `Q6_K` weights, with `F32`, `F16` (`--kv-f16`, `2.0x`), or `Q8_0` (`--kv-q8`, `3.76x`) KV cache.
 - **Supported tokenizers and chat templates:** SentencePiece unigram/BPE with byte fallback, Byte-level BPE (`gpt2`/`qwen2`/`llama3`/`smollm` regex pre-tokenizers), auto-detected ChatML and Llama-3 templates (`--chat auto`), multi-EOG stopping, and `--no-think` support for reasoning models.
 - **Explicit limits:**
   - Models are loaded into host RAM via standard Fortran `access="stream"` I/O (no `mmap`). Ensure free RAM exceeds model file size plus active KV cache (`--ctx`).
   - Context budget is strict: `prompt_len + max_tokens <= active_ctx` (no silent context shifting).
   - Gated DeltaNet linear-recurrent attention kernels (`ft_deltanet`) are implemented and tested; full hybrid-model GGUF graph wiring awaits upstream metadata conventions. Core `src/` and `app/` remain strictly inference-only (the standalone opt-in micro-trainer lives separately in `samples/model_foundry/`).
+  - A model file with a tensor or tokenizer rule this engine does not know is [refused](gguf.md#what-the-model-loader-refuses).
   - Small local models hallucinate; never rely on them for factual authority.
 
 ## 2. Quickstart CLI cookbook
@@ -158,7 +159,7 @@ fortransformer a2a --serve [/path/to/model.gguf]
 - `replay [--ref|--opt|--par] [--deterministic] <model.gguf> <receipt>` repeats a [recorded run](receipts.md)
 - `chat [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--ctx C] [--max-tokens N] [--temp T] [--dry-multiplier M] [--xtc-prob P] [--yarn-scale S] [--yarn-orig-ctx N] [--stop S] [--seed S] [--kv-f16|--kv-q8] [--ref|--opt|--par] [--deterministic] [--plain] [--no-color] [--lora FILE] [--lora-scale S] [model.gguf]`
 - `bench [--pp N] [--tg M] [--reps R] [--kv-f16|--kv-q8] [--opt|--par|--compare] <model.gguf>`
-- `ppl [--file PATH] [--stride N] [--ctx C] [--kv-f16|--kv-q8] [--lora FILE] [--lora-scale S]`, `probs [--top-k K] [--logit-lens]`, `embed [--pooling last|mean]`, `diff`, `attn [--layer L] [--head H]`, `imatrix [--file PATH] [--ctx C]`, `eval [--suite FILE]`, `doctor`
+- `ppl [--file PATH] [--stride N] [--ctx C] [--kv-f16|--kv-q8] [--lora FILE] [--lora-scale S]`, `probs [--top-k K] [--logit-lens]`, `embed [--pooling last|mean]` (the default is the file's own choice, or `last`), `diff`, `attn [--layer L] [--head H]`, `imatrix [--file PATH] [--ctx C]`, `eval [--suite FILE]`, `doctor`
 - `agent [--json]`, `team [--max-rounds R] [--save-trace FILE] [--json]`, `pi [--ctx C] [--max-tokens M] [--no-think] [--opt|--par] <model.gguf>`, `graph [--hops H] [--query Q] [--json] <file1.f90|triples.tsv> [...]`, `mcp [--allow-files] [--kv-f16|--kv-q8]`, `a2a [--card|--serve] [--allow-files] [--kv-f16|--kv-q8] [--opt|--par]`
 - Every subcommand supports `-h` / `--help` (and `--` to separate options from positional filenames); global `-v` / `-V` / `--version` prints the version banner; `NO_COLOR=1` or `--no-color` disables ANSI styling; `FORTRANSFORMER_MODEL=<path>` supplies a default model path for `ask`, `chat`, and `info`.
 
@@ -246,7 +247,7 @@ Add `fortransformer` to your project's `fpm.toml`:
 
 ```toml
 [dependencies]
-fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.6.0" }
+fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.6.1" }
 ```
 
 Two complete runnable examples ship in `example/`:

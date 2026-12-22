@@ -17,10 +17,11 @@ module ft_tokenizer
                      ft_gguf_get_bool, ft_gguf_find_kv, &
                      ft_gguf_read_string_array, ft_gguf_read_f32_array, &
                      ft_gguf_read_i32_array
-  use ft_utf8, only: ft_utf8_symbol_step, ft_utf8_incomplete_tail
+  use ft_utf8, only: ft_display_text, ft_utf8_symbol_step, ft_utf8_incomplete_tail
   use ft_bpe, only: ft_bpe_merges_t, ft_bpe_encode_bytes, ft_bpe_decode_utf8, &
                     ft_bpe_pretokenize, ft_bpe_merges_build, ft_bpe_merges_rank, &
-                    ft_bpe_merges_free
+                    ft_bpe_merges_free, ft_bpe_split_rule, ft_bpe_adds_bos, &
+                    ft_bpe_whole_words, FT_SPLIT_UNKNOWN
   implicit none
   private
 
@@ -60,6 +61,7 @@ module ft_tokenizer
     integer :: n_eog = 0
     integer(int32) :: eog_ids(16) = -1_int32
     logical :: add_bos_default = .true.
+    logical :: add_eos_default = .false. ! the file asks for an end token, as embedding models do
     logical :: add_space_prefix = .true.
     character(len=:), allocatable :: model_name
     character(len=:), allocatable :: pre_name
@@ -72,6 +74,7 @@ module ft_tokenizer
     integer(int64) :: ht_cap = 0_int64
     integer(int32), allocatable :: ht_slot(:)
     integer(int32), allocatable :: special_ids(:)
+    logical :: opens_special(0:255) = .false. ! first bytes of those tokens
     type(ft_bpe_merges_t) :: merges
   end type ft_tokenizer_t
 
@@ -127,6 +130,7 @@ contains
     if (allocated(tok%byte_val)) deallocate (tok%byte_val)
     if (allocated(tok%ht_slot)) deallocate (tok%ht_slot)
     if (allocated(tok%special_ids)) deallocate (tok%special_ids)
+    tok%opens_special = .false.
     call ft_bpe_merges_free(tok%merges)
     tok%loaded = .false.
     tok%is_bpe = .false.
@@ -144,7 +148,7 @@ contains
     integer(int64), allocatable :: moffs(:)
     integer(int64) :: vcount, mcount, ival, i, cap, n_spec, j
     integer(int32) :: bval
-    logical :: found, bflag
+    logical :: found, bflag, named_bos, named_eos
 
     call ft_tokenizer_free(tok)
 
@@ -165,9 +169,14 @@ contains
       tok%add_space_prefix = .false.
       call ft_gguf_get_string(info, "tokenizer.ggml.pre", pre_s, found)
       if (found .and. len(pre_s) > 0) then
+        if (ft_bpe_split_rule(pre_s) == FT_SPLIT_UNKNOWN) then
+          status = ft_status_err(FT_ERR_UNSUPPORTED, "unsupported tokenizer rule (tokenizer.ggml.pre): " // &
+                                 ft_display_text(pre_s, .true.))
+          return
+        end if
         tok%pre_name = pre_s
       else
-        tok%pre_name = "gpt2"
+        tok%pre_name = "default"
       end if
     else
       tok%add_bos_default = .true.
@@ -221,7 +230,11 @@ contains
       tok%token_types = FT_TOK_NORMAL
     end if
 
+    ! Files made for these rules may leave the setting out and expect the token.
+    if (tok%is_bpe) tok%add_bos_default = ft_bpe_adds_bos(tok%pre_name)
+
     call ft_gguf_get_int64(info, "tokenizer.ggml.bos_token_id", ival, found)
+    named_bos = found
     if (found) then
       if (ival < 0_int64 .or. ival >= vcount) then
         status = ft_status_err(FT_ERR_FORMAT, "bos_token_id out of range")
@@ -230,10 +243,11 @@ contains
       end if
       tok%bos_id = int(ival, int32)
     else
-      tok%bos_id = min(1_int32, tok%vocab_size - 1_int32)
+      tok%bos_id = min(merge(11_int32, 1_int32, tok%is_bpe), tok%vocab_size - 1_int32)
     end if
 
     call ft_gguf_get_int64(info, "tokenizer.ggml.eos_token_id", ival, found)
+    named_eos = found
     if (found) then
       if (ival < 0_int64 .or. ival >= vcount) then
         status = ft_status_err(FT_ERR_FORMAT, "eos_token_id out of range")
@@ -242,7 +256,7 @@ contains
       end if
       tok%eos_id = int(ival, int32)
     else
-      tok%eos_id = min(2_int32, tok%vocab_size - 1_int32)
+      tok%eos_id = min(merge(11_int32, 2_int32, tok%is_bpe), tok%vocab_size - 1_int32)
     end if
 
     call ft_gguf_get_int64(info, "tokenizer.ggml.unknown_token_id", ival, found)
@@ -257,8 +271,13 @@ contains
       tok%unk_id = 0_int32
     end if
 
+    call ft_gguf_get_bool(info, "tokenizer.ggml.add_eos_token", bflag, found)
+    if (found) tok%add_eos_default = bflag
     call ft_gguf_get_bool(info, "tokenizer.ggml.add_bos_token", bflag, found)
     if (found) tok%add_bos_default = bflag
+    ! A vocabulary too small for llama.cpp's default id has no such token.
+    if (.not. named_bos .and. tok%is_bpe .and. vcount <= 11_int64) tok%add_bos_default = .false.
+    if (.not. named_eos .and. tok%is_bpe .and. vcount <= 11_int64) tok%add_eos_default = .false.
     call ft_gguf_get_bool(info, "tokenizer.ggml.add_space_prefix", bflag, found)
     if (found) tok%add_space_prefix = bflag
 
@@ -285,6 +304,10 @@ contains
     n_spec = 0_int64
 
     do i = 1_int64, vcount
+      if (tok%token_types(i) == FT_TOK_USER_DEFINED .or. tok%token_types(i) == FT_TOK_NORMAL) then
+        if (is_control_name(tok%pool(tok%offsets(i):tok%offsets(i + 1_int64) - 1_int64))) &
+          tok%token_types(i) = FT_TOK_CONTROL
+      end if
       call parse_byte_token(tok%pool(tok%offsets(i):tok%offsets(i + 1_int64) - 1_int64), &
                             bval, found)
       if (found) then
@@ -309,6 +332,7 @@ contains
           tok%offsets(i + 1_int64) > tok%offsets(i)) then
         j = j + 1_int64
         tok%special_ids(j) = int(i - 1_int64, int32)
+        tok%opens_special(iand(iachar(tok%pool(tok%offsets(i):tok%offsets(i))), 255)) = .true.
       end if
     end do
     call sort_specials_by_len_desc(tok%special_ids, tok%offsets)
@@ -488,7 +512,6 @@ contains
     integer(int32), allocatable :: out_buf(:)
     integer :: out_n, out_cap, pos, frag_start, match_len, n_in
     integer(int32) :: match_id
-    logical :: first_frag
 
     if (.not. tok%loaded) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "tokenizer is not loaded")
@@ -506,48 +529,25 @@ contains
 
     if (add_bos) call append_id(out_buf, out_n, out_cap, tok%bos_id)
 
-    if (n_in > 0) then
-      first_frag = .true.
-      if (parse_special .and. size(tok%special_ids) > 0) then
-        frag_start = 1
-        pos = 1
-        do while (pos <= n_in)
-          call match_special_at(tok, text, pos, match_id, match_len)
-          if (match_id >= 0_int32) then
-            if (pos > frag_start) then
-              if (tok%is_bpe) then
-                call encode_bpe_fragment(tok, text(frag_start:pos - 1), &
-                                         out_buf, out_n, out_cap)
-              else
-                call encode_spm_fragment(tok, text(frag_start:pos - 1), first_frag, &
-                                         out_buf, out_n, out_cap)
-              end if
-              first_frag = .false.
-            end if
-            call append_id(out_buf, out_n, out_cap, match_id)
-            pos = pos + match_len
-            frag_start = pos
-          else
-            pos = pos + 1
-          end if
-        end do
-        if (frag_start <= n_in) then
-          if (tok%is_bpe) then
-            call encode_bpe_fragment(tok, text(frag_start:n_in), &
-                                     out_buf, out_n, out_cap)
-          else
-            call encode_spm_fragment(tok, text(frag_start:n_in), first_frag, &
-                                     out_buf, out_n, out_cap)
-          end if
-        end if
-      else
-        if (tok%is_bpe) then
-          call encode_bpe_fragment(tok, text, out_buf, out_n, out_cap)
-        else
-          call encode_spm_fragment(tok, text, .true., out_buf, out_n, out_cap)
-        end if
+    ! Tokens that the user of the vocabulary defined are cut out of any text.
+    ! Control tokens are cut out only on request, so that text cannot forge one.
+    frag_start = 1
+    pos = 1
+    do while (pos <= n_in)
+      match_id = -1_int32
+      if (tok%opens_special(iand(iachar(text(pos:pos)), 255))) then
+        call match_special_at(tok, text, pos, parse_special, match_id, match_len)
       end if
-    end if
+      if (match_id < 0_int32) then
+        pos = pos + 1
+        cycle
+      end if
+      call encode_fragment(tok, text(frag_start:pos - 1), out_buf, out_n, out_cap)
+      call append_id(out_buf, out_n, out_cap, match_id)
+      pos = pos + match_len
+      frag_start = pos
+    end do
+    call encode_fragment(tok, text(frag_start:n_in), out_buf, out_n, out_cap)
 
     allocate (token_ids(out_n))
     if (out_n > 0) token_ids(1:out_n) = out_buf(1:out_n)
@@ -555,11 +555,24 @@ contains
     status = ft_status_ok()
   end subroutine ft_tokenizer_encode
 
-  !> Core SentencePiece greedy score-ordered merge loop on one text fragment.
-  subroutine encode_spm_fragment(tok, frag, allow_space_prefix, out_buf, out_n, out_cap)
+  subroutine encode_fragment(tok, frag, out_buf, out_n, out_cap)
     type(ft_tokenizer_t), intent(in) :: tok
     character(len=*), intent(in) :: frag
-    logical, intent(in) :: allow_space_prefix
+    integer(int32), allocatable, intent(inout) :: out_buf(:)
+    integer, intent(inout) :: out_n, out_cap
+
+    if (len(frag) == 0) return
+    if (tok%is_bpe) then
+      call encode_bpe_fragment(tok, frag, out_buf, out_n, out_cap)
+    else
+      call encode_spm_fragment(tok, frag, out_buf, out_n, out_cap)
+    end if
+  end subroutine encode_fragment
+
+  !> Core SentencePiece greedy score-ordered merge loop on one text fragment.
+  subroutine encode_spm_fragment(tok, frag, out_buf, out_n, out_cap)
+    type(ft_tokenizer_t), intent(in) :: tok
+    character(len=*), intent(in) :: frag
     integer(int32), allocatable, intent(inout) :: out_buf(:)
     integer, intent(inout) :: out_n, out_cap
     character(len=:), allocatable :: work
@@ -570,7 +583,7 @@ contains
 
     if (len(frag) == 0) return
 
-    call preprocess_spm(frag, tok%add_space_prefix .and. allow_space_prefix, work)
+    call preprocess_spm(frag, tok%add_space_prefix, work)
     n_work = len(work)
     if (n_work == 0) return
 
@@ -931,10 +944,40 @@ contains
     end if
   end function hex_nibble
 
-  pure subroutine match_special_at(tok, text, pos, match_id, match_len)
+  !> Some files give the tokens that shape a chat or end a text another type.
+  !> They are control tokens whatever the file says, so that text cannot forge
+  !> them. llama.cpp corrects the same names, except the ones that open a turn.
+  pure logical function is_control_name(name)
+    character(len=*), intent(in) :: name
+    character(len=*), parameter :: BAR = char(239) // char(189) // char(156) ! U+FF5C
+    character(len=*), parameter :: LOW = char(226) // char(150) // char(129) ! U+2581
+
+    is_control_name = .false.
+    if (len(name) < 4 .or. len(name) > 32) return
+    if (scan(name(1:1), "<[_") == 0) return
+    select case (name)
+    case ("<|im_start|>", "<|start_header_id|>", "<|end_header_id|>", "<|begin_of_text|>", &
+          "<|im_end|>", "<|eot_id|>", "<|eom_id|>", "<|eot|>", "<|end|>", "<|return|>", "<|call|>", &
+          "<|calls|>", "<|flush|>", "<|endoftext|>", "<|end_of_text|>", "<end_of_turn>", &
+          "<end_of_utterance>", "</s>", "<EOT>", "_<EOT>", "[EOT]", "[EOS]", "<eos>", &
+          "<turn|>", "<|tool_response>", &
+          "<|fim_prefix|>", "<fim-prefix>", "<fim_prefix>", "<PRE>", "<|code_prefix|>", "<|prefix|>", &
+          "<|fim_suffix|>", "<fim-suffix>", "<fim_suffix>", "<SUF>", "<|code_suffix|>", "<|suffix|>", &
+          "<|fim_middle|>", "<fim-middle>", "<fim_middle>", "<MID>", "<|code_middle|>", "<|middle|>", &
+          "<|fim_pad|>", "<fim-pad>", "<fim_pad>", "<PAD>", "[PAD]", &
+          "<|fim_repo|>", "<|repo_name|>", "<fim-repo>", "<REPO>", "<reponame>", "<|file_sep|>")
+      is_control_name = .true.
+    case default
+      is_control_name = name == "<" // BAR // "end" // LOW // "of" // LOW // "sentence" // BAR // ">" .or. &
+        name == "<" // BAR // "begin" // LOW // "of" // LOW // "sentence" // BAR // ">"
+    end select
+  end function is_control_name
+
+  pure subroutine match_special_at(tok, text, pos, controls, match_id, match_len)
     type(ft_tokenizer_t), intent(in) :: tok
     character(len=*), intent(in) :: text
     integer, intent(in) :: pos
+    logical, intent(in) :: controls
     integer(int32), intent(out) :: match_id
     integer, intent(out) :: match_len
     integer :: i, slen, n_in
@@ -945,6 +988,7 @@ contains
     n_in = len(text)
     do i = 1, size(tok%special_ids)
       idx1 = int(tok%special_ids(i), int64) + 1_int64
+      if (.not. controls .and. tok%token_types(idx1) == FT_TOK_CONTROL) cycle
       s0 = tok%offsets(idx1)
       e0 = tok%offsets(idx1 + 1_int64) - 1_int64
       slen = int(e0 - s0 + 1_int64)
@@ -1143,13 +1187,23 @@ contains
     integer, allocatable :: cstarts(:), clens(:)
     integer :: n_chunks, c, cs, ce
     character(len=:), allocatable :: bpe_word
+    integer(int32) :: tid
+    logical :: whole
 
     if (len(frag) == 0) return
+    whole = ft_bpe_whole_words(tok%pre_name)
     call ft_bpe_pretokenize(frag, tok%pre_name, cstarts, clens, n_chunks)
     do c = 1, n_chunks
       cs = cstarts(c)
       ce = cs + clens(c) - 1
       bpe_word = ft_bpe_encode_bytes(frag(cs:ce))
+      if (whole) then
+        tid = ft_tokenizer_lookup(tok, bpe_word)
+        if (tid >= 0_int32) then
+          call append_id(out_buf, out_n, out_cap, tid)
+          cycle
+        end if
+      end if
       call encode_bpe_word(tok, bpe_word, out_buf, out_n, out_cap)
     end do
     deallocate (cstarts, clens)

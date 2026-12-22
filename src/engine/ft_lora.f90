@@ -171,7 +171,8 @@ contains
 
   !> The digest that names state computed by this model, such as a saved KV
   !> cache. It is the model file's own digest unless an adapter changes results,
-  !> and then depends on the adapter file and its scale too.
+  !> and then depends on the adapter file and its scale too. Releases up to 1.6.0
+  !> ignored rope_freqs.weight, so models with one never match state they saved.
   function ft_lora_state_id(model, model_sha256) result(id)
     type(ft_model_t), intent(in) :: model
     character(len=64), intent(in) :: model_sha256
@@ -179,9 +180,10 @@ contains
     character(len=8) :: bits
 
     id = model_sha256
+    if (allocated(model%rope_freqs)) call ft_sha256_string("fortransformer-rope-1 " // model_sha256, id)
     if (.not. model%has_lora .or. .not. abs(model%lora_scale) > 0.0_real32) return
     write (bits, '(z8.8)') transfer(model%lora_scale, 0_int32)
-    call ft_sha256_string("fortransformer-lora-1 " // model_sha256 // " " // model%lora_sha256 // " " // bits, id)
+    call ft_sha256_string("fortransformer-lora-1 " // id // " " // model%lora_sha256 // " " // bits, id)
   end function ft_lora_state_id
 
   subroutine detach(w)

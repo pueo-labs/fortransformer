@@ -217,10 +217,11 @@ contains
                                   model%hp%rope_freq_base, model%hp%yarn_scale, &
                                   max(1, model%hp%yarn_orig_ctx), &
                                   model%hp%yarn_beta_fast, model%hp%yarn_beta_slow, &
-                                  model%hp%yarn_attn_factor, do_det)
+                                  model%hp%yarn_attn_factor, do_det, model%rope_freqs)
     else
       call ft_rope_table_ref(ws%rope_cs, ws%rope_sn, pos0, model%hp%n_rot, &
-                             model%hp%rope_freq_base, model%hp%rope_freq_scale, do_det)
+                             model%hp%rope_freq_base, model%hp%rope_freq_scale, do_det, &
+                             model%rope_freqs)
     end if
 
     do l = 1, model%hp%n_layers
@@ -869,10 +870,11 @@ contains
                                       model%hp%rope_freq_base, model%hp%yarn_scale, &
                                       max(1, model%hp%yarn_orig_ctx), &
                                       model%hp%yarn_beta_fast, model%hp%yarn_beta_slow, &
-                                      model%hp%yarn_attn_factor, do_det)
+                                      model%hp%yarn_attn_factor, do_det, model%rope_freqs)
         else
           call ft_rope_table_ref(cs_blk(:, t), sn_blk(:, t), pos0, n_rot, &
-                                 model%hp%rope_freq_base, model%hp%rope_freq_scale, do_det)
+                                 model%hp%rope_freq_base, model%hp%rope_freq_scale, do_det, &
+                                 model%rope_freqs)
         end if
       end do
       if (do_trace .and. is_last_chunk) then
