@@ -25,7 +25,7 @@ module ft_gguf
   public :: GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_Q4_0, GGML_TYPE_Q4_1, &
             GGML_TYPE_Q5_0, GGML_TYPE_Q5_1, GGML_TYPE_Q8_0, GGML_TYPE_Q8_1, &
             GGML_TYPE_Q2_K, GGML_TYPE_Q3_K, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, &
-            GGML_TYPE_Q6_K, GGML_TYPE_Q8_K, GGML_TYPE_BF16
+            GGML_TYPE_Q6_K, GGML_TYPE_Q8_K, GGML_TYPE_IQ4_NL, GGML_TYPE_IQ4_XS, GGML_TYPE_BF16
   public :: FT_GGUF_DEFAULT_ALIGNMENT, FT_GGUF_MAX_DIMS, FT_GGUF_MAX_TENSOR_NAME_LEN
   public :: ft_gguf_kv_t, ft_gguf_tensor_t, ft_gguf_info_t, ft_gguf_split_t
   public :: ft_ggml_type_info, ft_ggml_type_name, ft_gguf_inspect, ft_gguf_inspect_split
@@ -67,6 +67,8 @@ module ft_gguf
   integer(int32), parameter :: GGML_TYPE_Q5_K = 13_int32
   integer(int32), parameter :: GGML_TYPE_Q6_K = 14_int32
   integer(int32), parameter :: GGML_TYPE_Q8_K = 15_int32
+  integer(int32), parameter :: GGML_TYPE_IQ4_NL = 20_int32
+  integer(int32), parameter :: GGML_TYPE_IQ4_XS = 23_int32
   integer(int32), parameter :: GGML_TYPE_BF16 = 30_int32
 
   ! Safety caps (docs/gguf.md section 6)
@@ -171,6 +173,10 @@ contains
       name = "Q6_K"; block_size = 256_int64; block_bytes = 210_int64
     case (GGML_TYPE_Q8_K)
       name = "Q8_K"; block_size = 256_int64; block_bytes = 292_int64
+    case (GGML_TYPE_IQ4_NL)
+      name = "IQ4_NL"; block_size = 32_int64; block_bytes = 18_int64
+    case (GGML_TYPE_IQ4_XS)
+      name = "IQ4_XS"; block_size = 256_int64; block_bytes = 136_int64
     case (GGML_TYPE_BF16)
       name = "BF16"; block_size = 1_int64;   block_bytes = 2_int64
     case default

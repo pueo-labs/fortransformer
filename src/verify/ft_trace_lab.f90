@@ -14,7 +14,8 @@ module ft_trace_lab
                        FT_ERR_INVALID_ARG, FT_ERR_LIMIT, FT_ERR_UNSUPPORTED
   use ft_gguf, only: GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16, &
                      GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q5_0, &
-                     GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K
+                     GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_Q3_K, GGML_TYPE_IQ4_XS, &
+                     GGML_TYPE_IQ4_NL, GGML_TYPE_Q5_1
   use ft_kernels_ref, only: ft_embed_f32_ref, ft_matvec_f32_ref, ft_rmsnorm_f32_ref, &
                             ft_rope_table_ref, ft_rope_apply_normal_ref, &
                             ft_rope_apply_neox_ref, ft_attention_gqa_f32_ref, &
@@ -26,6 +27,10 @@ module ft_trace_lab
                           ft_dequant_q5_0_row_ref, ft_quantize_q8_0_ref, &
                           ft_matvec_f16_ref, ft_matvec_bf16_ref, ft_matvec_q8_0_ref, &
                           ft_matvec_q4_0_ref, ft_matvec_q5_0_ref
+  use ft_lowbit_ref, only: FT_Q5_1_BYTES, ft_dequant_q5_1_row_ref, ft_matvec_q5_1_ref, &
+                           FT_Q3_K_BYTES, FT_IQ4_XS_BYTES, FT_QK4_NL, FT_IQ4_NL_BYTES, &
+                           ft_dequant_q3_k_row_ref, ft_dequant_iq4_xs_row_ref, ft_dequant_iq4_nl_row_ref, &
+                           ft_matvec_q3_k_ref, ft_matvec_iq4_xs_ref, ft_matvec_iq4_nl_ref
   use ft_kquants_ref, only: FT_QK_K, FT_Q4_K_BYTES, FT_Q5_K_BYTES, FT_Q6_K_BYTES, &
                             ft_dequant_q4_k_row_ref, ft_dequant_q5_k_row_ref, &
                             ft_dequant_q6_k_row_ref, ft_quantize_q8_k_ref, &
@@ -457,6 +462,14 @@ contains
       call ft_dequant_q5_k_row_ref(out, emb%raw, row_start(FT_QK_K, FT_Q5_K_BYTES), emb%n_in, emb%is_le)
     case (GGML_TYPE_Q6_K)
       call ft_dequant_q6_k_row_ref(out, emb%raw, row_start(FT_QK_K, FT_Q6_K_BYTES), emb%n_in, emb%is_le)
+    case (GGML_TYPE_Q3_K)
+      call ft_dequant_q3_k_row_ref(out, emb%raw, row_start(FT_QK_K, FT_Q3_K_BYTES), emb%n_in, emb%is_le)
+    case (GGML_TYPE_IQ4_XS)
+      call ft_dequant_iq4_xs_row_ref(out, emb%raw, row_start(FT_QK_K, FT_IQ4_XS_BYTES), emb%n_in, emb%is_le)
+    case (GGML_TYPE_IQ4_NL)
+      call ft_dequant_iq4_nl_row_ref(out, emb%raw, row_start(FT_QK4_NL, FT_IQ4_NL_BYTES), emb%n_in, emb%is_le)
+    case (GGML_TYPE_Q5_1)
+      call ft_dequant_q5_1_row_ref(out, emb%raw, row_start(FT_QK4_NL, FT_Q5_1_BYTES), emb%n_in, emb%is_le)
     end select
 
   contains
@@ -481,10 +494,10 @@ contains
     integer(int32), allocatable :: bsums(:)
 
     select case (w%ggml_type)
-    case (GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q5_0)
+    case (GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q5_0, GGML_TYPE_IQ4_NL, GGML_TYPE_Q5_1)
       allocate (scales(w%n_in / FT_QK8_0), act(w%n_in))
       call ft_quantize_q8_0_ref(x, w%n_in, scales, act)
-    case (GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K)
+    case (GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_Q3_K, GGML_TYPE_IQ4_XS)
       allocate (scales(w%n_in / FT_QK_K), act(w%n_in), bsums(w%n_in / 16))
       call ft_quantize_q8_k_ref(x, w%n_in, scales, act, bsums)
     end select
@@ -499,6 +512,10 @@ contains
     case (GGML_TYPE_Q4_K); call ft_matvec_q4_k_ref(y, w%raw, w%n_in, w%n_out, w%is_le, scales, act, bsums)
     case (GGML_TYPE_Q5_K); call ft_matvec_q5_k_ref(y, w%raw, w%n_in, w%n_out, w%is_le, scales, act, bsums)
     case (GGML_TYPE_Q6_K); call ft_matvec_q6_k_ref(y, w%raw, w%n_in, w%n_out, w%is_le, scales, act)
+    case (GGML_TYPE_Q3_K); call ft_matvec_q3_k_ref(y, w%raw, w%n_in, w%n_out, w%is_le, scales, act)
+    case (GGML_TYPE_IQ4_XS); call ft_matvec_iq4_xs_ref(y, w%raw, w%n_in, w%n_out, w%is_le, scales, act)
+    case (GGML_TYPE_IQ4_NL); call ft_matvec_iq4_nl_ref(y, w%raw, w%n_in, w%n_out, w%is_le, scales, act)
+    case (GGML_TYPE_Q5_1); call ft_matvec_q5_1_ref(y, w%raw, w%n_in, w%n_out, w%is_le, scales, act)
     end select
   end subroutine matvec
 

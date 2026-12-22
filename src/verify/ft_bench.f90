@@ -13,13 +13,7 @@ module ft_bench
   use ft_kinds, only: int32, int64, real32, real64
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, &
                        FT_ERR_INVALID_ARG, FT_ERR_LIMIT
-  use ft_gguf, only: GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16, &
-                     GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q5_0, &
-                     GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, &
-                     ft_ggml_type_name
-  use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES, &
-                          FT_QK5_0, FT_Q5_0_BYTES
-  use ft_kquants_ref, only: FT_QK_K, FT_Q4_K_BYTES, FT_Q5_K_BYTES, FT_Q6_K_BYTES
+  use ft_gguf, only: ft_ggml_type_name, ft_ggml_type_info
   use ft_kv_cache, only: FT_KV_F16, FT_KV_Q8_0, FT_KV_Q8_BLK
   use ft_parity, only: ft_compare_logits, ft_logit_stats_t
   use ft_model, only: ft_model_t, ft_weight_2d_t
@@ -94,27 +88,13 @@ contains
 
   pure integer(int64) function weight_bytes(w) result(nb)
     type(ft_weight_2d_t), intent(in) :: w
+    character(len=:), allocatable :: name
+    integer(int64) :: block_size, block_bytes
+    logical :: known
 
-    select case (w%ggml_type)
-    case (GGML_TYPE_F32)
-      nb = 4_int64 * int(w%n_in, int64) * int(w%n_out, int64)
-    case (GGML_TYPE_F16, GGML_TYPE_BF16)
-      nb = 2_int64 * int(w%n_in, int64) * int(w%n_out, int64)
-    case (GGML_TYPE_Q8_0)
-      nb = int(w%n_in / FT_QK8_0, int64) * int(FT_Q8_0_BYTES, int64) * int(w%n_out, int64)
-    case (GGML_TYPE_Q4_0)
-      nb = int(w%n_in / FT_QK4_0, int64) * int(FT_Q4_0_BYTES, int64) * int(w%n_out, int64)
-    case (GGML_TYPE_Q5_0)
-      nb = int(w%n_in / FT_QK5_0, int64) * int(FT_Q5_0_BYTES, int64) * int(w%n_out, int64)
-    case (GGML_TYPE_Q4_K)
-      nb = int(w%n_in / FT_QK_K, int64) * int(FT_Q4_K_BYTES, int64) * int(w%n_out, int64)
-    case (GGML_TYPE_Q5_K)
-      nb = int(w%n_in / FT_QK_K, int64) * int(FT_Q5_K_BYTES, int64) * int(w%n_out, int64)
-    case (GGML_TYPE_Q6_K)
-      nb = int(w%n_in / FT_QK_K, int64) * int(FT_Q6_K_BYTES, int64) * int(w%n_out, int64)
-    case default
-      nb = 0_int64
-    end select
+    call ft_ggml_type_info(w%ggml_type, name, block_size, block_bytes, known)
+    nb = 0_int64
+    if (known) nb = int(w%n_in, int64) / block_size * block_bytes * int(w%n_out, int64)
   end function weight_bytes
 
   pure integer(int64) function weight_row_bytes(w) result(nb)

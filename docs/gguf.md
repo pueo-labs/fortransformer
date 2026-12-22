@@ -90,15 +90,17 @@ Every tensor byte-size computation in the inspector, loader and cost accounting 
 | 2 | `Q4_0` | 32 | 18 | Wave 4 |
 | 3 | `Q4_1` | 32 | 20 | Inspector only (not yet scheduled) |
 | 6 | `Q5_0` | 32 | 22 | Wave 7 (weights) |
-| 7 | `Q5_1` | 32 | 24 | Inspector only |
+| 7 | `Q5_1` | 32 | 24 | Wave 61 |
 | 8 | `Q8_0` | 32 | 34 | Wave 4 (weights/activations), Wave 17 (KV cache) |
 | 9 | `Q8_1` | 32 | 36 | Inspector only |
 | 10 | `Q2_K` | 256 | 84 | Inspector only |
-| 11 | `Q3_K` | 256 | 110 | Inspector only |
+| 11 | `Q3_K` | 256 | 110 | Wave 61 |
 | 12 | `Q4_K` | 256 | 144 | Wave 7 |
 | 13 | `Q5_K` | 256 | 176 | Wave 7 |
 | 14 | `Q6_K` | 256 | 210 | Wave 7 |
 | 15 | `Q8_K` | 256 | 292 | Wave 7 (activations) |
+| 20 | `IQ4_NL` | 32 | 18 | Wave 61 |
+| 23 | `IQ4_XS` | 256 | 136 | Wave 61 |
 | 30 | `BF16` | 1 | 2 | Wave 6 |
 
 **Tensor byte-size rule:**

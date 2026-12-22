@@ -6,7 +6,8 @@ module ft_forward
                        FT_ERR_INVALID_ARG, FT_ERR_LIMIT, FT_ERR_UNSUPPORTED
   use ft_gguf, only: GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16, &
                      GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q5_0, &
-                     GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K
+                     GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_Q3_K, GGML_TYPE_IQ4_XS, &
+                     GGML_TYPE_IQ4_NL, GGML_TYPE_Q5_1
   use ft_kernels_ref, only: ft_embed_f32_ref, ft_matvec_f32_ref, ft_lora_add_ref, ft_rmsnorm_f32_ref, &
                             ft_rope_table_ref, ft_rope_table_yarn_ref, &
                             ft_rope_apply_normal_ref, &
@@ -22,6 +23,10 @@ module ft_forward
                           ft_dequant_q5_0_row_ref, &
                           ft_quantize_q8_0_ref, ft_matvec_q8_0_ref, &
                           ft_matvec_q4_0_ref, ft_matvec_q5_0_ref
+  use ft_lowbit_ref, only: FT_Q5_1_BYTES, ft_dequant_q5_1_row_ref, ft_matvec_q5_1_ref, &
+                           FT_Q3_K_BYTES, FT_IQ4_XS_BYTES, FT_QK4_NL, FT_IQ4_NL_BYTES, &
+                           ft_dequant_q3_k_row_ref, ft_dequant_iq4_xs_row_ref, ft_dequant_iq4_nl_row_ref, &
+                           ft_matvec_q3_k_ref, ft_matvec_iq4_xs_ref, ft_matvec_iq4_nl_ref
   use ft_kquants_ref, only: FT_QK_K, FT_Q4_K_BYTES, FT_Q5_K_BYTES, FT_Q6_K_BYTES, &
                             ft_dequant_q4_k_row_ref, ft_dequant_q5_k_row_ref, &
                             ft_dequant_q6_k_row_ref, ft_quantize_q8_k_ref, &
@@ -30,7 +35,9 @@ module ft_forward
                             ft_matvec_q8_0_opt, ft_matvec_q4_0_opt, ft_matvec_q5_0_opt, &
                             ft_matvec_q4_k_opt, ft_matvec_q5_k_opt, ft_matvec_q6_k_opt
   use ft_kernels_par, only: FT_QT_F16, FT_QT_BF16, FT_QT_Q8_0, FT_QT_Q4_0, FT_QT_Q5_0, &
-                            FT_QT_Q4_K, FT_QT_Q5_K, FT_QT_Q6_K, FT_PREFILL_TBLK, &
+                            FT_QT_Q4_K, FT_QT_Q5_K, FT_QT_Q6_K, FT_QT_Q3_K, FT_QT_IQ4_XS, FT_QT_IQ4_NL, &
+                            FT_QT_Q5_1, FT_PREFILL_TBLK, &
+                            ft_matvec_lowbit, ft_matmul_lowbit_dc, ft_matmul_smallblock_dc, &
                             ft_matvec_f32_dc, ft_matvec_qkv_f32_dc, ft_matvec_gate_up_f32_dc, &
                             ft_matvec_qkv_q_dc, ft_matvec_gate_up_q_dc, &
                             ft_matvec_f16_dc, ft_matvec_bf16_dc, &
@@ -1807,6 +1814,18 @@ contains
       row_bytes = int(emb%n_in / FT_QK_K, int64) * int(FT_Q6_K_BYTES, int64)
       row_off = int(token_id, int64) * row_bytes + 1_int64
       call ft_dequant_q6_k_row_ref(out, emb%raw, row_off, emb%n_in, emb%is_le)
+    case (GGML_TYPE_Q3_K)
+      row_off = int(token_id, int64) * int(emb%n_in / FT_QK_K, int64) * int(FT_Q3_K_BYTES, int64) + 1_int64
+      call ft_dequant_q3_k_row_ref(out, emb%raw, row_off, emb%n_in, emb%is_le)
+    case (GGML_TYPE_IQ4_XS)
+      row_off = int(token_id, int64) * int(emb%n_in / FT_QK_K, int64) * int(FT_IQ4_XS_BYTES, int64) + 1_int64
+      call ft_dequant_iq4_xs_row_ref(out, emb%raw, row_off, emb%n_in, emb%is_le)
+    case (GGML_TYPE_IQ4_NL)
+      row_off = int(token_id, int64) * int(emb%n_in / FT_QK4_NL, int64) * int(FT_IQ4_NL_BYTES, int64) + 1_int64
+      call ft_dequant_iq4_nl_row_ref(out, emb%raw, row_off, emb%n_in, emb%is_le)
+    case (GGML_TYPE_Q5_1)
+      row_off = int(token_id, int64) * int(emb%n_in / FT_QK4_NL, int64) * int(FT_Q5_1_BYTES, int64) + 1_int64
+      call ft_dequant_q5_1_row_ref(out, emb%raw, row_off, emb%n_in, emb%is_le)
     end select
     ! An embedding adapter keeps one short column for each token.
     if (allocated(emb%embd_a) .and. abs(emb%embd_scale) > 0.0_real32) &
@@ -1824,18 +1843,24 @@ contains
     case (GGML_TYPE_Q4_K); qt = FT_QT_Q4_K
     case (GGML_TYPE_Q5_K); qt = FT_QT_Q5_K
     case (GGML_TYPE_Q6_K); qt = FT_QT_Q6_K
+    case (GGML_TYPE_Q3_K); qt = FT_QT_Q3_K
+    case (GGML_TYPE_IQ4_XS); qt = FT_QT_IQ4_XS
+    case (GGML_TYPE_IQ4_NL); qt = FT_QT_IQ4_NL
+    case (GGML_TYPE_Q5_1); qt = FT_QT_Q5_1
     case default;          qt = 0
     end select
   end function ggml_to_qt
 
   pure logical function needs_q8_0(qt) result(res)
     integer, intent(in) :: qt
-    res = (qt == FT_QT_Q8_0 .or. qt == FT_QT_Q4_0 .or. qt == FT_QT_Q5_0)
+    res = (qt == FT_QT_Q8_0 .or. qt == FT_QT_Q4_0 .or. qt == FT_QT_Q5_0 .or. &
+           qt == FT_QT_IQ4_NL .or. qt == FT_QT_Q5_1)
   end function needs_q8_0
 
   pure logical function needs_q8_k(qt) result(res)
     integer, intent(in) :: qt
-    res = (qt == FT_QT_Q4_K .or. qt == FT_QT_Q5_K .or. qt == FT_QT_Q6_K)
+    res = (qt == FT_QT_Q4_K .or. qt == FT_QT_Q5_K .or. qt == FT_QT_Q6_K .or. &
+           qt == FT_QT_Q3_K .or. qt == FT_QT_IQ4_XS)
   end function needs_q8_k
 
   pure subroutine matvec_weight_prequant(y, w, x, act_scales, act_q, qk_scales, qk_q, qk_bsums, &
@@ -1858,6 +1883,10 @@ contains
       case (GGML_TYPE_Q4_K); call ft_matvec_q4_k_dc(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q, qk_bsums)
       case (GGML_TYPE_Q5_K); call ft_matvec_q5_k_dc(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q, qk_bsums)
       case (GGML_TYPE_Q6_K); call ft_matvec_q6_k_dc(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q)
+      case (GGML_TYPE_Q3_K, GGML_TYPE_IQ4_XS)
+        call ft_matvec_lowbit(y, ggml_to_qt(w%ggml_type), w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q, .true.)
+      case (GGML_TYPE_IQ4_NL, GGML_TYPE_Q5_1)
+        call ft_matvec_lowbit(y, ggml_to_qt(w%ggml_type), w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q, .true.)
       end select
     else if (use_opt) then
       select case (w%ggml_type)
@@ -1870,6 +1899,10 @@ contains
       case (GGML_TYPE_Q4_K); call ft_matvec_q4_k_opt(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q, qk_bsums)
       case (GGML_TYPE_Q5_K); call ft_matvec_q5_k_opt(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q, qk_bsums)
       case (GGML_TYPE_Q6_K); call ft_matvec_q6_k_opt(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q)
+      case (GGML_TYPE_Q3_K, GGML_TYPE_IQ4_XS)
+        call ft_matvec_lowbit(y, ggml_to_qt(w%ggml_type), w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q, .false.)
+      case (GGML_TYPE_IQ4_NL, GGML_TYPE_Q5_1)
+        call ft_matvec_lowbit(y, ggml_to_qt(w%ggml_type), w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q, .false.)
       end select
     else
       select case (w%ggml_type)
@@ -1882,6 +1915,10 @@ contains
       case (GGML_TYPE_Q4_K); call ft_matvec_q4_k_ref(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q, qk_bsums)
       case (GGML_TYPE_Q5_K); call ft_matvec_q5_k_ref(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q, qk_bsums)
       case (GGML_TYPE_Q6_K); call ft_matvec_q6_k_ref(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q)
+      case (GGML_TYPE_Q3_K); call ft_matvec_q3_k_ref(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q)
+      case (GGML_TYPE_IQ4_XS); call ft_matvec_iq4_xs_ref(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q)
+      case (GGML_TYPE_IQ4_NL); call ft_matvec_iq4_nl_ref(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
+      case (GGML_TYPE_Q5_1); call ft_matvec_q5_1_ref(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
       end select
     end if
     call lora_add_vec(y, w, x, use_opt .or. use_par)
@@ -1906,6 +1943,10 @@ contains
     case (GGML_TYPE_Q4_K); call ft_matmul_q4_k_dc(y, w%raw, w%n_in, w%n_out, w%is_le, qk_sc, qk_q, qk_bs, nb)
     case (GGML_TYPE_Q5_K); call ft_matmul_q5_k_dc(y, w%raw, w%n_in, w%n_out, w%is_le, qk_sc, qk_q, qk_bs, nb)
     case (GGML_TYPE_Q6_K); call ft_matmul_q6_k_dc(y, w%raw, w%n_in, w%n_out, w%is_le, qk_sc, qk_q, nb)
+    case (GGML_TYPE_Q3_K, GGML_TYPE_IQ4_XS)
+      call ft_matmul_lowbit_dc(y, ggml_to_qt(w%ggml_type), w%raw, w%n_in, w%n_out, w%is_le, qk_sc, qk_q, nb)
+    case (GGML_TYPE_IQ4_NL, GGML_TYPE_Q5_1)
+      call ft_matmul_smallblock_dc(y, ggml_to_qt(w%ggml_type), w%raw, w%n_in, w%n_out, w%is_le, q8_sc, q8_q, nb)
     end select
     call lora_add_blk(y, w, x, nb)
   end subroutine matmul_weight_prequant
@@ -1977,90 +2018,12 @@ contains
     integer(int8), contiguous, intent(inout) :: act_q(:), qk_q(:)
     integer(int32), contiguous, intent(inout) :: qk_bsums(:)
     logical, intent(in) :: use_opt, use_par
+    integer :: qt
 
-    if (use_par) then
-      select case (w%ggml_type)
-      case (GGML_TYPE_F32)
-        call ft_matvec_f32_dc(y, w%f32, x)
-      case (GGML_TYPE_F16)
-        call ft_matvec_f16_dc(y, w%raw, w%n_in, w%n_out, w%is_le, x)
-      case (GGML_TYPE_BF16)
-        call ft_matvec_bf16_dc(y, w%raw, w%n_in, w%n_out, w%is_le, x)
-      case (GGML_TYPE_Q8_0)
-        call ft_quantize_q8_0_ref(x, w%n_in, act_scales, act_q)
-        call ft_matvec_q8_0_dc(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
-      case (GGML_TYPE_Q4_0)
-        call ft_quantize_q8_0_ref(x, w%n_in, act_scales, act_q)
-        call ft_matvec_q4_0_dc(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
-      case (GGML_TYPE_Q5_0)
-        call ft_quantize_q8_0_ref(x, w%n_in, act_scales, act_q)
-        call ft_matvec_q5_0_dc(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
-      case (GGML_TYPE_Q4_K)
-        call ft_quantize_q8_k_ref(x, w%n_in, qk_scales, qk_q, qk_bsums)
-        call ft_matvec_q4_k_dc(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q, qk_bsums)
-      case (GGML_TYPE_Q5_K)
-        call ft_quantize_q8_k_ref(x, w%n_in, qk_scales, qk_q, qk_bsums)
-        call ft_matvec_q5_k_dc(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q, qk_bsums)
-      case (GGML_TYPE_Q6_K)
-        call ft_quantize_q8_k_ref(x, w%n_in, qk_scales, qk_q, qk_bsums)
-        call ft_matvec_q6_k_dc(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q)
-      end select
-    else if (use_opt) then
-      select case (w%ggml_type)
-      case (GGML_TYPE_F32)
-        call ft_matvec_f32_opt(y, w%f32, x)
-      case (GGML_TYPE_F16)
-        call ft_matvec_f16_opt(y, w%raw, w%n_in, w%n_out, w%is_le, x)
-      case (GGML_TYPE_BF16)
-        call ft_matvec_bf16_opt(y, w%raw, w%n_in, w%n_out, w%is_le, x)
-      case (GGML_TYPE_Q8_0)
-        call ft_quantize_q8_0_ref(x, w%n_in, act_scales, act_q)
-        call ft_matvec_q8_0_opt(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
-      case (GGML_TYPE_Q4_0)
-        call ft_quantize_q8_0_ref(x, w%n_in, act_scales, act_q)
-        call ft_matvec_q4_0_opt(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
-      case (GGML_TYPE_Q5_0)
-        call ft_quantize_q8_0_ref(x, w%n_in, act_scales, act_q)
-        call ft_matvec_q5_0_opt(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
-      case (GGML_TYPE_Q4_K)
-        call ft_quantize_q8_k_ref(x, w%n_in, qk_scales, qk_q, qk_bsums)
-        call ft_matvec_q4_k_opt(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q, qk_bsums)
-      case (GGML_TYPE_Q5_K)
-        call ft_quantize_q8_k_ref(x, w%n_in, qk_scales, qk_q, qk_bsums)
-        call ft_matvec_q5_k_opt(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q, qk_bsums)
-      case (GGML_TYPE_Q6_K)
-        call ft_quantize_q8_k_ref(x, w%n_in, qk_scales, qk_q, qk_bsums)
-        call ft_matvec_q6_k_opt(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q)
-      end select
-    else
-      select case (w%ggml_type)
-      case (GGML_TYPE_F32)
-        call ft_matvec_f32_ref(y, w%f32, x)
-      case (GGML_TYPE_F16)
-        call ft_matvec_f16_ref(y, w%raw, w%n_in, w%n_out, w%is_le, x)
-      case (GGML_TYPE_BF16)
-        call ft_matvec_bf16_ref(y, w%raw, w%n_in, w%n_out, w%is_le, x)
-      case (GGML_TYPE_Q8_0)
-        call ft_quantize_q8_0_ref(x, w%n_in, act_scales, act_q)
-        call ft_matvec_q8_0_ref(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
-      case (GGML_TYPE_Q4_0)
-        call ft_quantize_q8_0_ref(x, w%n_in, act_scales, act_q)
-        call ft_matvec_q4_0_ref(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
-      case (GGML_TYPE_Q5_0)
-        call ft_quantize_q8_0_ref(x, w%n_in, act_scales, act_q)
-        call ft_matvec_q5_0_ref(y, w%raw, w%n_in, w%n_out, w%is_le, act_scales, act_q)
-      case (GGML_TYPE_Q4_K)
-        call ft_quantize_q8_k_ref(x, w%n_in, qk_scales, qk_q, qk_bsums)
-        call ft_matvec_q4_k_ref(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q, qk_bsums)
-      case (GGML_TYPE_Q5_K)
-        call ft_quantize_q8_k_ref(x, w%n_in, qk_scales, qk_q, qk_bsums)
-        call ft_matvec_q5_k_ref(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q, qk_bsums)
-      case (GGML_TYPE_Q6_K)
-        call ft_quantize_q8_k_ref(x, w%n_in, qk_scales, qk_q, qk_bsums)
-        call ft_matvec_q6_k_ref(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q)
-      end select
-    end if
-    call lora_add_vec(y, w, x, use_opt .or. use_par)
+    qt = ggml_to_qt(w%ggml_type)
+    if (needs_q8_0(qt)) call ft_quantize_q8_0_ref(x, w%n_in, act_scales, act_q)
+    if (needs_q8_k(qt)) call ft_quantize_q8_k_ref(x, w%n_in, qk_scales, qk_q, qk_bsums)
+    call matvec_weight_prequant(y, w, x, act_scales, act_q, qk_scales, qk_q, qk_bsums, use_opt, use_par)
   end subroutine matvec_weight_dispatch
 
   pure subroutine rmsnorm_inplace(vec, n, weight, eps)

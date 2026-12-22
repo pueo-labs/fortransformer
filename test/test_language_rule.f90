@@ -46,6 +46,7 @@ program test_language_rule
     call check_file("src/kernels/ft_kernels_ref.f90", "ref", violations, files_checked)
     call check_file("src/kernels/ft_quant_ref.f90", "ref", violations, files_checked)
     call check_file("src/kernels/ft_kquants_ref.f90", "ref", violations, files_checked)
+    call check_file("src/kernels/ft_lowbit_ref.f90", "ref", violations, files_checked)
     call check_file("src/kernels/ft_qwen4_ref.f90", "ref", violations, files_checked)
     call check_file("src/kernels/ft_kernels_opt.f90", "src", violations, files_checked)
     call check_file("src/kernels/ft_kernels_par.f90", "src", violations, files_checked)

@@ -4,7 +4,8 @@ program test_experts
   use fortransformer
   use ft_experts, only: ft_expert_fetch
   use ft_fixture_gen, only: ft_gen_synthetic_moe_gguf
-  use ft_gguf, only: GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q4_K, GGML_TYPE_Q6_K
+  use ft_gguf, only: GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q4_K, GGML_TYPE_Q6_K, &
+                     GGML_TYPE_IQ4_XS
   implicit none
   character(len=*), parameter :: path = "test_experts.tmp.gguf"
   integer, parameter :: L = 2, E = 6, USED = 2, N = 11
@@ -19,6 +20,7 @@ program test_experts
   call every_budget("qwen3moe", GGML_TYPE_Q4_0, .true.)
   call every_budget("olmoe", GGML_TYPE_Q4_K, .true.)
   call every_budget("qwen3moe", GGML_TYPE_Q6_K, .true.)
+  call every_budget("olmoe", GGML_TYPE_IQ4_XS, .true.)
   call refusals()
   call changed_files()
   call replacement_order()
@@ -49,7 +51,7 @@ contains
     integer :: width
 
     ! K-quant blocks hold 256 weights. The other types need no more than 64.
-    width = merge(256, 64, any(gtype == [GGML_TYPE_Q4_K, GGML_TYPE_Q6_K]))
+    width = merge(256, 64, any(gtype == [GGML_TYPE_Q4_K, GGML_TYPE_Q6_K, GGML_TYPE_IQ4_XS]))
     call ft_gen_synthetic_moe_gguf(path, arch, L, width, 4, 4, width, E, USED, 32, gtype, is_le, st)
     call check(ft_is_ok(st), "fixture: " // st%message)
   end subroutine make
