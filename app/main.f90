@@ -24,6 +24,7 @@ program main
   use ft_lava, only: ft_lava_terminal, ft_lava_svg, ft_lava_plain
   use, intrinsic :: iso_fortran_env, only: input_unit, output_unit, error_unit, iostat_eor, iostat_end
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
+  use ft_cli_stream, only: stream_stdout_cb
   use fortransformer, only: banner, ft_status_t, ft_is_ok, ft_status_name, &
                             ft_gguf_info_t, ft_gguf_split_t, ft_gguf_inspect, &
                             ft_gguf_inspect_split, ft_gguf_print_info, &
@@ -213,7 +214,7 @@ program main
             " unknown command '", cmd // "'"
           write (error_unit, '(a,a,a)') "Did you mean '", ft_ui_bold(suggestion, cli_color), &
             "'? Run 'fortransformer --help' for all commands."
-          stop 2, quiet=.true.
+          stop 2
         end if
         call fail_usage("unknown subcommand '" // cmd // "'", "--help")
       end select
@@ -221,19 +222,6 @@ program main
   end if
 
 contains
-
-  !> Live token streaming callback writing UTF-8 pieces immediately to stdout.
-  subroutine stream_stdout_cb(token_id, piece, cancel)
-    integer(int32), intent(in) :: token_id
-    character(len=*), intent(in) :: piece
-    logical, intent(inout) :: cancel
-
-    if (token_id == -999999_int32) cancel = .true.
-    if (len(piece) > 0) then
-      write (output_unit, '(a)', advance='no') ft_terminal_text(piece)
-      flush (output_unit)
-    end if
-  end subroutine stream_stdout_cb
 
   subroutine run_info_cmd(total_args, direct_model)
     integer, intent(in) :: total_args
@@ -542,12 +530,12 @@ contains
         if (ios /= 0) then
           write (error_unit, '(a,a)') "error: invalid token id in --decode: ", arg_val(p0:p1 - 1)
           call ft_tokenizer_free(tok)
-          stop 1, quiet=.true.
+          stop 1
         end if
         if (parsed_id < 0_int32 .or. int(parsed_id) >= tok%vocab_size) then
           write (error_unit, '(a,a)') "error: token id out of range in --decode: ", arg_val(p0:p1 - 1)
           call ft_tokenizer_free(tok)
-          stop 1, quiet=.true.
+          stop 1
         end if
         k = k + 1
         tmp_ids(k) = parsed_id
@@ -573,14 +561,14 @@ contains
       if (ios /= 0) then
         write (error_unit, '(a,a)') "error: cannot open input file: ", arg_val
         call ft_tokenizer_free(tok)
-        stop 1, quiet=.true.
+        stop 1
       end if
       inquire (unit=u, size=fsize)
       if (fsize < 0_int64 .or. fsize > 16777216_int64) then
         close (u)
         write (error_unit, '(a)') "error: input file size out of safe bounds (0..16 MiB)"
         call ft_tokenizer_free(tok)
-        stop 1, quiet=.true.
+        stop 1
       end if
       allocate (character(len=int(fsize)) :: input_text)
       if (fsize > 0_int64) read (u, iostat=ios) input_text
@@ -588,7 +576,7 @@ contains
       if (ios /= 0) then
         write (error_unit, '(a,a)') "error: failed reading input file: ", arg_val
         call ft_tokenizer_free(tok)
-        stop 1, quiet=.true.
+        stop 1
       end if
     else
       input_text = arg_val
@@ -1039,7 +1027,7 @@ contains
         idx = idx + 2
       else if (index(a, "--") == 1) then
         write (error_unit, '(a,a)') "error: unknown option for run: ", a
-        stop 2, quiet=.true.
+        stop 2
       else
         exit
       end if
@@ -1059,7 +1047,7 @@ contains
       call parse_logit_bias_csv(bias_csv, sp%bias_ids, sp%bias_vals, ios)
       if (ios /= 0) then
         write (error_unit, '(a)') "error: --logit-bias expects comma-separated id:val pairs (e.g. 12:-5.0,42:2.5)"
-        stop 2, quiet=.true.
+        stop 2
       end if
     end if
 
@@ -1761,7 +1749,7 @@ contains
     end if
     if (has_sys .and. .not. use_chat) then
       write (error_unit, '(a)') "error: this model has no chat template, so --system cannot be used"
-      stop 2, quiet=.true.
+      stop 2
     end if
 
     if (use_chat) then
@@ -2422,7 +2410,7 @@ contains
     call ft_workspace_free(ws)
     call ft_kv_cache_free(kv)
     call ft_model_free(model)
-    if (missed) stop 1, quiet=.true.
+    if (missed) stop 1
   end subroutine run_chat_cmd
 
   subroutine run_bench_cmd(total_args)
@@ -2537,7 +2525,7 @@ contains
     call system_clock(count_rate=rate)
     if (rate <= 0_int64) then
       write (error_unit, '(a)') "error: system_clock unavailable on this platform"
-      stop 1, quiet=.true.
+      stop 1
     end if
     if (stream_res%best_gb_s <= 0.0_real64) stream_res%best_gb_s = 1.0_real64
     write (pp_name, '(a,i0)') "pp", n_pp
@@ -2575,7 +2563,7 @@ contains
           dt = t1 - t0
           if (dt <= 0_int64) then
             write (error_unit, '(a)') "error: system_clock returned non-positive delta in pp bench"
-            stop 1, quiet=.true.
+            stop 1
           end if
           secs = real(dt, real64) / real(rate, real64)
           pp_rates(r) = real(n_pp, real64) / secs
@@ -2590,7 +2578,7 @@ contains
           dt = t1 - t0
           if (dt <= 0_int64) then
             write (error_unit, '(a)') "error: system_clock returned non-positive delta in tg bench"
-            stop 1, quiet=.true.
+            stop 1
           end if
           secs = real(dt, real64) / real(rate, real64)
           tg_rates(r) = real(n_tg, real64) / secs
@@ -2625,7 +2613,7 @@ contains
         cmp_rows(2 * cfg - 1)%intensity_flop_b = real(f_tok, real64) / real(b_tok, real64)
         if (drifts(cfg)%top1_id < 0) then
           write (error_unit, '(a)') "error: invalid or nonfinite benchmark logits"
-          stop 1, quiet=.true.
+          stop 1
         end if
         if (drifts(cfg)%max_abs <= 0.0_real64) then
           cmp_rows(2 * cfg - 1)%parity_status = "equal logits"
@@ -2672,7 +2660,7 @@ contains
         dt = t1 - t0
         if (dt <= 0_int64) then
           write (error_unit, '(a)') "error: system_clock returned non-positive delta in pp bench"
-          stop 1, quiet=.true.
+          stop 1
         end if
         secs = real(dt, real64) / real(rate, real64)
         pp_rates(r) = real(n_pp, real64) / secs
@@ -2687,7 +2675,7 @@ contains
         dt = t1 - t0
         if (dt <= 0_int64) then
           write (error_unit, '(a)') "error: system_clock returned non-positive delta in tg bench"
-          stop 1, quiet=.true.
+          stop 1
         end if
         secs = real(dt, real64) / real(rate, real64)
         tg_rates(r) = real(n_tg, real64) / secs
@@ -3166,7 +3154,7 @@ contains
     if (.not. ft_is_ok(st)) call fail_status(st)
     if (ma%hp%n_vocab /= mb%hp%n_vocab) then
       write (error_unit, '(a)') "error: models have different vocab sizes; cannot diff logits"
-      stop 1, quiet=.true.
+      stop 1
     end if
 
     call ft_tokenizer_encode(ma%tok, prompt_text, ma%tok%add_bos_default, .false., ids_a, st)
@@ -3175,10 +3163,10 @@ contains
     if (.not. ft_is_ok(st)) call fail_status(st)
     if (size(ids_a) /= size(ids_b)) then
       write (error_unit, '(a)') "error: tokenizers produced different token counts for prompt"
-      stop 1, quiet=.true.
+      stop 1
     else if (any(ids_a /= ids_b)) then
       write (error_unit, '(a)') "error: tokenizers produced different token IDs for prompt"
-      stop 1, quiet=.true.
+      stop 1
     end if
 
     call ft_kv_cache_init(kva, ma%hp%n_layers, ma%hp%n_kv_heads, ma%hp%d_head, &
@@ -3488,7 +3476,7 @@ contains
       open (newunit=u, file=suite_path, status="old", action="read", iostat=ios)
       if (ios /= 0) then
         write (error_unit, '(a,a)') "error: cannot open suite file: ", suite_path
-        stop 1, quiet=.true.
+        stop 1
       end if
       n_c = 0
       allocate (cases(0))
@@ -3529,7 +3517,7 @@ contains
       close (u)
       if (n_c == 0) then
         write (error_unit, '(a)') "error: no valid TSV cases found in suite file"
-        stop 1, quiet=.true.
+        stop 1
       end if
     else
       allocate (cases(4))
@@ -4109,7 +4097,7 @@ contains
       call ft_gguf_free(info)
     end do
     write (output_unit, '(a)') repeat("=", 86)
-    if (failed) stop 1, quiet=.true.
+    if (failed) stop 1
   end subroutine run_models_cmd
 
   subroutine run_imatrix_cmd(total_args)
@@ -4235,7 +4223,7 @@ contains
         read (input_unit, '(a)', advance='no', size=sz, iostat=ios) chunk
         if (ios /= 0 .and. ios /= iostat_eor .and. ios /= iostat_end) then
           write (error_unit, '(a)') "error: failed reading passphrase from stdin"
-          stop 1, quiet=.true.
+          stop 1
         end if
         if (sz > 0) then
           if (len(pass_s) + sz <= 4096) then
@@ -4250,7 +4238,7 @@ contains
       if (too_long) then
         pass_s = ""
         write (error_unit, '(a)') "error: passphrase from stdin exceeds 4096-byte limit"
-        stop 1, quiet=.true.
+        stop 1
       end if
       ! Strip trailing CR only (CRLF pipes on Windows), preserving intentional spaces
       do while (len(pass_s) > 0)
@@ -4270,7 +4258,7 @@ contains
     if (trim(in_path) == trim(sig_path)) then
       pass_s = ""
       write (error_unit, '(a)') "error: refusing to overwrite input file with signature (input == output path)"
-      stop 2, quiet=.true.
+      stop 2
     end if
 
     call ft_slh_keygen_from_passphrase(pass_s, pk, sk)
@@ -4284,13 +4272,13 @@ contains
           status="new", action="write", iostat=ios)
     if (ios /= 0) then
       write (error_unit, '(a)') "error: cannot create signature file (choose a new path): " // trim(sig_path)
-      stop 1, quiet=.true.
+      stop 1
     end if
     write (u, iostat=ios) "FTSIG205", pk, sig
     close (u, iostat=close_ios)
     if (ios /= 0 .or. close_ios /= 0) then
       write (error_unit, '(a)') "error: write failed for signature file"
-      stop 1, quiet=.true.
+      stop 1
     end if
 
     call ft_slh_bytes_to_hex(pk, FT_SLH_PK_BYTES, pk_hex)
@@ -4333,7 +4321,7 @@ contains
     if (.not. has_pk .and. .not. (trust_embedded .and. total_args - idx + 1 == 2)) then
       write (error_unit, '(a)') "usage: fortransformer verify <file> <sig.ftsig> <expected_pk_hex>"
       write (error_unit, '(a)') "   or: fortransformer verify --trust-embedded-key <file> <sig.ftsig>"
-      stop 2, quiet=.true.
+      stop 2
     end if
     call get_arg_alloc(idx, in_path)
     call get_arg_alloc(idx + 1, sig_path)
@@ -4344,25 +4332,25 @@ contains
           status="old", action="read", iostat=ios)
     if (ios /= 0) then
       write (error_unit, '(a)') "error: cannot open signature file: " // trim(sig_path)
-      stop 1, quiet=.true.
+      stop 1
     end if
     fsz = -1_int64
     inquire (unit=u, size=fsz, iostat=ios)
     if (ios /= 0 .or. fsz /= exp_sz) then
       close (u)
       write (error_unit, '(a)') "error: signature file invalid length (expected 17128 bytes)"
-      stop 1, quiet=.true.
+      stop 1
     end if
     magic = ""
     read (u, iostat=ios) magic, file_pk, sig
     close (u)
     if (ios /= 0) then
       write (error_unit, '(a)') "error: failed reading FTSIG205 signature file"
-      stop 1, quiet=.true.
+      stop 1
     end if
     if (magic /= "FTSIG205") then
       write (error_unit, '(a)') "error: invalid FTSIG205 signature header"
-      stop 1, quiet=.true.
+      stop 1
     end if
 
     if (has_pk) then
@@ -4370,7 +4358,7 @@ contains
       if (.not. ft_is_ok(st)) call fail_status(st)
       if (any(file_pk /= exp_pk)) then
         write (error_unit, '(a)') "VERIFY FAIL: public key does not match expected key"
-        stop 1, quiet=.true.
+        stop 1
       end if
     else
       exp_pk = file_pk
@@ -4388,7 +4376,7 @@ contains
       write (output_unit, '(a,a)') "  sha3-512       ", sha3_hex
     else
       write (error_unit, '(a,a)') "VERIFY FAIL (FIPS 205 SLH-DSA-SHAKE-128f): ", trim(in_path)
-      stop 1, quiet=.true.
+      stop 1
     end if
   end subroutine run_verify_cmd
 
@@ -4450,7 +4438,7 @@ contains
       write (error_unit, '(a)') "error: this is not the recorded model"
       write (error_unit, '(a,a)') "  recorded  ", old%model_sha256
       write (error_unit, '(a,a)') "  given     ", sha
-      stop 1, quiet=.true.
+      stop 1
     end if
     allocate (model)
     call ft_model_load(model_path, model, st)
@@ -4587,10 +4575,10 @@ contains
     end if
     if (len(text) == 0) then
       write (error_unit, '(a)') "error: the prompt file is empty"
-      stop 1, quiet=.true.
+      stop 1
     else if (.not. ft_utf8_valid(text)) then
       write (error_unit, '(a)') "error: the prompt file is not valid UTF-8"
-      stop 1, quiet=.true.
+      stop 1
     end if
   end subroutine read_prompt_file
 
@@ -4742,7 +4730,7 @@ contains
     else
       write (error_unit, '(a,a,a)') "Run 'fortransformer ", trim(subcmd), " --help' for usage."
     end if
-    stop 2, quiet=.true.
+    stop 2
   end subroutine fail_usage
 
   subroutine print_full_help()
@@ -4972,14 +4960,14 @@ contains
 
     write (error_unit, '(a,a,a,a)') "error [", ft_status_name(st%code), &
       "]: ", ft_display_text(st%message)
-    stop 1, quiet=.true.
+    stop 1
   end subroutine fail_status
 
   subroutine print_usage_and_fail()
     write (error_unit, '(a)') &
       "usage: fortransformer info|models|tokenize|run|chat|bench|ppl|probs|embed|diff|" // &
       "attn|imatrix|agent|team|pi|graph|eval|mcp|a2a|sign|verify|doctor [options]"
-    stop 2, quiet=.true.
+    stop 2
   end subroutine print_usage_and_fail
 
   !> Take back a chat message that got no answer. The exit status reports it.

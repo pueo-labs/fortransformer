@@ -12,7 +12,6 @@
 - `mcp` and `a2a` no longer let the model read files unless you add `--allow-files`. Models can no longer open names that start with a dot, or their Windows short names.
 - Replace terminal escape codes in model names, error messages and generated text.
 - Keep `chat` open when the context fills up, so the conversation can be saved. `ask` now fits its default reply into the remaining context.
-- Print only the message on an error, without a `STOP 2` line.
 - Read prompts from a file with `--prompt-file`. The Windows download now reads accented text and non-Latin scripts on the command line.
 - Replace a damaged `--kv-dir` entry, refuse an existing `--save-kv` file before generating, and load files with very many tensors or control tokens quickly.
 - Publish a signed build record for each download.

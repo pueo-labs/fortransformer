@@ -171,7 +171,9 @@ contains
     agent%steps(1)%tool_name = "a" // achar(27) // "[2J"
     agent%steps(1)%tool_output = "b" // achar(27) // "[2J"
     agent%steps(2)%model_text = "c" // achar(27) // "[2J"
+    team%verdict = "pass"
     team%board%n_entries = 1
+    team%board%entries(1)%author = "lead"
     team%board%entries(1)%key = "d" // achar(27) // "[2J"
     team%board%entries(1)%value = "e" // achar(27) // "[2J"
     open (newunit=u, file=path, status="replace", action="write")

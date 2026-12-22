@@ -77,6 +77,7 @@ fortransformer/
       ft_lava.f90              # CLI views of a read-only probability summary
   app/
     main.f90                   # CLI commands and direct shorthand
+    ft_cli_stream.f90          # Streaming callback, kept out of the program so it needs no stack code
   example/
     minimal_generate.f90       # Minimal fpm library embedding example
     stream_and_probs.f90       # Streaming token callback and next-token probability example
