@@ -1,12 +1,14 @@
-!> The streaming callback lives in a module, not inside the main program. Passing
-!> an internal procedure can need code on the stack, which Windows and Apple
-!> silicon refuse to run when Flang built the program.
+!> Callbacks live in a module, not inside the main program. Passing an internal
+!> procedure can need code on the stack, which Windows and Apple silicon refuse
+!> to run when Flang built the program.
 module ft_cli_stream
-  use, intrinsic :: iso_fortran_env, only: int32, output_unit
+  use, intrinsic :: iso_fortran_env, only: error_unit, int32, output_unit
   use ft_utf8, only: ft_terminal_text
   implicit none
   private
-  public :: stream_stdout_cb
+  public :: quiet_progress, show_progress, stream_stdout_cb
+
+  logical :: quiet_progress = .false.
 
 contains
 
@@ -22,5 +24,14 @@ contains
       flush (output_unit)
     end if
   end subroutine stream_stdout_cb
+
+  !> One line on standard error while an agent works.
+  subroutine show_progress(text)
+    character(len=*), intent(in) :: text
+
+    if (quiet_progress) return
+    write (error_unit, '(a)') ft_terminal_text(text)
+    flush (error_unit)
+  end subroutine show_progress
 
 end module ft_cli_stream

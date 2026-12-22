@@ -24,7 +24,7 @@ program main
   use ft_lava, only: ft_lava_terminal, ft_lava_svg, ft_lava_plain
   use, intrinsic :: iso_fortran_env, only: input_unit, output_unit, error_unit, iostat_eor, iostat_end
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
-  use ft_cli_stream, only: stream_stdout_cb
+  use ft_cli_stream, only: quiet_progress, show_progress, stream_stdout_cb
   use ft_cli_help, only: cli_help_text, cli_has_option, cli_closest_option
   use fortransformer, only: banner, ft_status_t, ft_is_ok, ft_status_name, &
                             ft_gguf_info_t, ft_gguf_split_t, ft_gguf_inspect, &
@@ -104,7 +104,7 @@ program main
     procedure read_int32, read_int64, read_real32, read_real64
   end interface read_number
   integer :: n_args
-  logical :: cli_no_color, cli_color, quiet_progress = .false.
+  logical :: cli_no_color, cli_color
   character(len=:), allocatable :: cmd, arg2, suggestion
   character(len=12), parameter :: KNOWN_CMDS(25) = [ &
     "ask         ", "chat        ", "run         ", "info        ", &
@@ -4972,15 +4972,6 @@ contains
       " new tokens do not fit the context of ", n_ctx, ". See --ctx and --max-tokens"
     call fail_usage(trim(line), cmd)
   end subroutine check_room
-
-  !> One line on standard error while an agent works.
-  subroutine show_progress(text)
-    character(len=*), intent(in) :: text
-
-    if (quiet_progress) return
-    write (error_unit, '(a)') ft_terminal_text(text)
-    flush (error_unit)
-  end subroutine show_progress
 
   subroutine print_probs_json(model, prompt, n_tokens, summary, rows)
     type(ft_model_t), intent(in) :: model
