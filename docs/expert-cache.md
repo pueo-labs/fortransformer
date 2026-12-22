@@ -42,7 +42,7 @@ runs produced the same digest over every logit.
   speed gives the added time. A local NVMe drive has not been measured.
 - Loading everything stays the best choice when it fits.
 - Prompts are grouped by expert, so each expert is read at most once for each
-  layer and tile of 32 tokens. Limited runs processed prompts at about 6.5
+  layer and tile of 64 tokens. Limited runs processed prompts at about 6.5
   tokens per second against 10.9 when loaded.
 
 This is one model, one text and one run for each row. Repeat it with
