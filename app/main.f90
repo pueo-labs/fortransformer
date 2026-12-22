@@ -1116,6 +1116,8 @@ contains
     if (allocated(receipt_path) .and. model%hp%n_shards > 1) then
       call fail_usage("--receipt needs a single-file model", "run")
     end if
+    if (model%hp%n_recurrent > 0 .and. (has_save_kv .or. has_load_kv .or. has_kv_dir)) &
+      call fail_usage("linear attention has no saved state yet, so this model takes no KV file option", "run")
     if (yarn_scale_override > 1.0_real32) model%hp%yarn_scale = yarn_scale_override
     if (yarn_orig_override > 0) model%hp%yarn_orig_ctx = yarn_orig_override
 

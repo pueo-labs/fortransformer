@@ -541,6 +541,12 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - Plan session memory and return a status when an allocation fails.
 - Test with threaded Flang and with address and undefined behavior checks on every change. Compile for NVIDIA GPUs when source files change.
 
+## Wave 59. Linear attention
+
+- Load the Qwen3.5 layout, with gated linear attention in most layers and gated full attention in the rest.
+- Keep one bounded state for each linear layer, and compare prompts processed in tiles with single tokens bit for bit on four paths.
+- Refuse saved states, drafts and layouts that the state cannot support.
+
 ## Wave 58. A better first hour
 
 - Read every command as a newcomer would, on a machine without earlier files, and fix what stopped or misled.
