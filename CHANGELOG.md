@@ -1,8 +1,8 @@
 # Release notes
 
-## Unreleased
+## 1.7.0
 
-Everyday use is faster and clearer.
+Prompts run about twice as fast on x86_64, more model files load, typed output can hold lists, and everyday use is clearer.
 
 - Run [Qwen3.5 text models](docs/guide.md#linear-attention-models), which use linear attention in three of four layers. `--save-kv`, `--load-kv` and `--kv-dir` work with them.
 - Open a chat reply as the file's own template does, with or without a block to think in.

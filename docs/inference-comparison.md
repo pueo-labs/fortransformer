@@ -325,7 +325,7 @@ use the widest register for the narrowest type. The option is
 fastest loop on x86_64. Without it, and on Apple M1, four sums at a time are
 faster. The kernels read the compiler options, through the standard
 `compiler_options()`, and choose one when they are compiled. The threaded x86_64
-downloads use the option from the next release. Four output rows also share each
+downloads use the option since 1.7.0. Four output rows also share each
 pass over the activations.
 
 These runs compare the version before the change with the one after it on
