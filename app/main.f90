@@ -4809,13 +4809,15 @@ contains
     character(len=:), allocatable, intent(out) :: model_path
     character(len=:), allocatable :: first
     integer :: n_left
-    logical :: found
+    logical :: found, named
 
     n_left = total_args - idx + 1
     if (n_left == n_after + 1) then
       call get_arg_alloc(idx, model_path)
       ! embed takes any number of texts, so its first text may stand here.
-      if (cmd /= "embed" .or. is_model_file(model_path)) then
+      named = .true.
+      if (cmd == "embed") named = is_model_file(model_path)
+      if (named) then
         ! Text with spaces but no quotes lands here, as does an option after it.
         if (.not. ft_ui_looks_like_model_path(model_path)) then
           inquire (file=model_path, exist=found)
