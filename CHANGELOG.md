@@ -539,6 +539,12 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - Plan session memory and return a status when an allocation fails.
 - Test with threaded Flang and with address and undefined behavior checks on every change. Compile for NVIDIA GPUs when source files change.
 
+## Wave 58. A better first hour
+
+- Read every command as a newcomer would, on a machine without earlier files, and fix what stopped or misled.
+- Move the help text to its own module and check mistyped options against it.
+- Compute every embedding before printing, so a failure leaves no half JSON object.
+
 ## Wave 57. Whole registers
 
 - Choose the integer loops of the K-quant kernels by the compiler options, and tell LLVM to fill whole registers in the x86_64 downloads.
