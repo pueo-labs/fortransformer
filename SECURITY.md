@@ -24,5 +24,5 @@ The latest release. Fixes are listed in the [release notes](CHANGELOG.md).
 ## What is checked
 
 - Every pull request runs all tests under the address and undefined behavior sanitizers, and with array bounds checks.
-- [fuzz_files.f90](example/fuzz_files.f90) damages eleven kinds of input and reads them back. Run it longer with `fpm run --profile strict --example fuzz_files -- 600 7`.
+- [fuzz_files.f90](example/fuzz_files.f90) damages twelve kinds of input and reads them back. Run it longer with `fpm run --profile strict --example fuzz_files -- 600 7`.
 - The program opens no network connection. Release files come with SHA-256 sums and a signed record of the commit that built them. See [packaging](packaging/README.md).
