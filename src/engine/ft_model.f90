@@ -110,6 +110,11 @@ module ft_model
     integer(int64) :: load_copy_bytes = 0_int64 ! largest temporary while loading
     integer(int64) :: expert_bytes = 0_int64    ! part of weight_bytes held by experts
     type(ft_expert_store_t) :: experts          ! where to read experts on demand
+    logical :: has_lora = .false.               ! set by ft_lora_load
+    character(len=64) :: lora_sha256 = ""
+    real(real32) :: lora_scale = 0.0_real32
+    integer(int64) :: lora_bytes = 0_int64      ! factors held beside the weights
+    integer :: lora_tensors = 0
     type(ft_hparams_t) :: hp
     type(ft_tokenizer_t) :: tok
     type(ft_weight_2d_t) :: token_embd
@@ -725,6 +730,9 @@ contains
     w%n_out = 0
     if (allocated(w%f32)) deallocate (w%f32)
     if (allocated(w%raw)) deallocate (w%raw)
+    if (allocated(w%lora_a)) deallocate (w%lora_a)
+    if (allocated(w%lora_b)) deallocate (w%lora_b)
+    w%lora_scale = 0.0_real32
   end subroutine free_weight_2d
 
   subroutine ft_model_free(model)
@@ -737,6 +745,11 @@ contains
     model%load_copy_bytes = 0_int64
     model%expert_bytes = 0_int64
     call ft_expert_store_reset(model%experts)
+    model%has_lora = .false.
+    model%lora_sha256 = ""
+    model%lora_scale = 0.0_real32
+    model%lora_bytes = 0_int64
+    model%lora_tensors = 0
     call ft_tokenizer_free(model%tok)
     call free_weight_2d(model%token_embd)
     if (allocated(model%output_norm)) deallocate (model%output_norm)

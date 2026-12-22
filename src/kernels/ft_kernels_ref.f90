@@ -28,6 +28,7 @@ module ft_kernels_ref
   public :: ft_embed_f32_ref
   public :: ft_dot_f32_ref
   public :: ft_matvec_f32_ref
+  public :: ft_lora_add_ref
   public :: ft_rmsnorm_f32_ref
   public :: ft_rope_table_ref
   public :: ft_rope_table_yarn_ref
@@ -197,6 +198,26 @@ contains
       y(j) = real(acc, real32)
     end do
   end subroutine ft_matvec_f32_ref
+
+  !> Add scale * B^T t to a projection y, where t = A^T x has one value per rank.
+  !> B^T t is rounded to binary32 before scaling, as llama.cpp does.
+  pure subroutine ft_lora_add_ref(y, b, t, scale_val)
+    real(real32), contiguous, intent(inout) :: y(:)
+    real(real32), contiguous, intent(in) :: b(:, :), t(:)
+    real(real32), intent(in) :: scale_val
+    real(real64) :: acc
+    real(real32) :: prod
+    integer :: i, j
+
+    do j = 1, size(b, 2)
+      acc = 0.0_real64
+      do i = 1, size(b, 1)
+        prod = b(i, j) * t(i)
+        acc = acc + real(prod, real64)
+      end do
+      y(j) = y(j) + scale_val * real(acc, real32)
+    end do
+  end subroutine ft_lora_add_ref
 
   !> K7: RMSNorm matching llama.cpp (ops.cpp:4230-4293):
   !> float-rounded squares summed in binary64, mean rounded to float,

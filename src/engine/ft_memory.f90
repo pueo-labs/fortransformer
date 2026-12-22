@@ -103,7 +103,7 @@ contains
     shape%d_h = model%hp%d_head
     shape%n_ctx = n_ctx
     plan%kv = ft_kv_cache_bytes(shape)
-    plan%weights = model%weight_bytes
+    plan%weights = model%weight_bytes + model%lora_bytes
     if (present(expert_cache)) then
       if (expert_cache < 0_int64 .or. model%expert_bytes <= 0_int64) then
         plan = ft_memory_plan_t()

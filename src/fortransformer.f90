@@ -79,6 +79,7 @@ module fortransformer
                       ft_workspace_t, ft_model_load, ft_model_load_f32, &
                       ft_model_free, ft_workspace_init, ft_workspace_free, ft_workspace_bytes
   use ft_memory, only: ft_memory_plan_t, ft_memory_plan, ft_prefill_bytes
+  use ft_lora, only: ft_lora_load, ft_lora_free, ft_lora_state_id
   use ft_experts, only: ft_expert_cache_t, ft_expert_cache_init, ft_expert_cache_free, &
                         ft_expert_cache_min_bytes
   use ft_forward, only: ft_token_trace_t, ft_gen_stats_t, ft_token_cb_iface, &
@@ -171,6 +172,7 @@ module fortransformer
             ft_receipt_write, ft_receipt_read, ft_receipt_compare, ft_receipt_flags, &
             FT_RECEIPT_SAME_BITS, FT_RECEIPT_SAME_TOKENS, FT_RECEIPT_DIFFERENT
   public :: ft_memory_plan_t, ft_memory_plan, ft_prefill_bytes, ft_workspace_bytes
+  public :: ft_lora_load, ft_lora_free, ft_lora_state_id
   public :: ft_expert_cache_t, ft_expert_cache_init, ft_expert_cache_free, ft_expert_cache_min_bytes
   public :: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, ft_status_name
   public :: FT_OK, FT_ERR_IO, FT_ERR_TRUNCATED, FT_ERR_FORMAT, &

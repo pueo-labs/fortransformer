@@ -31,6 +31,7 @@ module ft_kernels_par
   public :: ft_matvec_q8_0_dc, ft_matvec_q4_0_dc, ft_matvec_q5_0_dc
   public :: ft_matvec_q4_k_dc, ft_matvec_q5_k_dc, ft_matvec_q6_k_dc
   public :: ft_matmul_f32_dc, ft_matmul_f16_dc, ft_matmul_bf16_dc
+  public :: ft_lora_add_dc
   public :: ft_matmul_q8_0_dc, ft_matmul_q4_0_dc, ft_matmul_q5_0_dc
   public :: ft_matmul_q4_k_dc, ft_matmul_q5_k_dc, ft_matmul_q6_k_dc
   public :: ft_attention_gqa_f32_dc, ft_attention_gqa_f16kv_dc, &
@@ -1896,6 +1897,37 @@ contains
       y(j, t) = ((a0 + a1) + (a2 + a3)) + ((a4 + a5) + (a6 + a7))
     end do
   end subroutine ft_matmul_f32_dc
+
+  !> Add scale * B^T t to nb projections, where t = A^T x has one value per rank.
+  !> One token gives the same bits alone and in a batch.
+  pure subroutine ft_lora_add_dc(n_out, rank, nb, y, b, t, scale_val)
+    integer, intent(in) :: n_out, rank, nb
+    real(real32), intent(inout) :: y(n_out, nb)
+    real(real32), intent(in) :: b(rank, n_out), t(rank, nb), scale_val
+    integer :: j, i, c, n8
+    real(real32) :: a0, a1, a2, a3, a4, a5, a6, a7
+
+    n8 = rank - mod(rank, 8)
+    do concurrent (c = 1:nb, j = 1:n_out) default(none) shared(y, b, t, scale_val, rank, n8) &
+        local(a0, a1, a2, a3, a4, a5, a6, a7, i)
+      a0 = 0.0_real32; a1 = 0.0_real32; a2 = 0.0_real32; a3 = 0.0_real32
+      a4 = 0.0_real32; a5 = 0.0_real32; a6 = 0.0_real32; a7 = 0.0_real32
+      do i = 1, n8, 8
+        a0 = a0 + b(i + 0, j) * t(i + 0, c)
+        a1 = a1 + b(i + 1, j) * t(i + 1, c)
+        a2 = a2 + b(i + 2, j) * t(i + 2, c)
+        a3 = a3 + b(i + 3, j) * t(i + 3, c)
+        a4 = a4 + b(i + 4, j) * t(i + 4, c)
+        a5 = a5 + b(i + 5, j) * t(i + 5, c)
+        a6 = a6 + b(i + 6, j) * t(i + 6, c)
+        a7 = a7 + b(i + 7, j) * t(i + 7, c)
+      end do
+      do i = n8 + 1, rank
+        a0 = a0 + b(i, j) * t(i, c)
+      end do
+      y(j, c) = y(j, c) + scale_val * (((a0 + a1) + (a2 + a3)) + ((a4 + a5) + (a6 + a7)))
+    end do
+  end subroutine ft_lora_add_dc
 
   !> Multi-token batched F16 matmul (1 <= nb <= FT_PREFILL_TBLK): decodes each F16
   !> weight once via LUT across all nb tokens (bit-identical to ft_matvec_f16_dc).

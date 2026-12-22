@@ -377,6 +377,10 @@ contains
       status = ft_status_err(FT_ERR_INVALID_ARG, "model is not loaded")
       return
     end if
+    if (model%has_lora) then
+      status = ft_status_err(FT_ERR_UNSUPPORTED, "trace lab does not replay a model with an adapter")
+      return
+    end if
     if (model%hp%yarn_scale > 1.0_real32) then
       status = ft_status_err(FT_ERR_UNSUPPORTED, "trace lab does not replay YaRN models")
       return

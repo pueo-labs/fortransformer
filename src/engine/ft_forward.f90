@@ -7,7 +7,7 @@ module ft_forward
   use ft_gguf, only: GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16, &
                      GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q5_0, &
                      GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K
-  use ft_kernels_ref, only: ft_embed_f32_ref, ft_matvec_f32_ref, ft_rmsnorm_f32_ref, &
+  use ft_kernels_ref, only: ft_embed_f32_ref, ft_matvec_f32_ref, ft_lora_add_ref, ft_rmsnorm_f32_ref, &
                             ft_rope_table_ref, ft_rope_table_yarn_ref, &
                             ft_rope_apply_normal_ref, &
                             ft_rope_apply_neox_ref, ft_attention_gqa_f32_ref, &
@@ -36,7 +36,7 @@ module ft_forward
                             ft_matvec_f16_dc, ft_matvec_bf16_dc, &
                             ft_matvec_q8_0_dc, ft_matvec_q4_0_dc, ft_matvec_q5_0_dc, &
                             ft_matvec_q4_k_dc, ft_matvec_q5_k_dc, ft_matvec_q6_k_dc, &
-                            ft_matmul_f32_dc, ft_matmul_f16_dc, ft_matmul_bf16_dc, &
+                            ft_matmul_f32_dc, ft_matmul_f16_dc, ft_matmul_bf16_dc, ft_lora_add_dc, &
                             ft_matmul_q8_0_dc, ft_matmul_q4_0_dc, ft_matmul_q5_0_dc, &
                             ft_matmul_q4_k_dc, ft_matmul_q5_k_dc, ft_matmul_q6_k_dc, &
                             ft_attention_gqa_f32_dc, ft_attention_gqa_f16kv_dc, &
@@ -259,6 +259,9 @@ contains
         call ft_matvec_qkv_f32_dc(ws%q, ws%k, ws%v, &
                                   model%layers(l)%wq%f32, model%layers(l)%wk%f32, &
                                   model%layers(l)%wv%f32, ws%xb)
+        call lora_add_vec(ws%q, model%layers(l)%wq, ws%xb, .true.)
+        call lora_add_vec(ws%k, model%layers(l)%wk, ws%xb, .true.)
+        call lora_add_vec(ws%v, model%layers(l)%wv, ws%xb, .true.)
       else if (do_par .and. tq > 0 .and. tk > 0 .and. tv > 0 .and. &
                allocated(model%layers(l)%wq%raw) .and. allocated(model%layers(l)%wk%raw) .and. &
                allocated(model%layers(l)%wv%raw) .and. &
@@ -270,6 +273,9 @@ contains
                                 d, q_dim, kv_dim, kv_dim, model%layers(l)%wq%is_le, ws%xb, &
                                 ws%act_q8_scales, ws%act_q8_vals, &
                                 ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums)
+        call lora_add_vec(ws%q, model%layers(l)%wq, ws%xb, .true.)
+        call lora_add_vec(ws%k, model%layers(l)%wk, ws%xb, .true.)
+        call lora_add_vec(ws%v, model%layers(l)%wv, ws%xb, .true.)
       else
         call matvec_weight_prequant(ws%q, model%layers(l)%wq, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
                                     ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
@@ -465,6 +471,8 @@ contains
             model%layers(l)%wup%ggml_type == GGML_TYPE_F32) then
           call ft_matvec_gate_up_f32_dc(ws%hb, ws%hb2, &
                                         model%layers(l)%wgate%f32, model%layers(l)%wup%f32, ws%xb)
+          call lora_add_vec(ws%hb, model%layers(l)%wgate, ws%xb, .true.)
+          call lora_add_vec(ws%hb2, model%layers(l)%wup, ws%xb, .true.)
         else if (do_par .and. tg > 0 .and. tu > 0 .and. &
                  allocated(model%layers(l)%wgate%raw) .and. allocated(model%layers(l)%wup%raw) .and. &
                  (model%layers(l)%wgate%is_le .eqv. model%layers(l)%wup%is_le)) then
@@ -473,6 +481,8 @@ contains
                                       tg, tu, d, n_ff, model%layers(l)%wgate%is_le, ws%xb, &
                                       ws%act_q8_scales, ws%act_q8_vals, &
                                       ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums)
+          call lora_add_vec(ws%hb, model%layers(l)%wgate, ws%xb, .true.)
+          call lora_add_vec(ws%hb2, model%layers(l)%wup, ws%xb, .true.)
         else
           call matvec_weight_prequant(ws%hb, model%layers(l)%wgate, ws%xb, ws%act_q8_scales, ws%act_q8_vals, &
                                       ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, do_opt, do_par)
@@ -1574,6 +1584,9 @@ contains
       row_off = int(token_id, int64) * row_bytes + 1_int64
       call ft_dequant_q6_k_row_ref(out, emb%raw, row_off, emb%n_in, emb%is_le)
     end select
+    ! An embedding adapter keeps one short column for each token.
+    if (allocated(emb%lora_a) .and. abs(emb%lora_scale) > 0.0_real32) &
+      call ft_lora_add_ref(out, emb%lora_b, emb%lora_a(:, token_id + 1_int32), emb%lora_scale)
   end subroutine embed_weight_ref
 
   pure integer function ggml_to_qt(gtype) result(qt)
@@ -1647,6 +1660,7 @@ contains
       case (GGML_TYPE_Q6_K); call ft_matvec_q6_k_ref(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q)
       end select
     end if
+    call lora_add_vec(y, w, x, use_opt .or. use_par)
   end subroutine matvec_weight_prequant
 
   pure subroutine matmul_weight_prequant(y, w, x, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
@@ -1668,7 +1682,42 @@ contains
     case (GGML_TYPE_Q5_K); call ft_matmul_q5_k_dc(y, w%raw, w%n_in, w%n_out, w%is_le, qk_sc, qk_q, qk_bs, nb)
     case (GGML_TYPE_Q6_K); call ft_matmul_q6_k_dc(y, w%raw, w%n_in, w%n_out, w%is_le, qk_sc, qk_q, nb)
     end select
+    call lora_add_blk(y, w, x, nb)
   end subroutine matmul_weight_prequant
+
+  !> Add an attached adapter's part to one projection. The fast form gives the
+  !> same bits as lora_add_blk. At scale 0 the projection keeps its bits.
+  pure subroutine lora_add_vec(y, w, x, fast)
+    real(real32), contiguous, intent(inout) :: y(:)
+    type(ft_weight_2d_t), intent(in) :: w
+    real(real32), contiguous, intent(in) :: x(:)
+    logical, intent(in) :: fast
+    real(real32), allocatable :: t(:)
+
+    if (.not. allocated(w%lora_a) .or. .not. abs(w%lora_scale) > 0.0_real32) return
+    allocate (t(size(w%lora_a, 2)))
+    if (fast) then
+      call ft_matvec_f32_dc(t, w%lora_a, x)
+      call ft_lora_add_dc(w%n_out, size(t), 1, y, w%lora_b, t, w%lora_scale)
+    else
+      call ft_matvec_f32_ref(t, w%lora_a, x)
+      call ft_lora_add_ref(y, w%lora_b, t, w%lora_scale)
+    end if
+  end subroutine lora_add_vec
+
+  pure subroutine lora_add_blk(y, w, x, nb)
+    real(real32), contiguous, intent(inout) :: y(:, :)
+    type(ft_weight_2d_t), intent(in) :: w
+    real(real32), contiguous, intent(in) :: x(:, :)
+    integer, intent(in) :: nb
+    real(real32), allocatable :: t(:, :)
+
+    if (.not. allocated(w%lora_a) .or. .not. abs(w%lora_scale) > 0.0_real32) return
+    allocate (t(size(w%lora_a, 2), nb))
+    call ft_matmul_f32_dc(t, w%lora_a, x, nb)
+    ! y has exactly n_out rows for every projection an adapter can change.
+    call ft_lora_add_dc(w%n_out, size(t, 1), nb, y(:, 1:nb), w%lora_b, t, w%lora_scale)
+  end subroutine lora_add_blk
 
   pure subroutine matmul_weight_dispatch(y, w, x, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
     real(real32), contiguous, intent(out) :: y(:, :)
@@ -1785,6 +1834,7 @@ contains
         call ft_matvec_q6_k_ref(y, w%raw, w%n_in, w%n_out, w%is_le, qk_scales, qk_q)
       end select
     end if
+    call lora_add_vec(y, w, x, use_opt .or. use_par)
   end subroutine matvec_weight_dispatch
 
   pure subroutine rmsnorm_inplace(vec, n, weight, eps)

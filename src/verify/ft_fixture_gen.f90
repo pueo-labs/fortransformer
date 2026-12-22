@@ -31,6 +31,7 @@ module ft_fixture_gen
             ft_buf_append_i32, ft_buf_append_i64, ft_buf_append_f32, &
             ft_buf_append_f64, ft_buf_append_string, ft_buf_pad_to, &
             ft_buf_write_file
+  public :: ft_gen_adapter_gguf
   public :: ft_gen_synthetic_gguf_all_types, ft_gen_synthetic_gguf_tight, &
             ft_gen_synthetic_split_pair, ft_gen_synthetic_spm_gguf, &
             ft_gen_synthetic_bpe_gguf, ft_gen_synthetic_qwen2_gguf, &
@@ -1949,6 +1950,60 @@ contains
     call ft_buf_write_file(b, path, status)
     call ft_buf_free(b)
   end subroutine ft_gen_synthetic_moe_gguf
+
+  !> Build a GGUF adapter from any list of tensor names and shapes, so a test can
+  !> also make files that a loader must refuse. alpha 0 leaves the key out.
+  subroutine ft_gen_adapter_gguf(path, general_type, adapter_type, arch, alpha, names, dims, gtype, is_le, &
+                                 status, weight, norms)
+    character(len=*), intent(in) :: path, general_type, adapter_type, arch, names(:)
+    real(real32), intent(in) :: alpha
+    integer, intent(in) :: dims(:, :)
+    integer(int32), intent(in) :: gtype
+    logical, intent(in) :: is_le
+    type(ft_status_t), intent(out) :: status
+    real(real32), intent(in), optional :: weight   !! every element, in place of varied ones
+    real(real32), intent(in), optional :: norms(:) !! values of each tensor with one column
+    integer(int64), parameter :: ALIGN = 32_int64
+    type(ft_byte_builder_t) :: b
+    real(real32), allocatable :: col(:)
+    integer(int64) :: rel_off
+    integer :: t, i, j
+
+    call ft_buf_init(b, 65536_int64)
+    call append_gguf_header(b, 3_int64, size(names, kind=int64), merge(3_int64, 4_int64, abs(alpha) <= 0.0_real32), is_le)
+    call append_kv_header(b, "general.type", GGUF_TYPE_STRING, is_le)
+    call ft_buf_append_string(b, general_type, is_le)
+    call append_kv_header(b, "adapter.type", GGUF_TYPE_STRING, is_le)
+    call ft_buf_append_string(b, adapter_type, is_le)
+    call append_kv_header(b, "general.architecture", GGUF_TYPE_STRING, is_le)
+    call ft_buf_append_string(b, arch, is_le)
+    if (abs(alpha) > 0.0_real32) then
+      call append_kv_header(b, "adapter.lora.alpha", GGUF_TYPE_FLOAT32, is_le)
+      call ft_buf_append_f32(b, alpha, is_le)
+    end if
+    rel_off = 0_int64
+    do t = 1, size(names)
+      call add_tinfo_2d_typed(b, trim(names(t)), dims(1, t), dims(2, t), gtype, rel_off, ALIGN, is_le)
+    end do
+    call ft_buf_pad_to(b, ALIGN)
+    do t = 1, size(names)
+      allocate (col(dims(1, t)))
+      do j = 1, dims(2, t)
+        do i = 1, dims(1, t)
+          col(i) = det_weight(900 + t, i, j, 0.2_real32)
+          if (present(weight)) col(i) = weight
+        end do
+        if (present(norms)) then
+          if (dims(2, t) == 1) col = norms
+        end if
+        call append_col_typed(b, col, dims(1, t), gtype, is_le)
+      end do
+      deallocate (col)
+      call ft_buf_pad_to(b, ALIGN)
+    end do
+    call ft_buf_write_file(b, path, status)
+    call ft_buf_free(b)
+  end subroutine ft_gen_adapter_gguf
 
   !> Write a truncated copy of src_path containing exactly new_len bytes.
   subroutine ft_fixture_truncate_file(src_path, dst_path, new_len, status)

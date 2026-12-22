@@ -60,6 +60,7 @@ program test_language_rule
     call check_file("src/engine/ft_constrained.f90", "src", violations, files_checked)
     call check_file("src/engine/ft_schema.f90", "src", violations, files_checked)
     call check_file("src/engine/ft_experts.f90", "src", violations, files_checked)
+    call check_file("src/engine/ft_lora.f90", "src", violations, files_checked)
     call check_file("src/engine/ft_receipt.f90", "src", violations, files_checked)
     call check_file("src/engine/ft_memory.f90", "src", violations, files_checked)
     call check_file("src/engine/ft_team.f90", "src", violations, files_checked)
@@ -99,6 +100,7 @@ program test_language_rule
     call check_file("test/test_receipt.f90", "src", violations, files_checked)
     call check_file("test/test_schema.f90", "src", violations, files_checked)
     call check_file("test/test_experts.f90", "src", violations, files_checked)
+    call check_file("test/test_lora.f90", "src", violations, files_checked)
     call check_file("test/test_memory.f90", "src", violations, files_checked)
     call check_file("test/test_trace_lab.f90", "src", violations, files_checked)
     call check_file("test/test_sha256.f90", "src", violations, files_checked)
@@ -136,6 +138,7 @@ program test_language_rule
     call check_file("example/measure_moe.f90", "src", violations, files_checked)
     call check_file("example/measure_schema.f90", "src", violations, files_checked)
     call check_file("example/measure_experts.f90", "src", violations, files_checked)
+    call check_file("example/measure_lora.f90", "src", violations, files_checked)
   else
     idx = 1
     do while (idx <= n_args)
