@@ -341,8 +341,10 @@ new code built with `-march=znver4`, which the downloads do not use.
 | EPYC 9V74 | 28.0 to 46.7 | 12.2 to 15.5 | 57.7 and 14.4 |
 
 Every build checks its batched kernels bit for bit against single tokens. On
-hosted Apple M1 runners the kernels for 64 tokens became 4 to 15% faster, and
-whole-model rates moved both ways between jobs, so no gain is claimed there. With
+hosted Apple M1 runners the Q4_K kernel for 64 tokens became 0 to 5% faster, and
+batches of one to four tokens became 16 to 24% slower. Generation without a batch
+does not use these kernels, and whole-model rates moved both ways between jobs,
+so no gain is claimed there. With
 gfortran on one thread, Q4_K prompt kernels were 1.4 to 1.8 times as fast from
 15 tokens up, and Q6_K did not change.
 

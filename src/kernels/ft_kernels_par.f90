@@ -1551,9 +1551,14 @@ contains
   !> assignment, because nvfortran cannot offload int(..., int16).
   pure integer(int32) function q4_k_block_sum(w, act) result(s)
     integer(int8), intent(in) :: w(0:139), act(0:63, 0:3)
-    integer(int16) :: code, lo, hi, a0, a1, c0, c1, sc(0:7), q0, q2, coeff(0:63, 0:3)
+    integer(int16) :: code, lo, hi, a0, a1, c0, c1, sc(0:7), mn(0:7), q0, q2, coeff(0:63, 0:3)
     integer :: g, l
 
+    if (ONE_SUM) then
+      call q4_k_unpack(w, coeff, mn)
+      s = block_dot(coeff, act)
+      return
+    end if
     ! w starts at the 12 bytes of scales and minimums. The codes follow.
     do g = 0, 3
       q0 = w(g)
@@ -1561,19 +1566,6 @@ contains
       sc(g) = iand(q0, 63_int16)
       sc(g + 4) = ior(iand(q2, 15_int16), iand(q0, 192_int16) / 4_int16)
     end do
-    if (ONE_SUM) then
-      do g = 0, 3
-        c0 = sc(2 * g)
-        c1 = sc(2 * g + 1)
-        do l = 0, 31
-          code = w(12 + 32 * g + l)
-          coeff(l, g) = c0 * iand(code, 15_int16)
-          coeff(l + 32, g) = c1 * (iand(code, 240_int16) / 16_int16)
-        end do
-      end do
-      s = block_dot(coeff, act)
-      return
-    end if
     s = 0_int32
     do g = 0, 3
       c0 = sc(2 * g)
@@ -2238,6 +2230,94 @@ contains
     end do
   end subroutine by_token
 
+  !> Weight coefficients of a Q4_K superblock: a six-bit scale times a four-bit
+  !> code. w starts at the 12 bytes of scales and minimums. Fixed sizes let the
+  !> compiler use whole vectors wherever this is called from.
+  pure subroutine q4_k_unpack(w, coeff, mn)
+    integer(int8), intent(in) :: w(0:139)
+    integer(int16), intent(out) :: coeff(0:63, 0:3), mn(0:7)
+    integer(int16) :: sc(0:7), code, c0, c1
+    integer :: g, l
+
+    call scales_unpack(w, sc, mn)
+    do g = 0, 3
+      c0 = sc(2 * g)
+      c1 = sc(2 * g + 1)
+      do l = 0, 31
+        code = w(12 + 32 * g + l)
+        coeff(l, g) = c0 * iand(code, 15_int16)
+        coeff(l + 32, g) = c1 * (iand(code, 240_int16) / 16_int16)
+      end do
+    end do
+  end subroutine q4_k_unpack
+
+  !> The same for Q5_K, whose fifth bits lie between the scales and the codes.
+  pure subroutine q5_k_unpack(w, coeff, mn)
+    integer(int8), intent(in) :: w(0:171)
+    integer(int16), intent(out) :: coeff(0:63, 0:3), mn(0:7)
+    integer(int16) :: sc(0:7), code, high, c0, c1, b1, b2
+    integer :: g, l
+
+    call scales_unpack(w, sc, mn)
+    b1 = 1_int16
+    do g = 0, 3
+      b2 = 2_int16 * b1
+      c0 = sc(2 * g)
+      c1 = sc(2 * g + 1)
+      do l = 0, 31
+        code = w(44 + 32 * g + l)
+        high = w(12 + l)
+        coeff(l, g) = c0 * (iand(code, 15_int16) + merge(16_int16, 0_int16, iand(high, b1) /= 0_int16))
+        coeff(l + 32, g) = c1 * (iand(code, 240_int16) / 16_int16 + merge(16_int16, 0_int16, iand(high, b2) /= 0_int16))
+      end do
+      b1 = 4_int16 * b1
+    end do
+  end subroutine q5_k_unpack
+
+  !> The same for Q6_K, whose sixteen signed scales follow the codes.
+  pure subroutine q6_k_unpack(w, coeff)
+    integer(int8), intent(in) :: w(0:207)
+    integer(int16), intent(out) :: coeff(0:15, 0:7, 0:1)
+    integer(int16) :: low, next, high, s0, s2, s4, s6
+    integer :: half, i, l
+
+    do half = 0, 1
+      do i = 0, 1
+        s0 = w(192 + 8 * half + i)
+        s2 = w(194 + 8 * half + i)
+        s4 = w(196 + 8 * half + i)
+        s6 = w(198 + 8 * half + i)
+        do l = 0, 15
+          low = w(64 * half + 16 * i + l)
+          next = w(64 * half + 32 + 16 * i + l)
+          high = w(128 + 32 * half + 16 * i + l)
+          coeff(l, i, half) = s0 * (ior(iand(low, 15_int16), iand(high, 3_int16) * 16_int16) - 32_int16)
+          coeff(l, i + 2, half) = s2 * (ior(iand(next, 15_int16), iand(high, 12_int16) * 4_int16) - 32_int16)
+          coeff(l, i + 4, half) = s4 * (ior(iand(low, 240_int16) / 16_int16, iand(high, 48_int16)) - 32_int16)
+          coeff(l, i + 6, half) = s6 * (ior(iand(next, 240_int16) / 16_int16, iand(high, 192_int16) / 4_int16) - 32_int16)
+        end do
+      end do
+    end do
+  end subroutine q6_k_unpack
+
+  !> Eight scales and eight minimums, six bits each, from 12 bytes.
+  pure subroutine scales_unpack(w, sc, mn)
+    integer(int8), intent(in) :: w(0:11)
+    integer(int16), intent(out) :: sc(0:7), mn(0:7)
+    integer(int16) :: q0, q1, q2
+    integer :: g
+
+    do g = 0, 3
+      q0 = w(g)
+      q1 = w(4 + g)
+      q2 = w(8 + g)
+      sc(g) = iand(q0, 63_int16)
+      mn(g) = iand(q1, 63_int16)
+      sc(g + 4) = ior(iand(q2, 15_int16), iand(q0, 192_int16) / 4_int16)
+      mn(g + 4) = ior(iand(q2, 240_int16) / 16_int16, iand(q1, 192_int16) / 4_int16)
+    end do
+  end subroutine scales_unpack
+
   !> Exact dot products of one decoded superblock with tokens t0 to t1. Four
   !> sums at a time keep the multiplier busy, where one sum waits for itself
   !> unless the compiler splits it.
@@ -2286,11 +2366,10 @@ contains
     integer(int32), contiguous, intent(in) :: act_bs(:, :)
     integer, intent(in) :: n_in, n_out, nb
     logical, intent(in) :: is_le
-    integer :: n_sb, jb, r, rows, b, g, l, act_base, i, t, t0, t1, group
-    integer(int64) :: row_bytes, row_off, off, qs_off
-    integer(int16) :: sc(0:7), mn(0:7), w16
+    integer :: n_sb, jb, r, rows, b, g, i, t, t0, t1, group
+    integer(int64) :: row_bytes, row_off, off
+    integer(int16) :: coeff(FT_QK_K), mn(0:7)
     integer(int32) :: sumi, acc(FT_PREFILL_TBLK)
-    integer(int16) :: coeff(FT_QK_K), q0, q1, q2, sc0, sc1
     real(real32) :: sumf(FT_PREFILL_TBLK, ROW_BLOCK), d_w, dmin_w
     real(real32) :: scale_t(padded(nb), 0:n_in / FT_QK_K - 1)
     integer(int32) :: pair_t(padded(nb), 0:7, 0:n_in / FT_QK_K - 1)
@@ -2309,9 +2388,7 @@ contains
       t1 = min(nb, t0 + group - 1)
       do concurrent (jb = 0:(n_out - 1) / ROW_BLOCK) default(none) &
           shared(y, w_raw, act_q, scale_t, pair_t, n_sb, n_out, row_bytes, is_le, t0, t1) &
-          local(row_off, off, qs_off, sumf, d_w, dmin_w, &
-                sc, mn, coeff, acc, sumi, w16, q0, q1, q2, sc0, sc1, &
-                b, g, l, act_base, i, t, r, rows)
+          local(row_off, off, sumf, d_w, dmin_w, mn, coeff, acc, sumi, b, g, i, t, r, rows)
         rows = min(ROW_BLOCK, n_out - jb * ROW_BLOCK)
         do r = 1, rows
           do t = 1, padded(t1)
@@ -2325,26 +2402,7 @@ contains
             off = row_off + int(b, int64) * int(FT_Q4_K_BYTES, int64)
             d_w    = f16_decode_bytes_dc(w_raw, off, is_le)
             dmin_w = f16_decode_bytes_dc(w_raw, off + 2_int64, is_le)
-            do g = 0, 3
-              q0 = w_raw(off + 4_int64  + int(g, int64))
-              q1 = w_raw(off + 8_int64  + int(g, int64))
-              q2 = w_raw(off + 12_int64 + int(g, int64))
-              sc(g)     = iand(q0, 63_int16)
-              mn(g)     = iand(q1, 63_int16)
-              sc(g + 4) = ior(iand(q2, 15_int16), iand(q0, 192_int16) / 4_int16)
-              mn(g + 4) = ior(iand(q2, 240_int16) / 16_int16, iand(q1, 192_int16) / 4_int16)
-            end do
-            do g = 0, 3
-              qs_off = off + 16_int64 + int(32 * g, int64)
-              act_base = 64 * g
-              sc0 = sc(2 * g)
-              sc1 = sc(2 * g + 1)
-              do l = 0, 31
-                w16 = w_raw(qs_off + int(l, int64))
-                coeff(act_base + l + 1) = sc0 * iand(w16, 15_int16)
-                coeff(act_base + l + 33) = sc1 * (iand(w16, 240_int16) / 16_int16)
-              end do
-            end do
+            call q4_k_unpack(w_raw(off + 4_int64:off + 143_int64), coeff, mn)
             call tile_dots(coeff, act_q, b * FT_QK_K, t0, t1, acc)
             if (t0 == t1) then
               sumi = 0_int32
@@ -2385,10 +2443,9 @@ contains
     integer(int32), contiguous, intent(in) :: act_bs(:, :)
     integer, intent(in) :: n_in, n_out, nb
     logical, intent(in) :: is_le
-    integer :: n_sb, jb, r, rows, b, g, l, act_base, i, t, t0, t1, group
-    integer(int64) :: row_bytes, row_off, off, qh_off, qs_off
-    integer(int16) :: sc(0:7), mn(0:7), w16, h16, b1, b2
-    integer(int16) :: coeff(FT_QK_K), q0, q1, q2, sc0, sc1
+    integer :: n_sb, jb, r, rows, b, g, i, t, t0, t1, group
+    integer(int64) :: row_bytes, row_off, off
+    integer(int16) :: coeff(FT_QK_K), mn(0:7)
     integer(int32) :: sumi, acc(FT_PREFILL_TBLK)
     real(real32) :: sumf(FT_PREFILL_TBLK, ROW_BLOCK), d_w, dmin_w
     real(real32) :: scale_t(padded(nb), 0:n_in / FT_QK_K - 1)
@@ -2404,9 +2461,7 @@ contains
       t1 = min(nb, t0 + group - 1)
       do concurrent (jb = 0:(n_out - 1) / ROW_BLOCK) default(none) &
           shared(y, w_raw, act_q, scale_t, pair_t, n_sb, n_out, row_bytes, is_le, t0, t1) &
-          local(row_off, off, qh_off, qs_off, sumf, d_w, dmin_w, &
-                sc, mn, coeff, acc, sumi, w16, h16, b1, b2, q0, q1, q2, sc0, sc1, &
-                b, g, l, act_base, i, t, r, rows)
+          local(row_off, off, sumf, d_w, dmin_w, mn, coeff, acc, sumi, b, g, i, t, r, rows)
         rows = min(ROW_BLOCK, n_out - jb * ROW_BLOCK)
         do r = 1, rows
           do t = 1, padded(t1)
@@ -2420,32 +2475,7 @@ contains
             off = row_off + int(b, int64) * int(FT_Q5_K_BYTES, int64)
             d_w    = f16_decode_bytes_dc(w_raw, off, is_le)
             dmin_w = f16_decode_bytes_dc(w_raw, off + 2_int64, is_le)
-            do g = 0, 3
-              q0 = w_raw(off + 4_int64  + int(g, int64))
-              q1 = w_raw(off + 8_int64  + int(g, int64))
-              q2 = w_raw(off + 12_int64 + int(g, int64))
-              sc(g)     = iand(q0, 63_int16)
-              mn(g)     = iand(q1, 63_int16)
-              sc(g + 4) = ior(iand(q2, 15_int16), iand(q0, 192_int16) / 4_int16)
-              mn(g + 4) = ior(iand(q2, 240_int16) / 16_int16, iand(q1, 192_int16) / 4_int16)
-            end do
-            qh_off = off + 16_int64
-            b1 = 1_int16
-            do g = 0, 3
-              b2 = 2_int16 * b1
-              qs_off = off + 48_int64 + int(32 * g, int64)
-              act_base = 64 * g
-              sc0 = sc(2 * g)
-              sc1 = sc(2 * g + 1)
-              do l = 0, 31
-                w16 = w_raw(qs_off + int(l, int64))
-                h16 = w_raw(qh_off + int(l, int64))
-                coeff(act_base + l + 1) = sc0 * (iand(w16, 15_int16) + merge(16_int16, 0_int16, iand(h16, b1) /= 0_int16))
-                coeff(act_base + l + 33) = sc1 * (iand(w16, 240_int16) / 16_int16 + &
-                                                  merge(16_int16, 0_int16, iand(h16, b2) /= 0_int16))
-              end do
-              b1 = 4_int16 * b1
-            end do
+            call q5_k_unpack(w_raw(off + 4_int64:off + 175_int64), coeff, mn)
             call tile_dots(coeff, act_q, b * FT_QK_K, t0, t1, acc)
             if (t0 == t1) then
               sumi = 0_int32
@@ -2487,9 +2517,8 @@ contains
     real(real32), contiguous, intent(in) :: act_sc(:, :)
     integer, intent(in) :: n_in, n_out, nb
     logical, intent(in) :: is_le
-    integer :: n_sb, jb, r, rows, b, half, ig, l, act_base, i, t, t0, t1, group
-    integer(int64) :: row_bytes, row_off, off, ql_off, qh_off, sc_off
-    integer(int16) :: ql0, ql1, qhb, s0, s2, s4, s6
+    integer :: n_sb, jb, r, rows, b, i, t, t0, t1, group
+    integer(int64) :: row_bytes, row_off, off
     real(real32) :: sumf(FT_PREFILL_TBLK, ROW_BLOCK), d_w
     integer(int16) :: coeff(FT_QK_K)
     integer(int32) :: acc(FT_PREFILL_TBLK)
@@ -2506,9 +2535,7 @@ contains
       t1 = min(nb, t0 + group - 1)
       do concurrent (jb = 0:(n_out - 1) / ROW_BLOCK) default(none) &
           shared(y, w_raw, act_q, scale_t, n_sb, n_out, row_bytes, is_le, t0, t1) &
-          local(coeff, acc, row_off, off, ql_off, qh_off, sc_off, sumf, d_w, &
-                ql0, ql1, qhb, &
-                s0, s2, s4, s6, b, half, ig, l, act_base, i, t, r, rows)
+          local(row_off, off, sumf, d_w, coeff, acc, b, i, t, r, rows)
         rows = min(ROW_BLOCK, n_out - jb * ROW_BLOCK)
         do r = 1, rows
           do t = 1, padded(t1)
@@ -2521,31 +2548,7 @@ contains
             row_off = int(jb * ROW_BLOCK + r - 1, int64) * row_bytes + 1_int64
             off = row_off + int(b, int64) * int(FT_Q6_K_BYTES, int64)
             d_w = f16_decode_bytes_dc(w_raw, off + 208_int64, is_le)
-            do half = 0, 1
-              ql_off = off + int(64 * half, int64)
-              qh_off = off + 128_int64 + int(32 * half, int64)
-              sc_off = off + 192_int64 + int(8 * half, int64)
-              act_base = 128 * half
-              do ig = 0, 1
-                s0 = w_raw(sc_off + int(ig + 0, int64))
-                s2 = w_raw(sc_off + int(ig + 2, int64))
-                s4 = w_raw(sc_off + int(ig + 4, int64))
-                s6 = w_raw(sc_off + int(ig + 6, int64))
-                do l = 0, 15
-                  ql0 = w_raw(ql_off + int(16 * ig + l, int64))
-                  ql1 = w_raw(ql_off + int(16 * ig + l + 32, int64))
-                  qhb = w_raw(qh_off + int(16 * ig + l, int64))
-                  coeff(act_base + 16 * ig + l + 1) = &
-                    s0 * (ior(iand(ql0, 15_int16), iand(qhb, 3_int16) * 16_int16) - 32_int16)
-                  coeff(act_base + 16 * ig + l + 33) = &
-                    s2 * (ior(iand(ql1, 15_int16), iand(qhb, 12_int16) * 4_int16) - 32_int16)
-                  coeff(act_base + 16 * ig + l + 65) = &
-                    s4 * (ior(iand(ql0, 240_int16) / 16_int16, iand(qhb, 48_int16)) - 32_int16)
-                  coeff(act_base + 16 * ig + l + 97) = &
-                    s6 * (ior(iand(ql1, 240_int16) / 16_int16, iand(qhb, 192_int16) / 4_int16) - 32_int16)
-                end do
-              end do
-            end do
+            call q6_k_unpack(w_raw(off:off + 207_int64), coeff)
             call tile_dots(coeff, act_q, b * FT_QK_K, t0, t1, acc)
             if (t0 == t1) then
               sumf(t0, r) = sumf(t0, r) + (d_w * scale_t(t0, b)) * real(acc(t0), real32)
