@@ -134,7 +134,7 @@ contains
     integer :: k
 
     allocate (ws, kv)
-    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, np + nd, st, FT_KV_F16)
+    call ft_model_cache_init(model, kv, np + nd, st, FT_KV_F16)
     call need()
     call ft_workspace_init(ws, model%hp, st, np + nd); call need()
     call system_clock(t0, hz)

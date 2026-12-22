@@ -26,13 +26,16 @@ module ft_model
   use ft_kquants_ref, only: FT_QK_K, FT_Q4_K_BYTES, FT_Q5_K_BYTES, FT_Q6_K_BYTES
   use ft_experts, only: ft_weight_2d_t, ft_expert_part_t, ft_expert_store_t, ft_expert_cache_t, &
                         ft_expert_store_file, ft_expert_store_reset, ft_expert_cache_free
+  use ft_deltanet, only: ft_delta_shape_t, ft_delta_work_t, ft_delta_work_init, ft_delta_work_bytes
+  use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_init, ft_kv_cache_bytes, &
+                         ft_kv_cache_add_recurrent, ft_recurrent_bytes
   use ft_tokenizer, only: ft_tokenizer_t, ft_tokenizer_load_gguf, ft_tokenizer_free
   implicit none
   private
 
   public :: ft_hparams_t, ft_weight_2d_t, ft_layer_t, ft_model_t, ft_workspace_t
   public :: ft_model_load, ft_model_load_f32, ft_model_free, &
-            ft_workspace_init, ft_workspace_free, ft_workspace_bytes
+            ft_workspace_init, ft_workspace_free, ft_workspace_bytes, ft_model_cache_init, ft_model_cache_bytes
 
   ! Published divisors are 1 or more. A tiny one would overflow the angles.
   real(real32), parameter :: MIN_ROPE_DIVISOR = 1.0e-6_real32
@@ -76,6 +79,9 @@ module ft_model
     logical :: moe_norm_weights = .false.
     real(real32) :: moe_weights_scale = 1.0_real32
     integer :: pooling = 0       ! GGUF pooling_type: 0 not given, 1 mean, 2 first token, 3 last token, 4 rank
+    logical :: gated_attention = .false. ! attn_q also gives one gate per output value
+    integer :: n_recurrent = 0           ! layers with linear attention instead of K and V rows
+    type(ft_delta_shape_t) :: delta = ft_delta_shape_t() ! their sizes
   end type ft_hparams_t
 
   type :: ft_layer_t
@@ -106,6 +112,12 @@ module ft_model
     type(ft_weight_2d_t), allocatable :: wdown_exps(:)
     logical :: use_rope = .true.
     integer :: swa_window = 0
+    integer :: slot = 0             ! place in the KV cache, among layers of the same kind
+    ! Linear attention, which keeps a fixed state instead of K and V rows. It
+    ! uses wo for its output, and has no wq, wk or wv.
+    logical :: is_recurrent = .false.
+    type(ft_weight_2d_t) :: wqkv, wz, walpha, wbeta
+    real(real32), allocatable :: conv(:, :), delta_a(:), delta_dt(:), delta_norm(:)
   end type ft_layer_t
 
   type :: ft_model_t
@@ -143,6 +155,7 @@ module ft_model
     real(real32), allocatable :: q(:)
     real(real32), allocatable :: k(:)
     real(real32), allocatable :: v(:)
+    real(real32), allocatable :: gate(:)        ! used only with gated attention
     real(real32), allocatable :: att_out(:)
     real(real32), allocatable :: hb(:)
     real(real32), allocatable :: hb2(:)
@@ -169,11 +182,12 @@ module ft_model
     integer(int8), allocatable :: moe_x_q8_q(:), moe_x_qk_q(:)
     integer(int32), allocatable :: moe_x_qk_bs(:)
     type(ft_expert_cache_t) :: experts          ! used only with experts on demand
+    type(ft_delta_work_t) :: delta              ! used only by linear attention layers
   end type ft_workspace_t
 
 contains
 
-  !> Load a supported model (llama, qwen2, qwen3, smollm3, olmo2, olmoe, qwen3moe)
+  !> Load a supported model (llama, qwen2, qwen3, qwen35, smollm3, olmo2, olmoe, qwen3moe)
   !> and its tokenizer from a single or multi-shard split GGUF v3 file.
   !> max_bytes refuses a file whose tensors plus the largest loading copy exceed
   !> the budget, before any tensor is read. header_only stops at the same point
@@ -197,7 +211,7 @@ contains
     integer(int64) :: v_swa, v_norope, v_exp, v_exp_used, v_ff_exp, s_idx, t_idx
     real(real64) :: r_eps, r_base, r_scale, r_wscale
     logical :: found, is_split_load, b_norm
-    integer :: l, q_dim, kv_dim, n_sh, qn_dim, kn_dim, s
+    integer :: l, q_dim, q_out, kv_dim, n_sh, qn_dim, kn_dim, s, n_file_layers, n_rec
 
     call ft_f16_init_lut()
     is_split_load = .false.
@@ -237,19 +251,21 @@ contains
       goto 900
     end if
     if (arch /= "llama" .and. arch /= "qwen2" .and. arch /= "qwen3" .and. &
-        arch /= "smollm3" .and. arch /= "olmo2" .and. &
+        arch /= "smollm3" .and. arch /= "olmo2" .and. arch /= "qwen35" .and. &
         arch /= "olmoe" .and. arch /= "qwen3moe") then
       status = ft_status_err(FT_ERR_UNSUPPORTED, &
-        "loader supports llama, qwen2, qwen3, smollm3, olmo2, olmoe, and qwen3moe; got: " // arch)
+        "loader supports llama, qwen2, qwen3, qwen35, smollm3, olmo2, olmoe, and qwen3moe; got: " // &
+        ft_display_text(arch, .true.))
       goto 900
     end if
 
     model%hp%arch = arch
     model%hp%rope_is_neox = (arch == "qwen2" .or. arch == "qwen3" .or. &
-                             arch == "olmo2" .or. arch == "olmoe" .or. arch == "qwen3moe")
+                             arch == "olmo2" .or. arch == "olmoe" .or. arch == "qwen3moe" .or. arch == "qwen35")
     model%hp%qk_norm_full = (arch == "olmo2" .or. arch == "olmoe")
     model%hp%is_post_norm = (arch == "olmo2")
     model%hp%moe_norm_weights = (arch == "qwen3moe")
+    model%hp%gated_attention = (arch == "qwen35")
     model%hp%moe_weights_scale = 1.0_real32
     if (arch == "smollm3") then
       call ft_gguf_get_int64(shards(1), arch // ".rope.no_rope_layer_step", v_norope, found)
@@ -352,6 +368,7 @@ contains
     model%hp%n_ctx      = int(v_ctx)
     model%hp%n_embd     = int(v_embd)
     model%hp%n_layers   = int(v_layers)
+    n_file_layers = model%hp%n_layers
     model%hp%n_ff       = int(v_ff)
     model%hp%n_heads    = int(v_heads)
     model%hp%n_kv_heads = int(v_kv)
@@ -456,6 +473,8 @@ contains
     end if
     q_dim  = model%hp%n_heads * model%hp%d_head
     kv_dim = model%hp%n_kv_heads * model%hp%d_head
+    q_out = q_dim
+    if (model%hp%gated_attention) q_out = 2 * q_dim
     if (model%hp%qk_norm_full) then
       qn_dim = q_dim
       kn_dim = kv_dim
@@ -467,9 +486,14 @@ contains
     call ft_gguf_get_int64(shards(1), arch // ".pooling_type", v_rot, found)
     if (found .and. v_rot >= 0_int64 .and. v_rot <= 4_int64) model%hp%pooling = int(v_rot)
 
-    call check_tensor_names(shards, arch, model%hp%n_layers, model%hp%n_experts > 0, status)
+    if (arch == "qwen35") then
+      call read_linear_attention(shards(1), arch, model%hp, status)
+      if (.not. ft_is_ok(status)) goto 900
+    end if
+
+    call check_tensor_names(shards, model%hp, n_file_layers, status)
     if (.not. ft_is_ok(status)) goto 900
-    call tensor_totals(shards, model%weight_bytes, model%load_copy_bytes, model%expert_bytes)
+    call tensor_totals(shards, model%hp%n_layers, model%weight_bytes, model%load_copy_bytes, model%expert_bytes)
     if (present(experts_on_demand)) model%experts%on_demand = experts_on_demand
     if (model%experts%on_demand .and. (model%hp%n_experts <= 0 .or. model%expert_bytes <= 0_int64)) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "this model has no experts to read on demand")
@@ -524,9 +548,21 @@ contains
       status = ft_status_err(FT_ERR_LIMIT, "not enough memory for the layer table")
       goto 900
     end if
+    n_rec = 0
     do l = 1, model%hp%n_layers
       write (lnum, '(i0)') l - 1
       prefix = "blk." // trim(lnum) // "."
+      call find_tensor_in_shards(shards, prefix // "ssm_a", s_idx, t_idx)
+      model%layers(l)%is_recurrent = model%hp%n_recurrent > 0 .and. t_idx > 0_int64
+      if (model%layers(l)%is_recurrent) then
+        n_rec = n_rec + 1
+        call find_tensor_in_shards(shards, prefix // "attn_q.weight", s_idx, t_idx)
+        if (t_idx > 0_int64) then
+          status = ft_status_err(FT_ERR_FORMAT, "a layer has both full and linear attention tensors: " // prefix // "attn_q.weight")
+          goto 900
+        end if
+      end if
+      model%layers(l)%slot = merge(n_rec, l - n_rec, model%layers(l)%is_recurrent)
 
       if (model%hp%no_rope_layer_step > 0) then
         model%layers(l)%use_rope = (mod(l, model%hp%no_rope_layer_step) /= 0)
@@ -565,42 +601,53 @@ contains
         call load_f32_1d_shards(shards, streams, prefix // "attn_norm.weight", model%hp%n_embd, &
                                 model%layers(l)%attn_norm, status)
         if (.not. ft_is_ok(status)) goto 900
-        call load_optional_f32_1d_shards(shards, streams, prefix // "post_attention_norm.weight", model%hp%n_embd, &
-                                         model%layers(l)%attn_post_norm, status)
+        ! Qwen3.5 gives this name to the norm before the feed-forward block.
+        if (arch /= "qwen35") call load_optional_f32_1d_shards(shards, streams, &
+          prefix // "post_attention_norm.weight", model%hp%n_embd, model%layers(l)%attn_post_norm, status)
         if (.not. ft_is_ok(status)) goto 900
       end if
 
-      call load_weight_2d_shards(shards, streams, prefix // "attn_q.weight", model%hp%n_embd, q_dim, &
-                                 model%layers(l)%wq, status)
-      if (.not. ft_is_ok(status)) goto 900
+      if (model%layers(l)%is_recurrent) then
+        call load_linear_attention(model%hp, shards, streams, prefix, model%layers(l), status)
+        if (.not. ft_is_ok(status)) goto 900
+      else
+        call load_weight_2d_shards(shards, streams, prefix // "attn_q.weight", model%hp%n_embd, q_out, &
+                                   model%layers(l)%wq, status)
+        if (.not. ft_is_ok(status)) goto 900
 
-      call load_weight_2d_shards(shards, streams, prefix // "attn_k.weight", model%hp%n_embd, kv_dim, &
-                                 model%layers(l)%wk, status)
-      if (.not. ft_is_ok(status)) goto 900
+        call load_weight_2d_shards(shards, streams, prefix // "attn_k.weight", model%hp%n_embd, kv_dim, &
+                                   model%layers(l)%wk, status)
+        if (.not. ft_is_ok(status)) goto 900
 
-      call load_weight_2d_shards(shards, streams, prefix // "attn_v.weight", model%hp%n_embd, kv_dim, &
-                                 model%layers(l)%wv, status)
-      if (.not. ft_is_ok(status)) goto 900
+        call load_weight_2d_shards(shards, streams, prefix // "attn_v.weight", model%hp%n_embd, kv_dim, &
+                                   model%layers(l)%wv, status)
+        if (.not. ft_is_ok(status)) goto 900
 
-      call load_weight_2d_shards(shards, streams, prefix // "attn_output.weight", q_dim, model%hp%n_embd, &
-                                 model%layers(l)%wo, status)
-      if (.not. ft_is_ok(status)) goto 900
+        call load_weight_2d_shards(shards, streams, prefix // "attn_output.weight", q_dim, model%hp%n_embd, &
+                                   model%layers(l)%wo, status)
+        if (.not. ft_is_ok(status)) goto 900
 
-      call load_optional_f32_1d_shards(shards, streams, prefix // "attn_q.bias", q_dim, model%layers(l)%bq, status)
-      if (.not. ft_is_ok(status)) goto 900
-      call load_optional_f32_1d_shards(shards, streams, prefix // "attn_k.bias", kv_dim, model%layers(l)%bk, status)
-      if (.not. ft_is_ok(status)) goto 900
-      call load_optional_f32_1d_shards(shards, streams, prefix // "attn_v.bias", kv_dim, model%layers(l)%bv, status)
-      if (.not. ft_is_ok(status)) goto 900
-      call load_optional_f32_1d_shards(shards, streams, prefix // "attn_output.bias", model%hp%n_embd, &
-                                       model%layers(l)%bo, status)
-      if (.not. ft_is_ok(status)) goto 900
-      call load_optional_f32_1d_shards(shards, streams, prefix // "attn_q_norm.weight", qn_dim, &
-                                       model%layers(l)%attn_q_norm, status)
-      if (.not. ft_is_ok(status)) goto 900
-      call load_optional_f32_1d_shards(shards, streams, prefix // "attn_k_norm.weight", kn_dim, &
-                                       model%layers(l)%attn_k_norm, status)
-      if (.not. ft_is_ok(status)) goto 900
+        call load_optional_f32_1d_shards(shards, streams, prefix // "attn_q.bias", q_dim, model%layers(l)%bq, status)
+        if (.not. ft_is_ok(status)) goto 900
+        call load_optional_f32_1d_shards(shards, streams, prefix // "attn_k.bias", kv_dim, model%layers(l)%bk, status)
+        if (.not. ft_is_ok(status)) goto 900
+        call load_optional_f32_1d_shards(shards, streams, prefix // "attn_v.bias", kv_dim, model%layers(l)%bv, status)
+        if (.not. ft_is_ok(status)) goto 900
+        call load_optional_f32_1d_shards(shards, streams, prefix // "attn_output.bias", model%hp%n_embd, &
+                                         model%layers(l)%bo, status)
+        if (.not. ft_is_ok(status)) goto 900
+        call load_optional_f32_1d_shards(shards, streams, prefix // "attn_q_norm.weight", qn_dim, &
+                                         model%layers(l)%attn_q_norm, status)
+        if (.not. ft_is_ok(status)) goto 900
+        call load_optional_f32_1d_shards(shards, streams, prefix // "attn_k_norm.weight", kn_dim, &
+                                         model%layers(l)%attn_k_norm, status)
+        if (.not. ft_is_ok(status)) goto 900
+        if (arch == "qwen35" .and. .not. (allocated(model%layers(l)%attn_q_norm) .and. &
+                                          allocated(model%layers(l)%attn_k_norm))) then
+          status = ft_status_err(FT_ERR_FORMAT, "missing the query or key norm of " // prefix)
+          goto 900
+        end if
+      end if
 
       if (model%hp%is_post_norm) then
         call load_optional_f32_1d_shards(shards, streams, prefix // "ffn_norm.weight", model%hp%n_embd, &
@@ -616,7 +663,8 @@ contains
         end if
         if (.not. ft_is_ok(status)) goto 900
       else
-        call load_f32_1d_shards(shards, streams, prefix // "ffn_norm.weight", model%hp%n_embd, &
+        call load_f32_1d_shards(shards, streams, prefix // trim(merge("post_attention_norm.weight", &
+                                "ffn_norm.weight           ", arch == "qwen35")), model%hp%n_embd, &
                                 model%layers(l)%ffn_norm, status)
         if (.not. ft_is_ok(status)) goto 900
         call load_optional_f32_1d_shards(shards, streams, prefix // "post_ffw_norm.weight", model%hp%n_embd, &
@@ -659,6 +707,10 @@ contains
       end if
     end do
 
+    if (n_rec /= model%hp%n_recurrent) then
+      status = ft_status_err(FT_ERR_FORMAT, "the file's linear attention layers do not match full_attention_interval")
+      goto 900
+    end if
     if (model%experts%on_demand) then
       call finish_expert_store(model, shards, streams, status)
       if (.not. ft_is_ok(status)) goto 900
@@ -709,13 +761,113 @@ contains
     end associate
   end subroutine load_experts
 
+  !> Sizes of the linear attention layers, from the state-space keys. A layer
+  !> has full attention when its number, from one, is a multiple of the interval.
+  !> Layers past the last one used predict later tokens and are left out, as the
+  !> main pass of llama.cpp does.
+  subroutine read_linear_attention(info, arch, hp, status)
+    type(ft_gguf_info_t), intent(in) :: info
+    character(len=*), intent(in) :: arch
+    type(ft_hparams_t), intent(inout) :: hp
+    type(ft_status_t), intent(out) :: status
+    integer(int64) :: n, width
+    logical :: found
+
+    call ft_gguf_get_int64(info, arch // ".nextn_predict_layers", n, found)
+    if (found) then
+      if (n < 0_int64 .or. n >= int(hp%n_layers, int64)) then
+        status = ft_status_err(FT_ERR_FORMAT, "invalid nextn_predict_layers")
+        return
+      end if
+      hp%n_layers = hp%n_layers - int(n)
+    end if
+    call read_required_pos_i64(info, arch // ".ssm.state_size", 4096_int64, n, status)
+    if (.not. ft_is_ok(status)) return
+    hp%delta%d = int(n)
+    call read_required_pos_i64(info, arch // ".ssm.group_count", 4096_int64, n, status)
+    if (.not. ft_is_ok(status)) return
+    hp%delta%key_heads = int(n)
+    call read_required_pos_i64(info, arch // ".ssm.time_step_rank", 4096_int64, n, status)
+    if (.not. ft_is_ok(status)) return
+    hp%delta%heads = int(n)
+    call read_required_pos_i64(info, arch // ".ssm.conv_kernel", 64_int64, n, status)
+    if (.not. ft_is_ok(status)) return
+    hp%delta%kernel = int(n)
+    call read_required_pos_i64(info, arch // ".ssm.inner_size", FT_MODEL_MAX_DIM, width, status)
+    if (.not. ft_is_ok(status)) return
+    n = int(hp%delta%d, int64) * int(hp%delta%heads, int64)
+    if (n /= width .or. mod(hp%delta%heads, hp%delta%key_heads) /= 0 .or. &
+        n + 2_int64 * int(hp%delta%d, int64) * int(hp%delta%key_heads, int64) > FT_MODEL_MAX_DIM) then
+      status = ft_status_err(FT_ERR_FORMAT, "the linear attention sizes in the file do not fit together")
+      return
+    end if
+    call ft_gguf_get_int64(info, arch // ".full_attention_interval", n, found)
+    if (.not. found) n = 4_int64
+    if (n < 1_int64 .or. n > int(hp%n_layers, int64)) then
+      status = ft_status_err(FT_ERR_UNSUPPORTED, "the model needs at least one layer with full attention")
+      return
+    end if
+    hp%n_recurrent = hp%n_layers - hp%n_layers / int(n)
+  end subroutine read_linear_attention
+
+  subroutine load_linear_attention(hp, shards, streams, prefix, layer, status)
+    type(ft_hparams_t), intent(in) :: hp
+    type(ft_gguf_info_t), intent(in) :: shards(:)
+    type(ft_stream_t), intent(inout) :: streams(:)
+    character(len=*), intent(in) :: prefix
+    type(ft_layer_t), intent(inout) :: layer
+    type(ft_status_t), intent(out) :: status
+    type(ft_weight_2d_t) :: conv
+    integer :: values, channels, c, m, astat
+
+    values = hp%delta%d * hp%delta%heads
+    channels = 2 * hp%delta%d * hp%delta%key_heads + values
+    call load_weight_2d_shards(shards, streams, prefix // "attn_qkv.weight", hp%n_embd, channels, layer%wqkv, status)
+    if (ft_is_ok(status)) call load_weight_2d_shards(shards, streams, prefix // "attn_gate.weight", &
+                                                     hp%n_embd, values, layer%wz, status)
+    if (ft_is_ok(status)) call load_weight_2d_shards(shards, streams, prefix // "ssm_alpha.weight", &
+                                                     hp%n_embd, hp%delta%heads, layer%walpha, status)
+    if (ft_is_ok(status)) call load_weight_2d_shards(shards, streams, prefix // "ssm_beta.weight", &
+                                                     hp%n_embd, hp%delta%heads, layer%wbeta, status)
+    if (ft_is_ok(status)) call load_weight_2d_shards(shards, streams, prefix // "ssm_out.weight", &
+                                                     values, hp%n_embd, layer%wo, status)
+    if (ft_is_ok(status)) call load_f32_1d_shards(shards, streams, prefix // "ssm_a", hp%delta%heads, layer%delta_a, status)
+    if (ft_is_ok(status)) call load_f32_1d_shards(shards, streams, prefix // "ssm_dt.bias", hp%delta%heads, &
+                                                  layer%delta_dt, status)
+    if (ft_is_ok(status)) call load_f32_1d_shards(shards, streams, prefix // "ssm_norm.weight", hp%delta%d, &
+                                                  layer%delta_norm, status)
+    if (ft_is_ok(status)) call load_weight_2d_shards(shards, streams, prefix // "ssm_conv1d.weight", &
+                                                     hp%delta%kernel, channels, conv, status)
+    if (.not. ft_is_ok(status)) return
+    if (conv%ggml_type /= GGML_TYPE_F32) then
+      status = ft_status_err(FT_ERR_UNSUPPORTED, "ssm_conv1d.weight must hold 32-bit floats")
+      return
+    end if
+    ! A positive exponent would make the state grow without limit.
+    if (.not. (all(ieee_is_finite(layer%delta_a)) .and. all(ieee_is_finite(layer%delta_dt)) .and. &
+               all(layer%delta_a <= 0.0_real32))) then
+      status = ft_status_err(FT_ERR_FORMAT, "ssm_a must be finite and not positive, and ssm_dt.bias finite")
+      return
+    end if
+    ! Channels first, so that the convolution works on whole vectors.
+    allocate (layer%conv(channels, hp%delta%kernel), stat=astat)
+    if (astat /= 0) then
+      status = ft_status_err(FT_ERR_LIMIT, "not enough memory for the convolution weights")
+      return
+    end if
+    do m = 1, hp%delta%kernel
+      do c = 1, channels
+        layer%conv(c, m) = conv%f32(m, c)
+      end do
+    end do
+  end subroutine load_linear_attention
+
   !> Refuse a file with a tensor this engine would leave out. Skipping one gives
   !> wrong answers with no sign of it.
-  subroutine check_tensor_names(shards, arch, n_layers, experts, status)
+  subroutine check_tensor_names(shards, hp, n_file_layers, status)
     type(ft_gguf_info_t), intent(in) :: shards(:)
-    character(len=*), intent(in) :: arch
-    integer, intent(in) :: n_layers
-    logical, intent(in) :: experts
+    type(ft_hparams_t), intent(in) :: hp
+    integer, intent(in) :: n_file_layers
     type(ft_status_t), intent(out) :: status
     integer :: s, i
 
@@ -723,7 +875,7 @@ contains
     do s = 1, size(shards)
       if (.not. allocated(shards(s)%tensors)) cycle
       do i = 1, size(shards(s)%tensors)
-        if (known_tensor(shards(s)%tensors(i)%name, arch, n_layers, experts)) cycle
+        if (known_tensor(shards(s)%tensors(i)%name, hp%arch, hp%n_layers, n_file_layers, hp%n_experts > 0)) cycle
         status = ft_status_err(FT_ERR_UNSUPPORTED, "the model needs a tensor this engine does not use: " // &
                                ft_display_text(shards(s)%tensors(i)%name, .true.))
         return
@@ -731,11 +883,27 @@ contains
     end do
   end subroutine check_tensor_names
 
-  pure logical function known_tensor(name, arch, n_layers, experts) result(known)
+  !> N of a tensor named blk.N.something, or -1.
+  pure integer function layer_number(name) result(layer)
+    character(len=*), intent(in) :: name
+    integer :: dot, ios
+
+    layer = -1
+    if (len(name) < 7) return
+    if (name(1:4) /= "blk.") return
+    dot = index(name(5:), ".")
+    if (dot < 2 .or. dot > 6) return
+    if (verify(name(5:3 + dot), "0123456789") /= 0) return
+    if (name(5:5) == "0" .and. dot > 2) return
+    read (name(5:3 + dot), *, iostat=ios) layer
+    if (ios /= 0) layer = -1
+  end function layer_number
+
+  pure logical function known_tensor(name, arch, n_layers, n_file_layers, experts) result(known)
     character(len=*), intent(in) :: name, arch
-    integer, intent(in) :: n_layers
+    integer, intent(in) :: n_layers, n_file_layers
     logical, intent(in) :: experts
-    integer :: dot, ios, layer
+    integer :: dot, layer
 
     select case (name)
     case ("token_embd.weight", "output_norm.weight", "output.weight", "rope_freqs.weight")
@@ -743,14 +911,25 @@ contains
       return
     end select
     known = .false.
-    if (len(name) < 7) return
-    if (name(1:4) /= "blk.") return
+    layer = layer_number(name)
+    if (layer < 0 .or. layer >= n_file_layers) return
     dot = index(name(5:), ".")
-    if (dot < 2 .or. dot > 6) return
-    if (verify(name(5:3 + dot), "0123456789") /= 0) return
-    read (name(5:3 + dot), *, iostat=ios) layer
-    if (ios /= 0 .or. layer >= n_layers) return
-    if (name(5:5) == "0" .and. dot > 2) return
+    if (layer >= n_layers) then
+      known = .true. ! a whole layer that the main pass does not run
+      return
+    end if
+    if (arch == "qwen35") then
+      select case (name(5 + dot:))
+      case ("attn_norm.weight", "post_attention_norm.weight", &
+            "attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight", &
+            "attn_q_norm.weight", "attn_k_norm.weight", &
+            "attn_qkv.weight", "attn_gate.weight", "ssm_conv1d.weight", "ssm_dt.bias", "ssm_a", &
+            "ssm_alpha.weight", "ssm_beta.weight", "ssm_norm.weight", "ssm_out.weight", &
+            "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight")
+        known = .true.
+      end select
+      return
+    end if
     select case (name(5 + dot:))
     case ("attn_post_norm.weight", "ffn_post_norm.weight")
       known = arch == "olmo2"
@@ -896,9 +1075,10 @@ contains
 
   !> Sum tensor payloads and find the largest temporary the loader holds beside
   !> its destination. Only F32 matrices are decoded through a second buffer.
-  !> Stacked expert tensors are the only ones with three dimensions.
-  subroutine tensor_totals(shards, total, largest_copy, experts)
+  !> Layers past n_layers are in the file but never loaded.
+  subroutine tensor_totals(shards, n_layers, total, largest_copy, experts)
     type(ft_gguf_info_t), intent(in) :: shards(:)
+    integer, intent(in) :: n_layers
     integer(int64), intent(out) :: total, largest_copy, experts
     integer(int64) :: i, copy
     integer :: s
@@ -909,11 +1089,11 @@ contains
     do s = 1, size(shards)
       do i = 1_int64, shards(s)%tensor_count
         associate (t => shards(s)%tensors(i))
+          if (layer_number(t%name) >= n_layers) cycle
           total = total + t%n_bytes
-          if (t%n_dims == 3_int32) experts = experts + t%n_bytes
+          if (index(t%name, "_exps.") > 0) experts = experts + t%n_bytes
           if (t%ggml_type /= GGML_TYPE_F32 .or. t%n_dims < 2_int32) cycle
-          copy = t%n_bytes
-          if (t%n_dims == 3_int32) copy = copy / max(1_int64, t%dims(3))
+          copy = t%n_bytes / t%dims(3)
           largest_copy = max(largest_copy, copy)
         end associate
       end do
@@ -922,10 +1102,40 @@ contains
 
   !> Exact array payload of ft_workspace_init for this shape, or -1 when a
   !> dimension is invalid or beyond the loader's own caps.
+  !> Set up a cache of the right shape for the model.
+  subroutine ft_model_cache_init(model, cache, n_ctx, status, kv_type)
+    type(ft_model_t), intent(in) :: model
+    type(ft_kv_cache_t), intent(out) :: cache
+    integer, intent(in) :: n_ctx
+    type(ft_status_t), intent(out) :: status
+    integer(int32), intent(in), optional :: kv_type
+
+    call ft_kv_cache_init(cache, model%hp%n_layers - model%hp%n_recurrent, model%hp%n_kv_heads, model%hp%d_head, &
+                          n_ctx, status, kv_type)
+    if (.not. ft_is_ok(status) .or. model%hp%n_recurrent == 0) return
+    call ft_kv_cache_add_recurrent(cache, model%hp%n_recurrent, model%hp%delta, status)
+  end subroutine ft_model_cache_init
+
+  !> Bytes ft_model_cache_init allocates.
+  pure integer(int64) function ft_model_cache_bytes(hp, n_ctx, kv_type) result(nbytes)
+    type(ft_hparams_t), intent(in) :: hp
+    integer, intent(in) :: n_ctx
+    integer(int32), intent(in) :: kv_type
+    type(ft_kv_cache_t) :: shape
+
+    shape%kv_type = kv_type
+    shape%n_layers = hp%n_layers - hp%n_recurrent
+    shape%n_kv_heads = hp%n_kv_heads
+    shape%d_h = hp%d_head
+    shape%n_ctx = n_ctx
+    nbytes = ft_kv_cache_bytes(shape)
+    if (hp%n_recurrent > 0) nbytes = nbytes + ft_recurrent_bytes(hp%n_recurrent, hp%delta)
+  end function ft_model_cache_bytes
+
   pure integer(int64) function ft_workspace_bytes(hp, n_ctx) result(nbytes)
     type(ft_hparams_t), intent(in) :: hp
     integer, intent(in) :: n_ctx
-    integer(int64) :: q, kv, d, f, n8, nk, e, k
+    integer(int64) :: q, kv, d, f, n8, nk, e, k, widest
 
     nbytes = -1_int64
     if (hp%n_embd <= 0 .or. hp%n_ff <= 0 .or. hp%n_vocab <= 0 .or. n_ctx <= 0 .or. &
@@ -935,8 +1145,10 @@ contains
     d = int(hp%n_embd, int64)
     f = int(max(hp%n_ff, hp%n_ff_exp), int64)
     if (max(q, kv, d, f) > FT_MODEL_MAX_DIM .or. int(n_ctx, int64) > FT_MODEL_MAX_CTX) return
-    n8 = (max(d, f, q) + FT_QK8_0 - 1) / FT_QK8_0
-    nk = (max(d, f, q) + FT_QK_K - 1) / FT_QK_K
+    widest = max(d, f, q)
+    if (hp%n_recurrent > 0) widest = max(widest, int(hp%delta%d, int64) * int(hp%delta%heads, int64))
+    n8 = (widest + FT_QK8_0 - 1) / FT_QK8_0
+    nk = (widest + FT_QK_K - 1) / FT_QK_K
     e = int(max(1, hp%n_experts), int64)
     k = int(max(1, hp%n_experts_used), int64)
     ! Two activation buffer sets (decode and MoE input), then real32 vectors,
@@ -946,6 +1158,8 @@ contains
                                  int(hp%n_vocab, int64) + 2_int64 * int(hp%n_rot / 2, int64))
     nbytes = nbytes + 8_int64 * int(n_ctx, int64) * (1_int64 + int(hp%n_heads, int64))
     nbytes = nbytes + 12_int64 * e + 8_int64 * k
+    if (hp%gated_attention) nbytes = nbytes + 8_int64 * q
+    if (hp%n_recurrent > 0) nbytes = nbytes + ft_delta_work_bytes(hp%delta, 1)
   end function ft_workspace_bytes
 
   !> A workspace that is already set up is freed first, which closes the file of
@@ -955,7 +1169,7 @@ contains
     type(ft_hparams_t), intent(in) :: hp
     type(ft_status_t), intent(out) :: status
     integer, intent(in), optional :: max_ctx
-    integer :: q_dim, kv_dim, n_pairs, max_in, max_q8_blocks, max_qk_blocks, ctx_len
+    integer :: q_dim, q_out, kv_dim, n_pairs, max_in, max_q8_blocks, max_qk_blocks, ctx_len
     integer :: n_ff, n_exp, n_sel, astat
     integer(int64) :: ws_bytes
 
@@ -984,7 +1198,10 @@ contains
     q_dim   = hp%n_heads * hp%d_head
     kv_dim  = hp%n_kv_heads * hp%d_head
     n_pairs = hp%n_rot / 2
+    q_out   = q_dim
+    if (hp%gated_attention) q_out = 2 * q_dim
     max_in  = max(hp%n_embd, max(max(hp%n_ff, hp%n_ff_exp), q_dim))
+    if (hp%n_recurrent > 0) max_in = max(max_in, hp%delta%d * hp%delta%heads)
     max_q8_blocks = max(1, (max_in + FT_QK8_0 - 1) / FT_QK8_0)
     max_qk_blocks = max(1, (max_in + FT_QK_K - 1) / FT_QK_K)
 
@@ -992,7 +1209,7 @@ contains
     n_exp = max(1, hp%n_experts)
     n_sel = max(1, hp%n_experts_used)
     allocate (ws%x(hp%n_embd), ws%xb(hp%n_embd), ws%xb2(hp%n_embd), &
-              ws%q(q_dim), ws%k(kv_dim), ws%v(kv_dim), ws%att_out(q_dim), &
+              ws%q(q_out), ws%k(kv_dim), ws%v(kv_dim), ws%att_out(q_dim), &
               ws%hb(n_ff), ws%hb2(n_ff), ws%hb_out(n_ff), ws%logits(hp%n_vocab), &
               ws%rope_cs(n_pairs), ws%rope_sn(n_pairs), &
               ws%att_scores(ctx_len), ws%att_probs(ctx_len), &
@@ -1005,10 +1222,18 @@ contains
               ws%moe_x_q8_sc(max_q8_blocks), ws%moe_x_q8_q(max_q8_blocks * FT_QK8_0), &
               ws%moe_x_qk_sc(max_qk_blocks), ws%moe_x_qk_q(max_qk_blocks * FT_QK_K), &
               ws%moe_x_qk_bs(max_qk_blocks * 16), stat=astat)
+    if (astat == 0 .and. hp%gated_attention) allocate (ws%gate(q_dim), stat=astat)
     if (astat /= 0) then
       call ft_workspace_free(ws)
       status = ft_status_err(FT_ERR_LIMIT, "not enough memory for the inference workspace")
       return
+    end if
+    if (hp%n_recurrent > 0) then
+      call ft_delta_work_init(ws%delta, hp%delta, 1, status)
+      if (.not. ft_is_ok(status)) then
+        call ft_workspace_free(ws)
+        return
+      end if
     end if
 
     ws%n_embd  = hp%n_embd
@@ -1033,7 +1258,9 @@ contains
     if (allocated(ws%q)) deallocate (ws%q)
     if (allocated(ws%k)) deallocate (ws%k)
     if (allocated(ws%v)) deallocate (ws%v)
+    if (allocated(ws%gate)) deallocate (ws%gate)
     if (allocated(ws%att_out)) deallocate (ws%att_out)
+    ws%delta = ft_delta_work_t()
     if (allocated(ws%hb)) deallocate (ws%hb)
     if (allocated(ws%hb2)) deallocate (ws%hb2)
     if (allocated(ws%hb_out)) deallocate (ws%hb_out)
@@ -1216,8 +1443,7 @@ contains
       status = ft_status_err(FT_ERR_UNSUPPORTED, "1D norm tensor must be F32: " // name)
       return
     end if
-    if (info%tensors(tidx)%n_dims /= 1_int32 .or. &
-        info%tensors(tidx)%dims(1) /= int(n0, int64)) then
+    if (any(info%tensors(tidx)%dims /= [int(n0, int64), 1_int64, 1_int64, 1_int64])) then
       status = ft_status_err(FT_ERR_FORMAT, "unexpected 1D shape for tensor: " // name)
       return
     end if
@@ -1241,9 +1467,8 @@ contains
       status = ft_status_err(FT_ERR_FORMAT, "missing required tensor: " // name)
       return
     end if
-    if (info%tensors(tidx)%n_dims /= 2_int32 .or. &
-        info%tensors(tidx)%dims(1) /= int(n0, int64) .or. &
-        info%tensors(tidx)%dims(2) /= int(n1, int64)) then
+    ! Some converters write trailing dimensions of 1, such as [n0, n1, 1, 1].
+    if (any(info%tensors(tidx)%dims /= [int(n0, int64), int(n1, int64), 1_int64, 1_int64])) then
       status = ft_status_err(FT_ERR_FORMAT, "unexpected 2D shape for tensor: " // name)
       return
     end if
@@ -1344,10 +1569,7 @@ contains
       status = ft_status_err(FT_ERR_FORMAT, "missing required 3D MoE tensor: " // name)
       return
     end if
-    if (info%tensors(tidx)%n_dims /= 3_int32 .or. &
-        info%tensors(tidx)%dims(1) /= int(n0, int64) .or. &
-        info%tensors(tidx)%dims(2) /= int(n1, int64) .or. &
-        info%tensors(tidx)%dims(3) /= int(n_exp, int64)) then
+    if (any(info%tensors(tidx)%dims /= [int(n0, int64), int(n1, int64), int(n_exp, int64), 1_int64])) then
       status = ft_status_err(FT_ERR_FORMAT, "unexpected 3D shape for MoE tensor: " // name)
       return
     end if

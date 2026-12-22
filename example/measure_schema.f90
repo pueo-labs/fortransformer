@@ -44,7 +44,7 @@ program measure_schema
   end if
   call ft_schema_compile(schema_text, schema, st); call need()
   call ft_model_load(path, model, st); call need()
-  call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, 512, st); call need()
+  call ft_model_cache_init(model, kv, 512, st); call need()
   call ft_workspace_init(ws, model%hp, st, 512); call need()
   sp = ft_sampler_default()
   sp%temperature = 0.0

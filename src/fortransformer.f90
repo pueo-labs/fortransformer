@@ -63,6 +63,7 @@ module fortransformer
   use ft_bpe, only: ft_bpe_byte_to_cp, ft_bpe_cp_to_byte, ft_bpe_encode_bytes, &
                     ft_bpe_decode_utf8, ft_bpe_pretokenize
   use ft_tokenizer, only: ft_tokenizer_t, ft_detok_stream_t, &
+                          FT_THINK_NONE, FT_THINK_OPEN, FT_THINK_CLOSED, &
                           ft_tokenizer_load_gguf, ft_tokenizer_free, &
                           ft_tokenizer_lookup, ft_tokenizer_is_eog, &
                           ft_tokenizer_token_text, ft_tokenizer_token_bytes, &
@@ -70,15 +71,17 @@ module fortransformer
                           ft_detok_stream_init, ft_detok_stream_push, &
                           ft_detok_stream_flush
   use ft_chat, only: FT_CHAT_AUTO, FT_CHAT_CHATML, FT_CHAT_LLAMA3, ft_chat_msg_t, &
-                     ft_chat_detect_template, ft_chat_format_tokens
+                     ft_chat_detect_template, ft_chat_format_tokens, &
+                     ft_chat_opens_reasoning, ft_chat_drop_reasoning
   use ft_kv_cache, only: FT_KV_F32, FT_KV_F16, FT_KV_Q8_0, FT_KV_Q8_BLK, &
                          ft_kv_cache_t, ft_kv_cache_init, &
                          ft_kv_cache_reset, ft_kv_cache_free, ft_kv_cache_store, &
-                         ft_kv_cache_bytes, ft_kv_cache_save, ft_kv_cache_load, &
+                         ft_kv_cache_mark, ft_kv_cache_rewind, ft_kv_cache_bytes, ft_kv_cache_save, ft_kv_cache_load, &
                          ft_kv_radix_key, ft_kv_radix_save, ft_kv_radix_load_longest
   use ft_model, only: ft_hparams_t, ft_weight_2d_t, ft_layer_t, ft_model_t, &
                       ft_workspace_t, ft_model_load, ft_model_load_f32, &
-                      ft_model_free, ft_workspace_init, ft_workspace_free, ft_workspace_bytes
+                      ft_model_free, ft_workspace_init, ft_workspace_free, ft_workspace_bytes, &
+                      ft_model_cache_init, ft_model_cache_bytes
   use ft_memory, only: ft_memory_plan_t, ft_memory_plan, ft_prefill_bytes
   use ft_lora, only: ft_lora_load, ft_lora_free, ft_lora_state_id
   use ft_experts, only: ft_expert_cache_t, ft_expert_cache_init, ft_expert_cache_free, &
@@ -173,6 +176,7 @@ module fortransformer
             ft_receipt_write, ft_receipt_read, ft_receipt_compare, ft_receipt_flags, &
             FT_RECEIPT_SAME_BITS, FT_RECEIPT_SAME_TOKENS, FT_RECEIPT_DIFFERENT
   public :: ft_memory_plan_t, ft_memory_plan, ft_prefill_bytes, ft_workspace_bytes
+  public :: ft_model_cache_init, ft_model_cache_bytes
   public :: ft_lora_load, ft_lora_free, ft_lora_state_id
   public :: ft_expert_cache_t, ft_expert_cache_init, ft_expert_cache_free, ft_expert_cache_min_bytes
   public :: ft_utf8_valid, ft_display_text, ft_terminal_text
@@ -224,17 +228,19 @@ module fortransformer
   public :: ft_utf8_decode_strict, ft_utf8_incomplete_tail
   public :: ft_bpe_byte_to_cp, ft_bpe_cp_to_byte, ft_bpe_encode_bytes, &
             ft_bpe_decode_utf8, ft_bpe_pretokenize
+  public :: FT_THINK_NONE, FT_THINK_OPEN, FT_THINK_CLOSED
   public :: ft_tokenizer_t, ft_detok_stream_t, ft_tokenizer_load_gguf, &
             ft_tokenizer_free, ft_tokenizer_lookup, ft_tokenizer_is_eog, &
             ft_tokenizer_token_text, ft_tokenizer_token_bytes, &
             ft_tokenizer_encode, ft_tokenizer_detokenize, &
             ft_detok_stream_init, ft_detok_stream_push, ft_detok_stream_flush
   public :: FT_CHAT_AUTO, FT_CHAT_CHATML, FT_CHAT_LLAMA3, ft_chat_msg_t, &
-            ft_chat_detect_template, ft_chat_format_tokens
+            ft_chat_detect_template, ft_chat_format_tokens, &
+            ft_chat_opens_reasoning, ft_chat_drop_reasoning
   public :: FT_KV_F32, FT_KV_F16, FT_KV_Q8_0, FT_KV_Q8_BLK, &
             ft_kv_cache_t, ft_kv_cache_init, &
             ft_kv_cache_reset, ft_kv_cache_free, ft_kv_cache_store, &
-            ft_kv_cache_bytes, ft_kv_cache_save, ft_kv_cache_load, &
+            ft_kv_cache_mark, ft_kv_cache_rewind, ft_kv_cache_bytes, ft_kv_cache_save, ft_kv_cache_load, &
             ft_kv_radix_key, ft_kv_radix_save, ft_kv_radix_load_longest
   public :: ft_hparams_t, ft_weight_2d_t, ft_layer_t, ft_model_t, ft_workspace_t, &
             ft_model_load, ft_model_load_f32, ft_model_free, ft_workspace_init, &

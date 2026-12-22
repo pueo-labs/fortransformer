@@ -5,12 +5,14 @@ module ft_chat
   use ft_kinds, only: int32
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
                        FT_ERR_FORMAT, FT_ERR_UNSUPPORTED, FT_ERR_INVALID_ARG
-  use ft_tokenizer, only: ft_tokenizer_t, ft_tokenizer_lookup, ft_tokenizer_encode
+  use ft_tokenizer, only: ft_tokenizer_t, ft_tokenizer_lookup, ft_tokenizer_encode, &
+    FT_THINK_OPEN, FT_THINK_CLOSED
   implicit none
   private
 
   public :: FT_CHAT_AUTO, FT_CHAT_CHATML, FT_CHAT_LLAMA3
   public :: ft_chat_msg_t, ft_chat_detect_template, ft_chat_format_tokens
+  public :: ft_chat_opens_reasoning, ft_chat_drop_reasoning
 
   integer(int32), parameter :: FT_CHAT_AUTO   = 0_int32
   integer(int32), parameter :: FT_CHAT_CHATML = 1_int32
@@ -68,6 +70,40 @@ contains
     end if
   end function ft_chat_detect_template
 
+  !> True when ft_chat_format_tokens ends the prompt inside an open <think> block.
+  pure logical function ft_chat_opens_reasoning(tok, template_id, no_think) result(opens)
+    type(ft_tokenizer_t), intent(in) :: tok
+    integer(int32), intent(in) :: template_id
+    logical, intent(in) :: no_think
+    integer(int32) :: tpl
+
+    tpl = template_id
+    if (tpl == FT_CHAT_AUTO) tpl = ft_chat_detect_template(tok)
+    opens = .false.
+    if (tpl /= FT_CHAT_CHATML .or. no_think .or. tok%think /= FT_THINK_OPEN) return
+    opens = ft_tokenizer_lookup(tok, "<think>") >= 0_int32
+  end function ft_chat_opens_reasoning
+
+  !> The answer in a reply that begins with a <think> block, which chat
+  !> templates leave out of earlier turns. Empty when the block never ends.
+  pure function ft_chat_drop_reasoning(reply) result(answer)
+    character(len=*), intent(in) :: reply
+    character(len=:), allocatable :: answer
+    character(len=*), parameter :: BLANK = " " // achar(9) // achar(10) // achar(13)
+    integer :: first, last
+
+    answer = reply
+    first = verify(reply, BLANK)
+    if (first == 0) return
+    if (index(reply(first:), "<think>") /= 1) return
+    answer = ""
+    last = index(reply, "</think>")
+    if (last == 0) return
+    last = last + len("</think>")
+    first = verify(reply(last:), BLANK)
+    if (first > 0) answer = reply(last + first - 1:)
+  end function ft_chat_drop_reasoning
+
   !> Assemble exact prompt token IDs for single-turn or multi-turn chat inputs.
   subroutine ft_chat_format_tokens(tok, template_id, messages, add_gen_prompt, ids, status, no_think)
     type(ft_tokenizer_t), intent(in) :: tok
@@ -98,8 +134,8 @@ contains
         return
       end if
     end if
-    do_no_think = .false.
-    if (present(no_think)) do_no_think = no_think
+    do_no_think = tok%think == FT_THINK_CLOSED
+    if (present(no_think)) do_no_think = do_no_think .or. no_think
 
     n = 0
     cap = 64
@@ -160,6 +196,10 @@ contains
             call ft_tokenizer_encode(tok, LF // LF, .false., .false., part, status)
             if (ft_is_ok(status)) call append_ids(buf, n, cap, part)
           end if
+        else if (ft_chat_opens_reasoning(tok, tpl, do_no_think)) then
+          call append_id(buf, n, cap, ft_tokenizer_lookup(tok, "<think>"))
+          call ft_tokenizer_encode(tok, LF, .false., .false., part, status)
+          if (ft_is_ok(status)) call append_ids(buf, n, cap, part)
         end if
       end if
 

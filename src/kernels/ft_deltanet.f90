@@ -15,6 +15,8 @@ module ft_deltanet
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, &
                        FT_ERR_INVALID_ARG, FT_ERR_LIMIT
   use ft_bytes, only: ft_safe_mul_i64
+  use ft_math_portable, only: ft_exp_portable, ft_ln_portable, ft_silu_portable
+  use ft_kernels_ref, only: ft_silu_f32_ref, ft_rmsnorm_f32_ref
   implicit none
   private
 
@@ -22,7 +24,10 @@ module ft_deltanet
   public :: ft_deltanet_state_init, ft_deltanet_state_reset, &
             ft_deltanet_state_free, ft_deltanet_state_bytes
   public :: ft_conv1d_causal_step, ft_l2_norm_heads_ref
-  public :: ft_deltanet_step_ref, ft_deltanet_step_dc, ft_deltanet_chunk_ref
+  public :: ft_deltanet_step_ref, ft_deltanet_step_dc, ft_deltanet_chunk_ref, ft_deltanet_chunk_dc
+  public :: ft_delta_shape_t, ft_delta_work_t, ft_delta_mix, ft_delta_work_init, ft_delta_work_bytes, ft_sigmoid
+
+  integer, parameter :: VALUE_LANES = 32 !! rows of one head's state updated together
 
   !> Constant-memory recurrent state for one Gated DeltaNet layer.
   !> Layout: state(d_v, d_k, n_heads) with d_v contiguous for stride-1 updates.
@@ -36,6 +41,22 @@ module ft_deltanet
     real(real32), allocatable :: s(:, :, :)
     real(real32), allocatable :: conv_buf(:, :)
   end type ft_deltanet_state_t
+
+  !> Sizes of one linear attention layer as used by Qwen3.5.
+  type :: ft_delta_shape_t
+    integer :: d = 0         ! width of one head
+    integer :: key_heads = 0
+    integer :: heads = 0     ! value heads, a multiple of key_heads
+    integer :: kernel = 0    ! convolution length in tokens
+  end type ft_delta_shape_t
+
+  !> Projections of a block of tokens going in, the mixed values coming out, and
+  !> scratch. Tokens are the last dimension.
+  type :: ft_delta_work_t
+    integer :: tokens = 0
+    real(real32), allocatable :: qkv(:, :), z(:, :), alpha(:, :), beta(:, :), y(:, :)
+    real(real32), allocatable :: past(:, :), act(:), q(:, :), k(:, :), v(:, :)
+  end type ft_delta_work_t
 
 contains
 
@@ -273,5 +294,237 @@ contains
                                 n_heads, d_k, d_v)
     end do
   end subroutine ft_deltanet_chunk_ref
+
+  !> As ft_deltanet_chunk_ref, bit for bit. Heads run in parallel, and each takes
+  !> its rows in vectors: rows never mix, so no sum is reordered.
+  pure subroutine ft_deltanet_chunk_dc(out_seq, s_state, q_seq, k_seq, v_seq, &
+                                       alpha_seq, beta_seq, n_tok, n_heads, d_k, d_v)
+    real(real32), contiguous, intent(out) :: out_seq(:, :)
+    real(real32), contiguous, intent(inout) :: s_state(:, :, :)
+    real(real32), contiguous, intent(in) :: q_seq(:, :), k_seq(:, :), v_seq(:, :)
+    real(real32), contiguous, intent(in) :: alpha_seq(:, :), beta_seq(:, :)
+    integer, intent(in) :: n_tok, n_heads, d_k, d_v
+    integer :: h, i, j, t, base, n, q_off, v_off
+    real(real64) :: ah, bh, x, pred(VALUE_LANES), step(VALUE_LANES), acc(VALUE_LANES)
+
+    if (n_tok <= 0 .or. n_heads <= 0 .or. d_k <= 0 .or. d_v <= 0) return
+    do concurrent (h = 1:n_heads) default(none) &
+        shared(out_seq, s_state, q_seq, k_seq, v_seq, alpha_seq, beta_seq, n_tok, d_k, d_v) &
+        local(q_off, v_off, ah, bh, i, j, t, base, n, x, pred, step, acc)
+      q_off = (h - 1) * d_k
+      v_off = (h - 1) * d_v
+      do base = 0, d_v - 1, VALUE_LANES
+        n = min(VALUE_LANES, d_v - base)
+        do t = 1, n_tok
+          ah = real(alpha_seq(h, t), real64)
+          bh = real(beta_seq(h, t), real64)
+          if (.not. (abs(ah) <= huge(1.0_real64))) ah = 0.0_real64
+          if (.not. (abs(bh) <= huge(1.0_real64))) bh = 0.0_real64
+          do i = 1, n
+            pred(i) = 0.0_real64
+            acc(i) = 0.0_real64
+          end do
+          do j = 1, d_k
+            x = real(k_seq(q_off + j, t), real64)
+            do i = 1, n
+              pred(i) = pred(i) + (ah * real(s_state(base + i, j, h), real64)) * x
+            end do
+          end do
+          do i = 1, n
+            step(i) = bh * (real(v_seq(v_off + base + i, t), real64) - pred(i))
+          end do
+          do j = 1, d_k
+            x = real(k_seq(q_off + j, t), real64)
+            do i = 1, n
+              s_state(base + i, j, h) = real(ah * real(s_state(base + i, j, h), real64) + step(i) * x, real32)
+              acc(i) = acc(i) + real(s_state(base + i, j, h), real64) * real(q_seq(q_off + j, t), real64)
+            end do
+          end do
+          do i = 1, n
+            out_seq(v_off + base + i, t) = real(acc(i), real32)
+          end do
+        end do
+      end do
+    end do
+  end subroutine ft_deltanet_chunk_dc
+
+  !> Bytes ft_delta_work_init allocates.
+  pure integer(int64) function ft_delta_work_bytes(shape, tokens) result(n)
+    type(ft_delta_shape_t), intent(in) :: shape
+    integer, intent(in) :: tokens
+    integer(int64) :: channels, values
+
+    values = int(shape%d, int64) * int(shape%heads, int64)
+    channels = 2_int64 * int(shape%d, int64) * int(shape%key_heads, int64) + values
+    n = int(tokens, int64) * (2_int64 * channels + 5_int64 * values + 2_int64 * int(shape%heads, int64))
+    n = 4_int64 * (n + channels * int(shape%kernel, int64))
+  end function ft_delta_work_bytes
+
+  subroutine ft_delta_work_init(work, shape, tokens, status)
+    type(ft_delta_work_t), intent(out) :: work
+    type(ft_delta_shape_t), intent(in) :: shape
+    integer, intent(in) :: tokens
+    type(ft_status_t), intent(out) :: status
+    integer :: channels, values, astat
+
+    values = shape%d * shape%heads
+    channels = 2 * shape%d * shape%key_heads + values
+    allocate (work%qkv(channels, tokens), work%z(values, tokens), work%alpha(shape%heads, tokens), &
+              work%beta(shape%heads, tokens), work%y(values, tokens), work%past(channels, shape%kernel - 1 + tokens), &
+              work%act(channels), work%q(values, tokens), work%k(values, tokens), work%v(values, tokens), stat=astat)
+    if (astat /= 0) then
+      status = ft_status_err(FT_ERR_LIMIT, "not enough memory for linear attention scratch")
+      return
+    end if
+    work%tokens = tokens
+    status = ft_status_ok()
+  end subroutine ft_delta_work_init
+
+  !> Logistic function. With portable set it uses no library call, so the bits do
+  !> not depend on the compiler.
+  pure real(real32) function ft_sigmoid(x, portable) result(y)
+    real(real32), intent(in) :: x
+    logical, intent(in) :: portable
+
+    if (x < -87.0_real32) then
+      y = exp32(x, portable) ! 1 + exp(-x) would overflow
+    else
+      y = 1.0_real32 / (1.0_real32 + exp32(-x, portable))
+    end if
+  end function ft_sigmoid
+
+  !> exp for x at most 87.
+  pure real(real32) function exp32(x, portable) result(y)
+    real(real32), intent(in) :: x
+    logical, intent(in) :: portable
+
+    if (x < -87.0_real32) then
+      y = 0.0_real32
+    else if (portable) then
+      y = ft_exp_portable(x)
+    else
+      y = real(exp(real(x, real64)), real32)
+    end if
+  end function exp32
+
+  !> log(1 + exp(x)) without overflow, and with small results kept exact.
+  pure real(real32) function softplus(x, portable) result(y)
+    real(real32), intent(in) :: x
+    logical, intent(in) :: portable
+    real(real64) :: e, u, l
+
+    if (x > 20.0_real32) then
+      y = x
+      return
+    end if
+    e = real(exp32(x, portable), real64)
+    u = 1.0_real64 + e
+    if (u <= 1.0_real64) then
+      y = real(e, real32)
+      return
+    end if
+    if (portable) then
+      l = ft_ln_portable(u)
+    else
+      l = log(u)
+    end if
+    y = real(l * (e / (u - 1.0_real64)), real32)
+  end function softplus
+
+  !> Linear attention with a gated delta rule over the first nb tokens of work.
+  !> From llama.cpp b13043, build_layer_attn_linear in qwen35.cpp:
+  !>   [q, k, v] = silu(conv(qkv)), with q and k scaled to length one per head
+  !>   decay = exp(a * softplus(alpha + dt)),  rate = sigmoid(beta)
+  !>   S = decay S,  S = S + rate (v - S k) k',  y = S q / sqrt(d)
+  !>   y = rmsnorm(y) * silu(z)
+  !> hist holds the last kernel - 1 columns of qkv, oldest first. conv has the
+  !> channel first. Key heads repeat in turn over the value heads.
+  subroutine ft_delta_mix(work, nb, state, hist, conv, a, dt, norm, eps, shape, fast, portable)
+    type(ft_delta_work_t), intent(inout) :: work
+    integer, intent(in) :: nb
+    real(real32), contiguous, intent(inout) :: state(:, :, :), hist(:, :)
+    real(real32), contiguous, intent(in) :: conv(:, :), a(:), dt(:), norm(:)
+    real(real32), intent(in) :: eps
+    type(ft_delta_shape_t), intent(in) :: shape
+    logical, intent(in) :: fast, portable
+    integer :: channels, keys, d, t, m, c, h, src, dst
+    real(real32) :: scale, acc
+
+    d = shape%d
+    keys = d * shape%key_heads
+    channels = 2 * keys + d * shape%heads
+    scale = 1.0_real32 / sqrt(real(d, real32))
+    do m = 1, shape%kernel - 1
+      work%past(:, m) = hist(:, m)
+    end do
+    do t = 1, nb
+      work%past(:, shape%kernel - 1 + t) = work%qkv(:, t)
+    end do
+    do m = 1, shape%kernel - 1
+      hist(:, m) = work%past(:, nb + m)
+    end do
+
+    do t = 1, nb
+      do c = 1, channels
+        acc = 0.0_real32
+        do m = 1, shape%kernel
+          acc = acc + work%past(c, t + m - 1) * conv(c, m)
+        end do
+        work%act(c) = acc
+      end do
+      call silu(work%act, channels, portable)
+      call ft_l2_norm_heads_ref(work%act(1:2 * keys), 2 * shape%key_heads, d, eps)
+      do h = 1, shape%heads
+        dst = (h - 1) * d
+        src = mod(h - 1, shape%key_heads) * d
+        do c = 1, d
+          work%q(dst + c, t) = work%act(src + c) * scale
+          work%k(dst + c, t) = work%act(keys + src + c)
+          work%v(dst + c, t) = work%act(2 * keys + dst + c)
+        end do
+        work%alpha(h, t) = exp32(a(h) * softplus(work%alpha(h, t) + dt(h), portable), portable)
+        work%beta(h, t) = ft_sigmoid(work%beta(h, t), portable)
+      end do
+    end do
+
+    if (fast) then
+      call ft_deltanet_chunk_dc(work%y, state, work%q, work%k, work%v, work%alpha, work%beta, nb, shape%heads, d, d)
+    else
+      call ft_deltanet_chunk_ref(work%y, state, work%q, work%k, work%v, work%alpha, work%beta, nb, shape%heads, d, d)
+    end if
+
+    do t = 1, nb
+      call silu(work%z(:, t), d * shape%heads, portable)
+      do h = 1, shape%heads
+        dst = (h - 1) * d
+        call ft_rmsnorm_f32_ref(work%act(1:d), work%y(dst + 1:dst + d, t), norm, eps)
+        do c = 1, d
+          work%y(dst + c, t) = work%act(c) * work%z(dst + c, t)
+        end do
+      end do
+    end do
+  end subroutine ft_delta_mix
+
+  pure subroutine silu(x, n, portable)
+    real(real32), contiguous, intent(inout) :: x(:)
+    integer, intent(in) :: n
+    logical, intent(in) :: portable
+    real(real32) :: part(256)
+    integer :: i, first, m
+
+    do first = 0, n - 1, size(part)
+      m = min(size(part), n - first)
+      if (portable) then
+        do i = 1, m
+          part(i) = ft_silu_portable(x(first + i))
+        end do
+      else
+        call ft_silu_f32_ref(part, x(first + 1:first + m), m)
+      end if
+      do i = 1, m
+        x(first + i) = part(i)
+      end do
+    end do
+  end subroutine silu
 
 end module ft_deltanet

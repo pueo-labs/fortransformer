@@ -9,7 +9,7 @@ module ft_speculative
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use ft_kinds, only: int32, int64, real32, real64
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
-                       FT_ERR_INVALID_ARG, FT_ERR_LIMIT
+                       FT_ERR_INVALID_ARG, FT_ERR_LIMIT, FT_ERR_UNSUPPORTED
   use ft_kernels_ref, only: ft_argmax_f32_ref
   use ft_kv_cache, only: ft_kv_cache_t
   use ft_model, only: ft_model_t, ft_workspace_t
@@ -176,6 +176,11 @@ contains
     end if
     if (target_m%hp%n_vocab /= draft_m%hp%n_vocab) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "target and draft models must share the same vocab size")
+      return
+    end if
+    if (target_m%hp%n_recurrent > 0 .or. draft_m%hp%n_recurrent > 0) then
+      status = ft_status_err(FT_ERR_UNSUPPORTED, "guessing ahead needs a model that can go back, " // &
+                             "and linear attention layers cannot")
       return
     end if
     n_p = size(prompt_ids)
@@ -482,6 +487,11 @@ contains
     do_det = .false.; if (present(deterministic)) do_det = deterministic
     do_cb  = present(on_token)
 
+    if (model%hp%n_recurrent > 0) then
+      status = ft_status_err(FT_ERR_UNSUPPORTED, "guessing ahead needs a model that can go back, " // &
+                             "and linear attention layers cannot")
+      return
+    end if
     n_p = size(prompt_ids)
     n_v = model%hp%n_vocab
     ng  = max(1, min(8, ngram_n))

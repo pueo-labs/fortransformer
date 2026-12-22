@@ -47,7 +47,7 @@ Every wave from 3 onward is checked up the same ladder, in this order. Comparing
 
 ## Completed waves
 
-Waves 0 through 58 are recorded in the [development history](CHANGELOG.md#development-history).
+Waves 0 through 59 are recorded in the [development history](CHANGELOG.md#development-history).
 
 ## Next waves
 
@@ -71,6 +71,6 @@ The planned waves are done. The open items below need hardware, outside users or
 ## Later, maybe
 
 - A Homebrew tap or Spack package, if someone wants to maintain one.
-- Full end-to-end hybrid linear-attention model loading once upstream GGUF metadata stabilizes for Gated DeltaNet / Per-Layer Embeddings.
+- Save and restore the state of linear attention models, and run their mixture-of-experts form (`qwen35moe`).
 
 *(Completed from this list: live token streaming with telemetry, per-layer logit-lens residual introspection in `probs --logit-lens`, the users' guide plus equation-to-kernel tour in [docs/guide.md](docs/guide.md), tagged GitHub Actions release binaries in `.github/workflows/release.yml`, Safetensors v1 stream inspector/reader in `src/format/ft_safetensors.f90`, and Gated DeltaNet recurrent attention kernels in `src/kernels/ft_deltanet.f90`.)*

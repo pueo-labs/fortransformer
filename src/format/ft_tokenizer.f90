@@ -30,6 +30,7 @@ module ft_tokenizer
   public :: ft_tokenizer_t, ft_detok_stream_t
   public :: ft_tokenizer_load_gguf, ft_tokenizer_free, ft_tokenizer_lookup
   public :: ft_tokenizer_is_eog
+  public :: FT_THINK_NONE, FT_THINK_OPEN, FT_THINK_CLOSED
   public :: ft_tokenizer_token_text, ft_tokenizer_token_bytes
   public :: ft_tokenizer_encode, ft_tokenizer_detokenize
   public :: ft_detok_stream_init, ft_detok_stream_push, ft_detok_stream_flush
@@ -51,6 +52,10 @@ module ft_tokenizer
   ! UTF-8 U+2581 LOWER ONE EIGHTH BLOCK: bytes 0xE2 0x96 0x81
   character(len=3), parameter :: SPM_SPACE = char(226) // char(150) // char(129)
 
+  ! What a chat template writes after the assistant's name when nothing is asked
+  ! for: no thinking marks, an open block to think in, or an empty closed one.
+  integer, parameter :: FT_THINK_NONE = 0, FT_THINK_OPEN = 1, FT_THINK_CLOSED = 2
+
   type :: ft_tokenizer_t
     logical :: loaded = .false.
     logical :: is_bpe = .false.
@@ -63,6 +68,7 @@ module ft_tokenizer
     logical :: add_bos_default = .true.
     logical :: add_eos_default = .false. ! the file asks for an end token, as embedding models do
     logical :: add_space_prefix = .true.
+    integer :: think = FT_THINK_NONE  ! how the file's chat template opens a reply
     character(len=:), allocatable :: model_name
     character(len=:), allocatable :: pre_name
     character(len=:), allocatable :: pool
@@ -118,6 +124,23 @@ contains
     end do
   end function ft_fnv1a_hash32
 
+  !> Read the thinking default from the end of a chat template, which adds the
+  !> opening of the reply. Only the two forms that write an open block count:
+  !> asked for by name, so that an empty block is the default, or written unless
+  !> refused.
+  pure integer function think_default(template) result(think)
+    character(len=*), intent(in) :: template
+    character(len=*), parameter :: OPEN_BLOCK = "'<think>\n'"
+    integer :: first
+
+    think = FT_THINK_NONE
+    first = index(template, "add_generation_prompt", back=.true.)
+    if (first == 0) return
+    if (index(template(first:), OPEN_BLOCK) == 0) return
+    think = FT_THINK_OPEN
+    if (index(template(first:), "enable_thinking is true") > 0) think = FT_THINK_CLOSED
+  end function think_default
+
   subroutine ft_tokenizer_free(tok)
     type(ft_tokenizer_t), intent(inout) :: tok
 
@@ -144,7 +167,7 @@ contains
     type(ft_gguf_info_t), intent(in) :: info
     type(ft_tokenizer_t), intent(out) :: tok
     type(ft_status_t), intent(out) :: status
-    character(len=:), allocatable :: mname, pre_s, mpool
+    character(len=:), allocatable :: mname, pre_s, mpool, template
     integer(int64), allocatable :: moffs(:)
     integer(int64) :: vcount, mcount, ival, i, cap, n_spec, j
     integer(int32) :: bval
@@ -271,6 +294,8 @@ contains
       tok%unk_id = 0_int32
     end if
 
+    call ft_gguf_get_string(info, "tokenizer.chat_template", template, found)
+    if (found) tok%think = think_default(template)
     call ft_gguf_get_bool(info, "tokenizer.ggml.add_eos_token", bflag, found)
     if (found) tok%add_eos_default = bflag
     call ft_gguf_get_bool(info, "tokenizer.ggml.add_bos_token", bflag, found)
@@ -973,7 +998,10 @@ contains
       is_control_name = .true.
     case default
       is_control_name = name == "<" // BAR // "end" // LOW // "of" // LOW // "sentence" // BAR // ">" .or. &
-        name == "<" // BAR // "begin" // LOW // "of" // LOW // "sentence" // BAR // ">"
+        name == "<" // BAR // "begin" // LOW // "of" // LOW // "sentence" // BAR // ">" .or. &
+        name == "<" // BAR // "fim" // LOW // "begin" // BAR // ">" .or. &
+        name == "<" // BAR // "fim" // LOW // "hole" // BAR // ">" .or. &
+        name == "<" // BAR // "fim" // LOW // "end" // BAR // ">"
     end select
   end function is_control_name
 

@@ -11,7 +11,7 @@ module ft_constrained
   use ft_kinds, only: int32, int64, real32, real64
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
                        FT_ERR_INVALID_ARG, FT_ERR_FORMAT, FT_ERR_LIMIT
-  use ft_kv_cache, only: ft_kv_cache_t
+  use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_mark, ft_kv_cache_rewind
   use ft_model, only: ft_model_t, ft_workspace_t
   use ft_forward, only: ft_gen_stats_t, ft_prefill_ref, ft_forward_token_ref
   use ft_sampler, only: ft_sampler_params_t, ft_sample_next_token
@@ -352,7 +352,7 @@ contains
     type(ft_choice_result_t), intent(out) :: res
     type(ft_status_t), intent(out) :: status
     logical, intent(in), optional :: use_opt, use_par, deterministic
-    integer :: nc, c, n_p, t, n_c, best_c, v_sz
+    integer :: nc, c, n_p, t, n_c, best_c, v_sz, kept
     integer(int32), allocatable :: c_ids(:)
     real(real32), allocatable :: base_logits(:)
     real(real64), allocatable :: logps(:)
@@ -373,6 +373,7 @@ contains
 
     allocate (base_logits(v_sz), logps(nc))
     base_logits = ws%logits(1:v_sz)
+    call ft_kv_cache_mark(kv)
 
     do c = 1, nc
       call ft_tokenizer_encode(model%tok, trim(choices(c)), .false., .false., c_ids, status)
@@ -401,7 +402,7 @@ contains
 
       ! Score first choice token from cached prompt logits
       lp = log_softmax_at(base_logits, v_sz, c_ids(1))
-      kv%n_used = n_p
+      call ft_kv_cache_rewind(kv, n_p, kept)
 
       ! Score remaining choice tokens (if multi-token choice) via exact teacher forcing
       do t = 1, n_c - 1

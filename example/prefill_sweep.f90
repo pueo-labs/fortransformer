@@ -2,7 +2,7 @@
 program prefill_sweep
   use iso_fortran_env, only: int8,int16,int32,int64,real32,real64,output_unit
   use fortransformer, only: ft_status_t,ft_is_ok,ft_model_t,ft_model_load,ft_workspace_t,ft_workspace_init, &
-    ft_kv_cache_t,ft_kv_cache_init,ft_kv_cache_reset,ft_prefill_ref,ft_sha256_file
+    ft_kv_cache_t,ft_model_cache_init,ft_kv_cache_reset,ft_prefill_ref,ft_sha256_file
   use ft_gguf, only: GGML_TYPE_Q8_0,GGML_TYPE_Q4_K
   use ft_quant_ref, only: ft_quantize_q8_0_ref
   use ft_kernels_par, only: ft_matmul_q8_0_dc,ft_matmul_q4_k_dc, ft_quantize_q8_k_wide
@@ -29,7 +29,7 @@ program prefill_sweep
   call ft_model_load(trim(file),m,st)
   call check()
   if (m%hp%n_experts/=0 .or. m%hp%n_ctx<size(ids)) error stop "need dense model with context >=67"
-  call ft_kv_cache_init(kv,m%hp%n_layers,m%hp%n_kv_heads,m%hp%d_head,size(ids),st)
+  call ft_model_cache_init(m, kv, size(ids),st)
   call check()
   call ft_workspace_init(ws,m%hp,st,size(ids))
   call check()

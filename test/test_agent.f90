@@ -98,6 +98,12 @@ contains
     if (.not. ok .or. index(out, "tokens") <= 0) error stop "FAIL: token_count tool"
 
     ! Path traversal guard in read_file must reject ".."
+    call ft_parse_tool_call('<think>I could send <tool_call>{"name":"env_info"}</tool_call>, but no.</think>' // &
+      '<tool_call>{"name":"token_count","arguments":{"text":"a"}}</tool_call>', tc, found)
+    if (.not. found .or. tc%name /= "token_count") error stop "FAIL: a call in a thought was taken"
+    call ft_parse_tool_call('<think>Maybe <tool_call>{"name":"env_info"}</tool_call></think>42', tc, found)
+    if (found) error stop "FAIL: a call that was only a thought was taken"
+
     call ft_parse_tool_call( &
       '<tool_call>{"name":"read_file","arguments":{"path":"../secret.txt"}}</tool_call>', tc, found)
     call ft_agent_exec_tool(tc, ctx, m%tok, out, ok)

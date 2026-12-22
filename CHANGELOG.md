@@ -4,6 +4,11 @@
 
 Everyday use is faster and clearer.
 
+- Run [Qwen3.5 text models](docs/guide.md#linear-attention-models), which use linear attention in three of four layers.
+- Open a chat reply as the file's own template does, with or without a block to think in.
+- `chat` leaves the reasoning of earlier replies out of the next prompt, as the models' templates do. `/save` still writes it.
+- `agent` no longer runs a tool call that appears inside a finished `<think>` block.
+- Load tensors whose shape ends in ones, such as `[1024, 2048, 1, 1]`.
 - Every command now uses the parallel path by default. Only `ask` and `chat` did, and the `agent` line of the quickstart took minutes. Choose with `--par`, `--opt` or `--ref`, which every model command now accepts. `run --receipt` keeps the reference path unless you choose one.
 - `embed --json` prints every value and `probs --json` the distribution, with `--logit-lens` too.
 - `agent` and `team` report each step on standard error. `--quiet` turns that off.
@@ -538,6 +543,12 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - Decode Q4_K coefficients once, group experts per tile and share cache rows between query heads. Bits stay the same.
 - Plan session memory and return a status when an allocation fails.
 - Test with threaded Flang and with address and undefined behavior checks on every change. Compile for NVIDIA GPUs when source files change.
+
+## Wave 59. Linear attention
+
+- Load the Qwen3.5 layout, with gated linear attention in most layers and gated full attention in the rest.
+- Keep one bounded state for each linear layer, and compare prompts processed in tiles with single tokens bit for bit on four paths.
+- Refuse saved states, drafts and layouts that the state cannot support.
 
 ## Wave 58. A better first hour
 

@@ -8,9 +8,10 @@ module ft_memory
   use ft_quant_ref, only: FT_QK8_0
   use ft_kquants_ref, only: FT_QK_K
   use ft_kernels_par, only: FT_PREFILL_TBLK
-  use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_bytes, FT_KV_F32, FT_KV_F16, FT_KV_Q8_0
+  use ft_deltanet, only: ft_delta_work_bytes
+  use ft_kv_cache, only: FT_KV_F32, FT_KV_F16, FT_KV_Q8_0
   use ft_experts, only: ft_expert_cache_min_bytes, ft_expert_cache_max_bytes
-  use ft_model, only: ft_hparams_t, ft_model_t, ft_workspace_bytes
+  use ft_model, only: ft_hparams_t, ft_model_t, ft_workspace_bytes, ft_model_cache_bytes
   implicit none
   private
 
@@ -46,6 +47,7 @@ contains
     q = int(hp%n_heads, int64) * int(hp%d_head, int64)
     kv = int(hp%n_kv_heads, int64) * int(hp%d_head, int64)
     dim = max(d, f, q)
+    if (hp%n_recurrent > 0) dim = max(dim, int(hp%delta%d, int64) * int(hp%delta%heads, int64))
     per_col = 4_int64 * (3_int64 * d + 2_int64 * q + 2_int64 * kv + 3_int64 * f + &
                          2_int64 * int(max(1, hp%n_rot / 2), int64))
     per_col = per_col + 3_int64 * dim + 4_int64 * blocks(dim, FT_QK8_0) + 68_int64 * blocks(dim, FT_QK_K)
@@ -61,11 +63,14 @@ contains
     if (present(all_logits)) then
       if (all_logits) per_col = per_col + 4_int64 * int(hp%n_vocab, int64)
     end if
+    if (hp%gated_attention) per_col = per_col + 12_int64 * q
     ! A K-quant kernel turns scales and group sums around, 36 bytes a block, for
     ! tokens rounded up to 8.
     dim = max(d, f, q)
     if (hp%n_experts > 0) dim = max(dim, int(hp%n_ff_exp, int64))
+    if (hp%n_recurrent > 0) dim = max(dim, int(hp%delta%d, int64) * int(hp%delta%heads, int64))
     nbytes = tile * per_col + 8_int64 * ((tile + 7_int64) / 8_int64) * 36_int64 * blocks(dim, FT_QK_K)
+    if (hp%n_recurrent > 0) nbytes = nbytes + ft_delta_work_bytes(hp%delta, int(tile))
   end function ft_prefill_bytes
 
   pure integer(int64) function blocks(n, width) result(count)
@@ -88,7 +93,6 @@ contains
     integer(int64), intent(in), optional :: budget
     logical, intent(in), optional :: all_logits
     integer(int64), intent(in), optional :: expert_cache
-    type(ft_kv_cache_t) :: shape
     integer :: prompt
 
     prompt = n_ctx
@@ -101,12 +105,7 @@ contains
       status = ft_status_err(FT_ERR_INVALID_ARG, "memory plan needs a model header, valid context and prompt")
       return
     end if
-    shape%kv_type = kv_type
-    shape%n_layers = model%hp%n_layers
-    shape%n_kv_heads = model%hp%n_kv_heads
-    shape%d_h = model%hp%d_head
-    shape%n_ctx = n_ctx
-    plan%kv = ft_kv_cache_bytes(shape)
+    plan%kv = ft_model_cache_bytes(model%hp, n_ctx, kv_type)
     plan%weights = model%weight_bytes + model%lora_bytes
     if (present(expert_cache)) then
       if (expert_cache < 0_int64 .or. model%expert_bytes <= 0_int64) then

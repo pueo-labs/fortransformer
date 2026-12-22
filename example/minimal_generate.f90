@@ -8,7 +8,7 @@ program minimal_generate
   use fortransformer, only: int32, ft_status_t, ft_is_ok, ft_status_name, &
                             ft_model_t, ft_kv_cache_t, ft_workspace_t, &
                             ft_model_load, ft_model_free, &
-                            ft_kv_cache_init, ft_kv_cache_free, &
+                            ft_model_cache_init, ft_kv_cache_free, &
                             ft_workspace_init, ft_workspace_free, &
                             ft_tokenizer_encode, ft_tokenizer_detokenize, &
                             ft_generate_greedy_ref
@@ -44,7 +44,7 @@ program minimal_generate
   if (.not. ft_is_ok(st)) call fail(st)
 
   ctx_cap = min(512, model%hp%n_ctx)
-  call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, ctx_cap, st)
+  call ft_model_cache_init(model, kv, ctx_cap, st)
   if (.not. ft_is_ok(st)) call fail(st)
   call ft_workspace_init(ws, model%hp, st, ctx_cap)
   if (.not. ft_is_ok(st)) call fail(st)

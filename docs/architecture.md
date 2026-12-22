@@ -139,6 +139,7 @@ To satisfy Issue [#12](https://github.com/pueo-labs/fortransformer/issues/12) (a
 
 - **Lifecycle and KV cache:**
   - `ft_model_load(path, model, status)` and `ft_model_free(model)`: bounded persistent-stream load of a single or multi-shard GGUF model (dense or Sparse MoE).
+  - `ft_model_cache_init` makes the right cache for any model, with `ft_kv_cache_mark` and `ft_kv_cache_rewind` to return to an earlier token. Continue from the count that `ft_kv_cache_rewind` returns. A model with linear attention can only return to a mark or to the start.
   - `ft_kv_cache_init`, `ft_kv_cache_reset`, `ft_kv_cache_free`, `ft_kv_cache_bytes`, `ft_kv_cache_save`, `ft_kv_cache_load` (`FT_KV_F32`, `FT_KV_F16`, `FT_KV_Q8_0`), and `ft_kv_radix_key` / `ft_kv_radix_save` / `ft_kv_radix_load_longest`.
   - `ft_workspace_init(ws, hp, status, max_ctx)` and `ft_workspace_free(ws)`: single-shot allocation of all decode scratch buffers.
 - **Format, cryptography, scientific tools, and terminal UI:**

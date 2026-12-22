@@ -26,7 +26,7 @@ program chat_reply
   use, intrinsic :: iso_fortran_env, only: error_unit
   use fortransformer, only: int32, int64, ft_status_t, ft_is_ok, FT_CHAT_AUTO, ft_chat_msg_t, &
                             ft_chat_format_tokens, ft_model_t, ft_model_load, ft_kv_cache_t, &
-                            ft_kv_cache_init, ft_workspace_t, ft_workspace_init, ft_rng_t, &
+                            ft_model_cache_init, ft_workspace_t, ft_workspace_init, ft_rng_t, &
                             ft_rng_seed, ft_sampler_default, ft_generate_sampled_ref
   use ft_chat_reply_print, only: print_piece
   implicit none
@@ -48,7 +48,7 @@ program chat_reply
   call ft_model_load(trim(path), model, status)
   call check()
   context = min(model%hp%n_ctx, 4096)
-  call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, context, status)
+  call ft_model_cache_init(model, kv, context, status)
   call check()
   call ft_workspace_init(ws, model%hp, status, context)
   call check()

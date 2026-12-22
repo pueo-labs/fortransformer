@@ -33,11 +33,12 @@ program main
                             ft_gguf_free, ft_gguf_split_free, &
                             ft_st_info_t, ft_safetensors_inspect, &
                             ft_safetensors_free, ft_safetensors_print_info, ft_tokenizer_t, &
+                            FT_THINK_OPEN, FT_THINK_CLOSED, &
                             ft_tokenizer_load_gguf, ft_tokenizer_free, &
                             ft_tokenizer_token_text, ft_tokenizer_token_bytes, ft_tokenizer_encode, &
                             ft_tokenizer_detokenize, FT_CHAT_AUTO, FT_CHAT_CHATML, &
                             FT_CHAT_LLAMA3, ft_chat_msg_t, ft_chat_detect_template, &
-                            ft_chat_format_tokens, &
+                            ft_chat_format_tokens, ft_chat_opens_reasoning, ft_chat_drop_reasoning, &
                             ft_model_t, ft_kv_cache_t, &
                             FT_KV_F32, FT_KV_F16, FT_KV_Q8_0, &
                             ft_workspace_t, ft_token_trace_t, ft_gen_stats_t, &
@@ -58,7 +59,7 @@ program main
                             ft_kg_print_summary, ft_kg_format_json, &
                             ft_a2a_agent_card_json, ft_a2a_serve_stdio, &
                             ft_pi_repl, &
-                            ft_model_load, ft_model_free, ft_kv_cache_init, &
+                            ft_model_load, ft_model_free, ft_model_cache_init, ft_kv_cache_rewind, &
                             ft_kv_cache_reset, ft_kv_cache_free, ft_kv_cache_bytes, &
                             ft_kv_cache_save, &
                             ft_kv_cache_load, ft_kv_radix_save, ft_kv_radix_load_longest, &
@@ -1115,6 +1116,8 @@ contains
     if (allocated(receipt_path) .and. model%hp%n_shards > 1) then
       call fail_usage("--receipt needs a single-file model", "run")
     end if
+    if (model%hp%n_recurrent > 0 .and. (has_save_kv .or. has_load_kv .or. has_kv_dir)) &
+      call fail_usage("linear attention has no saved state yet, so this model takes no KV file option", "run")
     if (yarn_scale_override > 1.0_real32) model%hp%yarn_scale = yarn_scale_override
     if (yarn_orig_override > 0) model%hp%yarn_orig_ctx = yarn_orig_override
 
@@ -1126,8 +1129,7 @@ contains
     kv_sha = kv_state_id(model, model_sha, yarn_scale_override, yarn_orig_override)
 
     run_ctx = context_size(ctx_cap, model%hp%n_ctx)
-    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, &
-                          model%hp%d_head, run_ctx, st, kv_type=kv_mode)
+    call ft_model_cache_init(model, kv, run_ctx, st, kv_type=kv_mode)
     if (.not. ft_is_ok(st)) then
       call ft_model_free(model); call fail_status(st)
     end if
@@ -1189,7 +1191,8 @@ contains
     end if
 
     ! A partial prefix hit invalidates all subsequent cached positions.
-    kv%n_used = start_p0
+    n_match = start_p0
+    call ft_kv_cache_rewind(kv, n_match, start_p0)
     allocate (delta_ids(size(prompt_ids) - start_p0))
     delta_ids = prompt_ids(start_p0 + 1:)
 
@@ -1481,8 +1484,7 @@ contains
 
     call ft_model_load(draft_path, draft_model, st)
     if (.not. ft_is_ok(st)) call fail_status(st)
-    call ft_kv_cache_init(draft_kv, draft_model%hp%n_layers, draft_model%hp%n_kv_heads, &
-                          draft_model%hp%d_head, min(run_ctx, draft_model%hp%n_ctx), st, kv_mode)
+    call ft_model_cache_init(draft_model, draft_kv, min(run_ctx, draft_model%hp%n_ctx), st, kv_mode)
     if (.not. ft_is_ok(st)) call fail_status(st)
     call ft_workspace_init(draft_ws, draft_model%hp, st, min(run_ctx, draft_model%hp%n_ctx))
     if (.not. ft_is_ok(st)) call fail_status(st)
@@ -1714,8 +1716,7 @@ contains
     call attach_lora(model, "ask", lora_path, lora_scale)
 
     run_ctx = context_size(ctx_cap, model%hp%n_ctx)
-    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, &
-                          model%hp%d_head, run_ctx, st, kv_type=kv_mode)
+    call ft_model_cache_init(model, kv, run_ctx, st, kv_type=kv_mode)
     if (.not. ft_is_ok(st)) then
       call ft_model_free(model); call fail_status(st)
     end if
@@ -1894,7 +1895,7 @@ contains
     type(ft_sampler_params_t) :: sp
     type(ft_rng_t) :: rng
     type(ft_gen_stats_t) :: gstats, last_stats
-    type(ft_chat_msg_t), allocatable :: history(:), tmp_h(:)
+    type(ft_chat_msg_t), allocatable :: history(:), tmp_h(:), sent(:)
     type(ft_status_t) :: st
     character(len=:), allocatable :: lora_path
     real(real32), allocatable :: lora_scale
@@ -2063,9 +2064,9 @@ contains
       chat_fmt = ft_chat_detect_template(model%tok)
       if (chat_fmt == 0) chat_fmt = FT_CHAT_CHATML
     end if
+    if (model%tok%think == FT_THINK_CLOSED) no_think = .true. ! the file's default, until /think on
     run_ctx = context_size(ctx_cap, model%hp%n_ctx)
-    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, &
-                          model%hp%d_head, run_ctx, st, kv_type=kv_mode)
+    call ft_model_cache_init(model, kv, run_ctx, st, kv_type=kv_mode)
     if (.not. ft_is_ok(st)) call fail_status(st)
     call ft_workspace_init(ws, model%hp, st, max_ctx=run_ctx)
     if (.not. ft_is_ok(st)) call fail_status(st)
@@ -2221,6 +2222,7 @@ contains
       else if (a == "/think" .or. index(a, "/think ") == 1) then
         if (a == "/think on") then
           no_think = .false.
+          if (model%tok%think == FT_THINK_CLOSED) model%tok%think = FT_THINK_OPEN
           write (output_unit, '(a)') "  [thinking mode: on]"
         else if (a == "/think off") then
           no_think = .true.
@@ -2306,7 +2308,12 @@ contains
       call move_alloc(tmp_h, history)
       n_msgs = n_msgs + 1
 
-      call ft_chat_format_tokens(model%tok, chat_fmt, history, .true., prompt_ids, st, no_think=no_think)
+      ! Earlier replies go back without their reasoning, as chat templates do.
+      sent = history(1:n_msgs)
+      do i = 1, n_msgs
+        if (sent(i)%role == "assistant") sent(i)%content = ft_chat_drop_reasoning(sent(i)%content)
+      end do
+      call ft_chat_format_tokens(model%tok, chat_fmt, sent, .true., prompt_ids, st, no_think=no_think)
       if (.not. ft_is_ok(st)) then
         write (error_unit, '(a,a)') "chat format error: ", st%message
         call drop_message(history, n_msgs, missed)
@@ -2330,7 +2337,8 @@ contains
       if (n_match == 0) then
         call ft_kv_cache_reset(kv)
       else
-        kv%n_used = n_match
+        i = n_match
+        call ft_kv_cache_rewind(kv, i, n_match)
       end if
 
       allocate (delta_ids(size(prompt_ids) - n_match))
@@ -2386,6 +2394,8 @@ contains
       end do
       tmp_h(n_msgs + 1)%role = "assistant"
       tmp_h(n_msgs + 1)%content = detok_gen
+      if (ft_chat_opens_reasoning(model%tok, chat_fmt, no_think)) &
+        tmp_h(n_msgs + 1)%content = "<think>" // new_line("a") // detok_gen
       call move_alloc(tmp_h, history)
       n_msgs = n_msgs + 1
     end do
@@ -2520,8 +2530,7 @@ contains
         c_kv  = FT_KV_F32
         if (cfg == 4) c_kv = FT_KV_F16
 
-        call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, &
-                              model%hp%d_head, run_ctx, st, kv_type=c_kv)
+        call ft_model_cache_init(model, kv, run_ctx, st, kv_type=c_kv)
         if (.not. ft_is_ok(st)) call fail_status(st)
         call ft_model_account(model, c_kv, acct_cfg)
 
@@ -2621,8 +2630,7 @@ contains
       call ft_bench_print_drift_table(drifts, 5, output_unit)
       deallocate (ref_logits)
     else
-      call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, &
-                            model%hp%d_head, run_ctx, st, kv_type=kv_mode)
+      call ft_model_cache_init(model, kv, run_ctx, st, kv_type=kv_mode)
       if (.not. ft_is_ok(st)) call fail_status(st)
 
       ! Warm-up (excluded from timed statistics)
@@ -2782,7 +2790,7 @@ contains
     if (.not. ft_is_ok(st)) call fail_status(st)
     call attach_lora(model, "ppl", lora_path, lora_scale)
     ctx_cap = min(ctx_cap, model%hp%n_ctx)
-    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, ctx_cap, st, kv_type)
+    call ft_model_cache_init(model, kv, ctx_cap, st, kv_type)
     if (.not. ft_is_ok(st)) call fail_status(st)
     call ft_workspace_init(ws, model%hp, st, ctx_cap)
     if (.not. ft_is_ok(st)) call fail_status(st)
@@ -2937,7 +2945,7 @@ contains
     call ft_model_load(model_path, model, st)
     if (.not. ft_is_ok(st)) call fail_status(st)
     ctx_cap = min(ctx_cap, model%hp%n_ctx)
-    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, ctx_cap, st)
+    call ft_model_cache_init(model, kv, ctx_cap, st)
     if (.not. ft_is_ok(st)) call fail_status(st)
     call ft_workspace_init(ws, model%hp, st, ctx_cap)
     if (.not. ft_is_ok(st)) call fail_status(st)
@@ -3046,7 +3054,7 @@ contains
     call ft_model_load(model_path, model, st)
     if (.not. ft_is_ok(st)) call fail_status(st)
     ctx_cap = min(ctx_cap, model%hp%n_ctx)
-    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, ctx_cap, st)
+    call ft_model_cache_init(model, kv, ctx_cap, st)
     if (.not. ft_is_ok(st)) call fail_status(st)
     call ft_workspace_init(ws, model%hp, st, ctx_cap)
     if (.not. ft_is_ok(st)) call fail_status(st)
@@ -3180,14 +3188,12 @@ contains
       stop 1
     end if
 
-    call ft_kv_cache_init(kva, ma%hp%n_layers, ma%hp%n_kv_heads, ma%hp%d_head, &
-                          min(ctx_cap, ma%hp%n_ctx), st, kv_type)
+    call ft_model_cache_init(ma, kva, min(ctx_cap, ma%hp%n_ctx), st, kv_type)
     if (.not. ft_is_ok(st)) call fail_status(st)
     call ft_workspace_init(wsa, ma%hp, st, min(ctx_cap, ma%hp%n_ctx))
     if (.not. ft_is_ok(st)) call fail_status(st)
 
-    call ft_kv_cache_init(kvb, mb%hp%n_layers, mb%hp%n_kv_heads, mb%hp%d_head, &
-                          min(ctx_cap, mb%hp%n_ctx), st, kv_type)
+    call ft_model_cache_init(mb, kvb, min(ctx_cap, mb%hp%n_ctx), st, kv_type)
     if (.not. ft_is_ok(st)) call fail_status(st)
     call ft_workspace_init(wsb, mb%hp, st, min(ctx_cap, mb%hp%n_ctx))
     if (.not. ft_is_ok(st)) call fail_status(st)
@@ -3280,7 +3286,7 @@ contains
     if (.not. ft_is_ok(st)) call fail_status(st)
     if (layer_idx == 0) layer_idx = model%hp%n_layers
     ctx_cap = min(ctx_cap, model%hp%n_ctx)
-    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, ctx_cap, st, kv_type)
+    call ft_model_cache_init(model, kv, ctx_cap, st, kv_type)
     if (.not. ft_is_ok(st)) call fail_status(st)
     call ft_workspace_init(ws, model%hp, st, ctx_cap)
     if (.not. ft_is_ok(st)) call fail_status(st)
@@ -3400,7 +3406,7 @@ contains
     call ft_model_load(model_path, model, st)
     if (.not. ft_is_ok(st)) call fail_status(st)
     ctx_cap = min(ctx_cap, model%hp%n_ctx)
-    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, ctx_cap, st, kv_type)
+    call ft_model_cache_init(model, kv, ctx_cap, st, kv_type)
     if (.not. ft_is_ok(st)) call fail_status(st)
     call ft_workspace_init(ws, model%hp, st, ctx_cap)
     if (.not. ft_is_ok(st)) call fail_status(st)
@@ -3561,7 +3567,7 @@ contains
     call ft_model_load(model_path, model, st)
     if (.not. ft_is_ok(st)) call fail_status(st)
     ctx_cap = min(ctx_req, model%hp%n_ctx)
-    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, ctx_cap, st, kv_type)
+    call ft_model_cache_init(model, kv, ctx_cap, st, kv_type)
     if (.not. ft_is_ok(st)) call fail_status(st)
     call ft_workspace_init(ws, model%hp, st, ctx_cap)
     if (.not. ft_is_ok(st)) call fail_status(st)
@@ -3688,7 +3694,7 @@ contains
     call ft_model_load(model_path, model, st)
     if (.not. ft_is_ok(st)) call fail_status(st)
     ctx_cap = min(ctx_req, model%hp%n_ctx)
-    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, ctx_cap, st, kv_type)
+    call ft_model_cache_init(model, kv, ctx_cap, st, kv_type)
     if (.not. ft_is_ok(st)) call fail_status(st)
     call ft_workspace_init(ws, model%hp, st, ctx_cap)
     if (.not. ft_is_ok(st)) call fail_status(st)
@@ -3781,7 +3787,7 @@ contains
     call ft_model_load(model_path, model, st)
     if (.not. ft_is_ok(st)) call fail_status(st)
     ctx_cap = min(ctx_req, model%hp%n_ctx)
-    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, ctx_cap, st, kv_type)
+    call ft_model_cache_init(model, kv, ctx_cap, st, kv_type)
     if (.not. ft_is_ok(st)) call fail_status(st)
     call ft_workspace_init(ws, model%hp, st, ctx_cap)
     if (.not. ft_is_ok(st)) call fail_status(st)
@@ -3934,7 +3940,7 @@ contains
     call ft_model_load(model_path, model, st)
     if (.not. ft_is_ok(st)) call fail_status(st)
     ctx_cap = min(ctx_req, model%hp%n_ctx)
-    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, ctx_cap, st, kv_type)
+    call ft_model_cache_init(model, kv, ctx_cap, st, kv_type)
     if (.not. ft_is_ok(st)) call fail_status(st)
     call ft_workspace_init(ws, model%hp, st, ctx_cap)
     if (.not. ft_is_ok(st)) call fail_status(st)
@@ -4003,7 +4009,7 @@ contains
     call ft_model_load(model_path, model, st)
     if (.not. ft_is_ok(st)) call fail_status(st)
     ctx_cap = min(ctx_req, model%hp%n_ctx)
-    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, ctx_cap, st, kv_type)
+    call ft_model_cache_init(model, kv, ctx_cap, st, kv_type)
     if (.not. ft_is_ok(st)) call fail_status(st)
     call ft_workspace_init(ws, model%hp, st, ctx_cap)
     if (.not. ft_is_ok(st)) call fail_status(st)
@@ -4168,7 +4174,7 @@ contains
     ctx_cap = min(ctx_cap, model%hp%n_ctx)
     call ft_tokenizer_encode(model%tok, text_buf, model%tok%add_bos_default, .false., ids, st)
     if (.not. ft_is_ok(st)) call fail_status(st)
-    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, ctx_cap, st, kv_type)
+    call ft_model_cache_init(model, kv, ctx_cap, st, kv_type)
     if (.not. ft_is_ok(st)) call fail_status(st)
     call ft_workspace_init(ws, model%hp, st, ctx_cap)
     if (.not. ft_is_ok(st)) call fail_status(st)

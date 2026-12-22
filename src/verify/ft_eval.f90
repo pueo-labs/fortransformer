@@ -885,7 +885,8 @@ contains
     type(ft_status_t), intent(out) :: status
     logical, intent(in), optional :: use_opt, use_par, deterministic
     logical :: do_opt, do_par, do_det
-    integer :: n_p, n_h, n_kv, d_h, g_sz, h_lo, h_hi, i, j, h, kv_h, q_off, k, win_s
+    integer :: n_p, n_h, n_kv, d_h, g_sz, h_lo, h_hi, i, j, h, kv_h, q_off, k, win_s, slot, full
+    character(len=96) :: note
     real(real32), allocatable :: q_all(:, :)
     real(real64), allocatable :: sc(:)
     real(real64) :: inv_sqrt_d, dot_qk, vmax, s_exp, kv_v, w_scale
@@ -900,6 +901,16 @@ contains
       status = ft_status_err(FT_ERR_INVALID_ARG, "layer_idx out of range")
       return
     end if
+    if (model%layers(layer_idx)%is_recurrent) then
+      full = 1
+      do while (model%layers(full)%is_recurrent)
+        full = full + 1
+      end do
+      write (note, '(a,i0,a,i0)') "layer ", layer_idx, " has linear attention and no attention pattern, try layer ", full
+      status = ft_status_err(FT_ERR_UNSUPPORTED, trim(note))
+      return
+    end if
+    slot = model%layers(layer_idx)%slot
     n_h = model%hp%n_heads
     n_kv = model%hp%n_kv_heads
     d_h = model%hp%d_head
@@ -953,19 +964,19 @@ contains
           dot_qk = 0.0_real64
           if (kv%kv_type == FT_KV_Q8_0) then
             do k = 1, d_h
-              bits16 = iand(int(kv%k_q8_sc((k - 1) / FT_KV_Q8_BLK + 1, kv_h, j, layer_idx), int32), 65535_int32)
-              kv_v = real(kv%k_q8(k, kv_h, j, layer_idx), real64) * real(ft_f16_bits_to_f32_fast(bits16), real64)
+              bits16 = iand(int(kv%k_q8_sc((k - 1) / FT_KV_Q8_BLK + 1, kv_h, j, slot), int32), 65535_int32)
+              kv_v = real(kv%k_q8(k, kv_h, j, slot), real64) * real(ft_f16_bits_to_f32_fast(bits16), real64)
               dot_qk = dot_qk + real(q_all(q_off + k, i), real64) * kv_v
             end do
           else if (kv%kv_type == FT_KV_F16) then
             do k = 1, d_h
-              bits16 = iand(int(kv%k_f16(k, kv_h, j, layer_idx), int32), 65535_int32)
+              bits16 = iand(int(kv%k_f16(k, kv_h, j, slot), int32), 65535_int32)
               kv_v = real(ft_f16_bits_to_f32_fast(bits16), real64)
               dot_qk = dot_qk + real(q_all(q_off + k, i), real64) * kv_v
             end do
           else
             do k = 1, d_h
-              dot_qk = dot_qk + real(q_all(q_off + k, i), real64) * real(kv%k(k, kv_h, j, layer_idx), real64)
+              dot_qk = dot_qk + real(q_all(q_off + k, i), real64) * real(kv%k(k, kv_h, j, slot), real64)
             end do
           end if
           sc(j) = dot_qk * inv_sqrt_d

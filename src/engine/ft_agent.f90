@@ -16,7 +16,7 @@ module ft_agent
   use ft_tokenizer, only: ft_tokenizer_t, ft_tokenizer_encode, ft_tokenizer_detokenize
   use ft_chat, only: FT_CHAT_AUTO, ft_chat_msg_t, ft_chat_detect_template, &
                      ft_chat_format_tokens
-  use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_reset
+  use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_reset, ft_kv_cache_rewind
   use ft_model, only: ft_model_t, ft_workspace_t
   use ft_rng, only: ft_rng_t
   use ft_sampler, only: ft_sampler_params_t
@@ -838,12 +838,13 @@ contains
     call ft_json_extract_string(json_str, field_name, val, found)
   end subroutine extract_json_field
 
-  !> Parse <tool_call>{...}</tool_call> from assistant text.
+  !> Parse <tool_call>{...}</tool_call> from assistant text. What stands before
+  !> a finished reasoning block's </think> is a thought, not a call.
   pure subroutine ft_parse_tool_call(text, call_out, found)
     character(len=*), intent(in) :: text
     type(ft_tool_call_t), intent(out) :: call_out
     logical, intent(out) :: found
-    integer :: s_tag, e_tag, p_open, p_close
+    integer :: s_tag, e_tag, p_open, p_close, skip
     character(len=:), allocatable :: body, tmp
     logical :: ok_f
 
@@ -857,9 +858,10 @@ contains
     call_out%arg_value = ""
     call_out%raw_json = ""
 
-    s_tag = index(text, "<tool_call>")
+    skip = index(text, "</think>")
+    s_tag = index(text(skip + 1:), "<tool_call>")
     if (s_tag <= 0) return
-    p_open = s_tag + len("<tool_call>")
+    p_open = skip + s_tag + len("<tool_call>")
     e_tag = index(text(p_open:), "</tool_call>")
     if (e_tag > 0) then
       p_close = p_open + e_tag - 2
@@ -1196,8 +1198,7 @@ contains
         end do
       end if
       if (n_match > 0) then
-        kv%n_used = n_match
-        start_p0 = n_match
+        call ft_kv_cache_rewind(kv, n_match, start_p0)
       else
         call ft_kv_cache_reset(kv)
         start_p0 = 0

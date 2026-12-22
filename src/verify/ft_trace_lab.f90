@@ -30,8 +30,8 @@ module ft_trace_lab
                             ft_dequant_q4_k_row_ref, ft_dequant_q5_k_row_ref, &
                             ft_dequant_q6_k_row_ref, ft_quantize_q8_k_ref, &
                             ft_matvec_q4_k_ref, ft_matvec_q5_k_ref, ft_matvec_q6_k_ref
-  use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_init, ft_kv_cache_store
-  use ft_model, only: ft_model_t, ft_weight_2d_t, ft_workspace_t, ft_workspace_init
+  use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_store
+  use ft_model, only: ft_model_t, ft_weight_2d_t, ft_workspace_t, ft_workspace_init, ft_model_cache_init
   use ft_forward, only: ft_prefill_ref, ft_project_hidden_to_logits
   implicit none
   private
@@ -362,7 +362,7 @@ contains
     type(ft_workspace_t), intent(out) :: ws
     type(ft_status_t), intent(out) :: status
 
-    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, n, status)
+    call ft_model_cache_init(model, kv, n, status)
     if (.not. ft_is_ok(status)) return
     call ft_workspace_init(ws, model%hp, status, n)
   end subroutine fresh_state
@@ -384,6 +384,10 @@ contains
     end if
     if (model%hp%yarn_scale > 1.0_real32) then
       status = ft_status_err(FT_ERR_UNSUPPORTED, "trace lab does not replay YaRN models")
+      return
+    end if
+    if (model%hp%n_recurrent > 0 .or. model%hp%gated_attention) then
+      status = ft_status_err(FT_ERR_UNSUPPORTED, "trace lab does not replay linear or gated attention")
       return
     end if
     do l = 1, model%hp%n_layers

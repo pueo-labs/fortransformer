@@ -138,7 +138,7 @@ contains
     n_h  = int(model%hp%n_heads, int64)
     n_kv = int(model%hp%n_kv_heads, int64)
     d_h  = int(model%hp%d_head, int64)
-    n_l  = int(model%hp%n_layers, int64)
+    n_l  = int(model%hp%n_layers - model%hp%n_recurrent, int64) ! layers with K and V rows
 
     p_layer = 0_int64
     m_layer = 0_int64
@@ -184,6 +184,17 @@ contains
         m_total = m_total + e_elems
         b_weights = b_weights + weight_bytes(model%layers(l)%wgate) + weight_bytes(model%layers(l)%wup) + &
                                 weight_bytes(model%layers(l)%wdown)
+      end if
+      if (model%layers(l)%is_recurrent) then
+        e_elems = d * int(model%layers(l)%wqkv%n_out + model%layers(l)%wz%n_out + &
+                          model%layers(l)%walpha%n_out + model%layers(l)%wbeta%n_out, int64)
+        m_layer = m_layer + e_elems
+        m_total = m_total + e_elems
+        e_elems = size(model%layers(l)%conv, kind=int64) + int(size(model%layers(l)%delta_a) + &
+                  size(model%layers(l)%delta_dt) + size(model%layers(l)%delta_norm), int64)
+        p_layer = p_layer + e_elems
+        b_weights = b_weights + weight_bytes(model%layers(l)%wqkv) + weight_bytes(model%layers(l)%wz) + &
+                    weight_bytes(model%layers(l)%walpha) + weight_bytes(model%layers(l)%wbeta) + 4_int64 * e_elems
       end if
       if (allocated(model%layers(l)%bq)) then
         p_layer = p_layer + int(size(model%layers(l)%bq), int64)
