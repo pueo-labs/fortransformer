@@ -7,6 +7,7 @@
 module ft_bpe
   use ft_kinds, only: int32, int64
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, FT_ERR_LIMIT
+  use ft_unicode, only: ft_is_letter, ft_is_mark, ft_is_number, ft_is_punctuation, ft_is_space
   use ft_utf8, only: ft_utf8_decode_strict
   implicit none
   private
@@ -21,6 +22,8 @@ module ft_bpe
   integer, parameter, public :: FT_SPLIT_LLAMA3 = 3   ! up to three digits, newline runs
   integer, parameter, public :: FT_SPLIT_QWEN2 = 4    ! as Llama 3, one digit at a time
   integer, parameter, public :: FT_SPLIT_MINICPM5 = 5 ! as Llama 3, digits cut out first
+  integer, parameter, public :: FT_SPLIT_QWEN35 = 6   ! as Qwen 2, words keep combining marks
+  integer, parameter, public :: FT_SPLIT_DEFAULT = 7  ! punctuation cut out, then GPT-2, then digits
   public :: ft_bpe_merges_build, ft_bpe_merges_rank, ft_bpe_merges_free
 
   integer(int64), parameter :: FNV_OFFSET_BASIS = 2166136261_int64
@@ -180,55 +183,12 @@ contains
     end do
   end function ft_bpe_decode_utf8
 
-  !> Unicode whitespace check (\s) for pre-tokenizer scanners.
-  pure logical function is_unicode_space(cp)
-    integer(int32), intent(in) :: cp
-
-    is_unicode_space = (cp == 32_int32) .or. &
-                       (cp >= 9_int32 .and. cp <= 13_int32) .or. &
-                       (cp == 160_int32) .or. &
-                       (cp >= 8192_int32 .and. cp <= 8202_int32) .or. &
-                       (cp == 8232_int32 .or. cp == 8233_int32) .or. &
-                       (cp == 8239_int32 .or. cp == 8287_int32 .or. cp == 12288_int32)
-  end function is_unicode_space
-
-  !> Unicode decimal/number check (\p{N}) for pre-tokenizer scanners.
-  pure logical function is_unicode_number(cp)
-    integer(int32), intent(in) :: cp
-
-    is_unicode_number = (cp >= 48_int32 .and. cp <= 57_int32) .or. &
-                        (cp >= 178_int32 .and. cp <= 179_int32) .or. &
-                        (cp == 185_int32) .or. &
-                        (cp >= 188_int32 .and. cp <= 190_int32) .or. &
-                        (cp >= 1632_int32 .and. cp <= 1641_int32) .or. &
-                        (cp >= 65296_int32 .and. cp <= 65305_int32)
-  end function is_unicode_number
-
-  !> Unicode letter check (\p{L}) covering ASCII, Latin, Greek, Cyrillic, Arabic,
-  !> Hebrew, Devanagari, Hiragana, Katakana, CJK Unified Ideographs, and Hangul.
-  pure logical function is_unicode_letter(cp)
-    integer(int32), intent(in) :: cp
-
-    is_unicode_letter = (cp >= 65_int32 .and. cp <= 90_int32) .or. &
-                        (cp >= 97_int32 .and. cp <= 122_int32) .or. &
-                        (cp >= 192_int32 .and. cp <= 214_int32) .or. &
-                        (cp >= 216_int32 .and. cp <= 246_int32) .or. &
-                        (cp >= 248_int32 .and. cp <= 687_int32) .or. &
-                        (cp >= 880_int32 .and. cp <= 1327_int32) .or. &
-                        (cp >= 1488_int32 .and. cp <= 1514_int32) .or. &
-                        (cp >= 1569_int32 .and. cp <= 1610_int32) .or. &
-                        (cp >= 2308_int32 .and. cp <= 2361_int32) .or. &
-                        (cp >= 12353_int32 .and. cp <= 12543_int32) .or. &
-                        (cp >= 19968_int32 .and. cp <= 40959_int32) .or. &
-                        (cp >= 44032_int32 .and. cp <= 55203_int32)
-  end function is_unicode_letter
-
   pure logical function is_other_nonspace(cp)
     integer(int32), intent(in) :: cp
 
-    is_other_nonspace = (.not. is_unicode_space(cp)) .and. &
-                        (.not. is_unicode_letter(cp)) .and. &
-                        (.not. is_unicode_number(cp))
+    is_other_nonspace = (.not. ft_is_space(cp)) .and. &
+                        (.not. ft_is_letter(cp)) .and. &
+                        (.not. ft_is_number(cp))
   end function is_other_nonspace
 
   pure logical function is_newline(cp)
@@ -289,11 +249,15 @@ contains
     case ("qwen2", "deepseek-r1-qwen", "kormo", "f2llmv2", "domyn-edge", "megrez", "stablelm2", &
           "hunyuan", "solar-open", "grok-2")
       rule = FT_SPLIT_QWEN2
+    case ("qwen35")
+      rule = FT_SPLIT_QWEN35
     case ("minicpm5")
       rule = FT_SPLIT_MINICPM5
     case ("smollm", "starcoder", "refact", "command-r", "codeshell", "exaone", "minerva-7b", "mellum2")
       rule = FT_SPLIT_DIGIT
-    case ("gpt2", "gpt-2", "default", "phi-2", "gigachat", "a.x-4.0", "mellum", "exaone4", "mpt", &
+    case ("default")
+      rule = FT_SPLIT_DEFAULT
+    case ("gpt2", "gpt-2", "phi-2", "gigachat", "a.x-4.0", "mellum", "exaone4", "mpt", &
           "olmo", "jais", "trillion", "granite-docling")
       rule = FT_SPLIT_GPT2
     case default
@@ -324,13 +288,13 @@ contains
   !> Splits text into byte ranges (starts(k), lens(k)) for k = 1..n_chunks.
   !> pre_name picks one of the rules in ft_bpe_split_rule. A file with any other
   !> name is refused when its tokenizer loads.
-  subroutine ft_bpe_pretokenize(text, pre_name, starts, lens, n_chunks)
+  recursive subroutine ft_bpe_pretokenize(text, pre_name, starts, lens, n_chunks)
     character(len=*), intent(in) :: text, pre_name
     integer, allocatable, intent(out) :: starts(:), lens(:)
     integer, intent(out) :: n_chunks
     integer :: n_bytes, n_cp, pos, idx, end_idx, clen, b_start, b_end, last_nl, k, max_dig, rule
     integer(int32) :: cp, next_cp, step
-    logical :: valid, is_qwen_llama, is_smollm, ci_contraction, has_next
+    logical :: valid, is_qwen_llama, is_smollm, ci_contraction, has_next, with_marks
     integer(int32), allocatable :: cps(:)
     integer, allocatable :: cp_off(:), cp_len(:)
 
@@ -342,7 +306,13 @@ contains
     end if
 
     rule = ft_bpe_split_rule(pre_name)
-    is_qwen_llama = (rule == FT_SPLIT_LLAMA3 .or. rule == FT_SPLIT_QWEN2 .or. rule == FT_SPLIT_MINICPM5)
+    if (rule == FT_SPLIT_DEFAULT) then
+      call split_default(text, starts, lens, n_chunks)
+      return
+    end if
+    is_qwen_llama = (rule == FT_SPLIT_LLAMA3 .or. rule == FT_SPLIT_QWEN2 .or. rule == FT_SPLIT_MINICPM5 .or. &
+                     rule == FT_SPLIT_QWEN35)
+    with_marks = (rule == FT_SPLIT_QWEN35)
     is_smollm = (rule == FT_SPLIT_DIGIT)
     ci_contraction = is_qwen_llama
 
@@ -379,50 +349,50 @@ contains
         if (clen > 0) then
           end_idx = idx + clen - 1
         else if ((.not. is_newline(cps(idx))) .and. &
-                 (.not. is_unicode_letter(cps(idx))) .and. &
-                 (.not. is_unicode_number(cps(idx))) .and. &
-                 has_next .and. is_unicode_letter(next_cp)) then
+                 (.not. in_word(cps(idx))) .and. &
+                 (.not. ft_is_number(cps(idx))) .and. &
+                 has_next .and. in_word(next_cp)) then
           end_idx = idx + 1
           do while (end_idx + 1 <= n_cp)
-            if (.not. is_unicode_letter(cps(end_idx + 1))) exit
+            if (.not. in_word(cps(end_idx + 1))) exit
             end_idx = end_idx + 1
           end do
-        else if (is_unicode_letter(cps(idx))) then
+        else if (in_word(cps(idx))) then
           end_idx = idx
           do while (end_idx + 1 <= n_cp)
-            if (.not. is_unicode_letter(cps(end_idx + 1))) exit
+            if (.not. in_word(cps(end_idx + 1))) exit
             end_idx = end_idx + 1
           end do
-        else if (is_unicode_number(cps(idx))) then
+        else if (ft_is_number(cps(idx))) then
           max_dig = 3
-          if (rule == FT_SPLIT_QWEN2) max_dig = 1
+          if (rule == FT_SPLIT_QWEN2 .or. rule == FT_SPLIT_QWEN35) max_dig = 1
           end_idx = idx
           do while (end_idx + 1 <= n_cp .and. (end_idx - idx + 1) < max_dig)
-            if (.not. is_unicode_number(cps(end_idx + 1))) exit
+            if (.not. ft_is_number(cps(end_idx + 1))) exit
             end_idx = end_idx + 1
           end do
         else if ((cps(idx) == 32_int32 .and. has_next .and. &
-                  is_other_nonspace(next_cp)) .or. &
-                 is_other_nonspace(cps(idx))) then
+                  is_symbol(next_cp)) .or. &
+                 is_symbol(cps(idx))) then
           if (cps(idx) == 32_int32) then
             end_idx = idx + 1
           else
             end_idx = idx
           end if
           do while (end_idx + 1 <= n_cp)
-            if (.not. is_other_nonspace(cps(end_idx + 1))) exit
+            if (.not. is_symbol(cps(end_idx + 1))) exit
             end_idx = end_idx + 1
           end do
           do while (end_idx + 1 <= n_cp)
             if (.not. is_newline(cps(end_idx + 1))) exit
             end_idx = end_idx + 1
           end do
-        else if (is_unicode_space(cps(idx))) then
+        else if (ft_is_space(cps(idx))) then
           end_idx = idx
           last_nl = 0
           if (is_newline(cps(idx))) last_nl = idx
           do while (end_idx + 1 <= n_cp)
-            if (.not. is_unicode_space(cps(end_idx + 1))) exit
+            if (.not. ft_is_space(cps(end_idx + 1))) exit
             end_idx = end_idx + 1
             if (is_newline(cps(end_idx))) last_nl = end_idx
           end do
@@ -430,7 +400,7 @@ contains
             end_idx = last_nl
           else if (end_idx > idx .and. end_idx < n_cp) then
             ! MiniCPM5 cuts digits out first, so spaces before one stay together.
-            if (.not. (rule == FT_SPLIT_MINICPM5 .and. is_unicode_number(cps(end_idx + 1)))) end_idx = end_idx - 1
+            if (.not. (rule == FT_SPLIT_MINICPM5 .and. ft_is_number(cps(end_idx + 1)))) end_idx = end_idx - 1
           end if
         else
           end_idx = idx
@@ -439,34 +409,34 @@ contains
         ! SmolLM (\p{N} split + GPT-2) and GPT-2 / default:
         ! 's|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+
         clen = match_contraction(cps, n_cp, idx, .false.)
-        if (is_smollm .and. is_unicode_number(cps(idx))) then
+        if (is_smollm .and. ft_is_number(cps(idx))) then
           end_idx = idx
         else if (clen > 0) then
           end_idx = idx + clen - 1
         else if (cps(idx) == 32_int32 .and. has_next .and. &
-                 is_unicode_letter(next_cp)) then
+                 ft_is_letter(next_cp)) then
           end_idx = idx + 1
           do while (end_idx + 1 <= n_cp)
-            if (.not. is_unicode_letter(cps(end_idx + 1))) exit
+            if (.not. ft_is_letter(cps(end_idx + 1))) exit
             end_idx = end_idx + 1
           end do
-        else if (is_unicode_letter(cps(idx))) then
+        else if (ft_is_letter(cps(idx))) then
           end_idx = idx
           do while (end_idx + 1 <= n_cp)
-            if (.not. is_unicode_letter(cps(end_idx + 1))) exit
+            if (.not. ft_is_letter(cps(end_idx + 1))) exit
             end_idx = end_idx + 1
           end do
         else if ((.not. is_smollm) .and. cps(idx) == 32_int32 .and. &
-                 has_next .and. is_unicode_number(next_cp)) then
+                 has_next .and. ft_is_number(next_cp)) then
           end_idx = idx + 1
           do while (end_idx + 1 <= n_cp)
-            if (.not. is_unicode_number(cps(end_idx + 1))) exit
+            if (.not. ft_is_number(cps(end_idx + 1))) exit
             end_idx = end_idx + 1
           end do
-        else if ((.not. is_smollm) .and. is_unicode_number(cps(idx))) then
+        else if ((.not. is_smollm) .and. ft_is_number(cps(idx))) then
           end_idx = idx
           do while (end_idx + 1 <= n_cp)
-            if (.not. is_unicode_number(cps(end_idx + 1))) exit
+            if (.not. ft_is_number(cps(end_idx + 1))) exit
             end_idx = end_idx + 1
           end do
         else if (cps(idx) == 32_int32 .and. has_next .and. &
@@ -482,14 +452,14 @@ contains
             if (.not. is_other_nonspace(cps(end_idx + 1))) exit
             end_idx = end_idx + 1
           end do
-        else if (is_unicode_space(cps(idx))) then
+        else if (ft_is_space(cps(idx))) then
           end_idx = idx
           do while (end_idx + 1 <= n_cp)
-            if (.not. is_unicode_space(cps(end_idx + 1))) exit
+            if (.not. ft_is_space(cps(end_idx + 1))) exit
             end_idx = end_idx + 1
           end do
           if (end_idx > idx .and. end_idx < n_cp) then
-            if (.not. (is_smollm .and. is_unicode_number(cps(end_idx + 1)))) then
+            if (.not. (is_smollm .and. ft_is_number(cps(end_idx + 1)))) then
               end_idx = end_idx - 1
             end if
           end if
@@ -508,7 +478,128 @@ contains
     end do
 
     deallocate (cps, cp_off, cp_len)
+
+  contains
+
+    pure logical function in_word(cp)
+      integer(int32), intent(in) :: cp
+
+      in_word = ft_is_letter(cp)
+      if (with_marks .and. .not. in_word) in_word = ft_is_mark(cp)
+    end function in_word
+
+    pure logical function is_symbol(cp)
+      integer(int32), intent(in) :: cp
+
+      is_symbol = is_other_nonspace(cp)
+      if (with_marks .and. is_symbol) is_symbol = .not. ft_is_mark(cp)
+    end function is_symbol
   end subroutine ft_bpe_pretokenize
+
+  !> The rule llama.cpp uses for a file that names no rule. Four passes, each on
+  !> the pieces of the one before: runs of punctuation and the signs $+<=>^~|,
+  !> the GPT-2 rule, runs of numbers, and three ASCII digits at a time.
+  recursive subroutine split_default(text, starts, lens, n_chunks)
+    character(len=*), intent(in) :: text
+    integer, allocatable, intent(out) :: starts(:), lens(:)
+    integer, intent(out) :: n_chunks
+    integer, allocatable :: first(:), length(:)
+    integer :: at, next, k, m
+    logical :: signs
+
+    allocate (starts(len(text)), lens(len(text)))
+    n_chunks = 0
+    at = 1
+    do while (at <= len(text))
+      signs = is_sign(code_point(text, at))
+      next = at
+      do while (next <= len(text))
+        if (is_sign(code_point(text, next)) .neqv. signs) exit
+        next = next + width(text, next)
+      end do
+      if (signs) then
+        call add(at, next - 1)
+      else
+        call ft_bpe_pretokenize(text(at:next - 1), "gpt2", first, length, m)
+        do k = 1, m
+          call split_numbers(at + first(k) - 1, at + first(k) + length(k) - 2)
+        end do
+      end if
+      at = next
+    end do
+
+  contains
+
+    subroutine add(first_byte, last_byte)
+      integer, intent(in) :: first_byte, last_byte
+
+      if (last_byte < first_byte) return
+      n_chunks = n_chunks + 1
+      starts(n_chunks) = first_byte
+      lens(n_chunks) = last_byte - first_byte + 1
+    end subroutine add
+
+    !> Cut the bytes low to high where a run of numbers begins or ends, and cut
+    !> three ASCII digits at a time out of each run.
+    subroutine split_numbers(low, high)
+      integer, intent(in) :: low, high
+      integer :: from, pos
+      logical :: number, before
+
+      from = low
+      pos = low
+      before = .false.
+      do while (pos <= high)
+        number = ft_is_number(code_point(text, pos))
+        if (number .neqv. before) then
+          call add(from, pos - 1)
+          from = pos
+        end if
+        before = number
+        if (pos + 2 <= high) then
+          if (verify(text(pos:pos + 2), "0123456789") == 0) then
+            call add(from, pos - 1)
+            call add(pos, pos + 2)
+            pos = pos + 3
+            from = pos
+            cycle
+          end if
+        end if
+        pos = pos + width(text, pos)
+      end do
+      call add(from, high)
+    end subroutine split_numbers
+  end subroutine split_default
+
+  pure logical function is_sign(cp)
+    integer(int32), intent(in) :: cp
+
+    is_sign = ft_is_punctuation(cp)
+    if (cp > 0_int32 .and. cp < 128_int32) is_sign = is_sign .or. index("$+<=>^~|", achar(cp)) > 0
+  end function is_sign
+
+  !> The code point at byte pos, or a negative value for a byte that is not
+  !> valid UTF-8.
+  pure integer(int32) function code_point(text, pos) result(cp)
+    character(len=*), intent(in) :: text
+    integer, intent(in) :: pos
+    integer(int32) :: step
+    logical :: valid
+
+    call ft_utf8_decode_strict(text, pos, cp, step, valid)
+    if (.not. valid) cp = -1_int32
+  end function code_point
+
+  pure integer function width(text, pos)
+    character(len=*), intent(in) :: text
+    integer, intent(in) :: pos
+    integer(int32) :: cp, step
+    logical :: valid
+
+    call ft_utf8_decode_strict(text, pos, cp, step, valid)
+    width = 1
+    if (valid) width = int(step)
+  end function width
 
   !> Build an FNV-1a open-addressing hash table mapping "left right" -> 0-based rank.
   subroutine ft_bpe_merges_build(pool, offsets, n_merges, merges, status)

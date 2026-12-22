@@ -34,6 +34,8 @@ module ft_model
   public :: ft_model_load, ft_model_load_f32, ft_model_free, &
             ft_workspace_init, ft_workspace_free, ft_workspace_bytes
 
+  ! Published divisors are 1 or more. A tiny one would overflow the angles.
+  real(real32), parameter :: MIN_ROPE_DIVISOR = 1.0e-6_real32
   integer(int64), parameter :: FT_MODEL_MAX_LAYERS = 1024_int64
   integer(int64), parameter :: FT_MODEL_MAX_DIM    = 1048576_int64
   integer(int64), parameter :: FT_MODEL_MAX_CTX    = 1048576_int64
@@ -73,7 +75,7 @@ module ft_model
     integer :: n_ff_exp = 0
     logical :: moe_norm_weights = .false.
     real(real32) :: moe_weights_scale = 1.0_real32
-    integer :: pooling = 0       ! GGUF pooling_type: 0 not given, 1 mean, 3 last token
+    integer :: pooling = 0       ! GGUF pooling_type: 0 not given, 1 mean, 2 first token, 3 last token, 4 rank
   end type ft_hparams_t
 
   type :: ft_layer_t
@@ -465,7 +467,7 @@ contains
     call ft_gguf_get_int64(shards(1), arch // ".pooling_type", v_rot, found)
     if (found .and. v_rot >= 0_int64 .and. v_rot <= 4_int64) model%hp%pooling = int(v_rot)
 
-    call check_tensor_names(shards, model%hp%n_layers, status)
+    call check_tensor_names(shards, arch, model%hp%n_layers, model%hp%n_experts > 0, status)
     if (.not. ft_is_ok(status)) goto 900
     call tensor_totals(shards, model%weight_bytes, model%load_copy_bytes, model%expert_bytes)
     if (present(experts_on_demand)) model%experts%on_demand = experts_on_demand
@@ -501,10 +503,10 @@ contains
                                      model%rope_freqs, status)
     if (.not. ft_is_ok(status)) goto 900
     if (allocated(model%rope_freqs)) then
-      if (.not. all(ieee_is_finite(model%rope_freqs) .and. model%rope_freqs > 0.0_real32)) then
-        status = ft_status_err(FT_ERR_FORMAT, "rope_freqs.weight must be finite and positive")
-        goto 900
-      end if
+      status = ft_status_err(FT_ERR_FORMAT, "rope_freqs.weight must be finite and positive")
+      if (.not. all(ieee_is_finite(model%rope_freqs))) goto 900
+      if (.not. all(model%rope_freqs >= MIN_ROPE_DIVISOR)) goto 900
+      status = ft_status_ok()
     end if
 
     call find_tensor_in_shards(shards, "output.weight", s_idx, t_idx)
@@ -709,9 +711,11 @@ contains
 
   !> Refuse a file with a tensor this engine would leave out. Skipping one gives
   !> wrong answers with no sign of it.
-  subroutine check_tensor_names(shards, n_layers, status)
+  subroutine check_tensor_names(shards, arch, n_layers, experts, status)
     type(ft_gguf_info_t), intent(in) :: shards(:)
+    character(len=*), intent(in) :: arch
     integer, intent(in) :: n_layers
+    logical, intent(in) :: experts
     type(ft_status_t), intent(out) :: status
     integer :: s, i
 
@@ -719,7 +723,7 @@ contains
     do s = 1, size(shards)
       if (.not. allocated(shards(s)%tensors)) cycle
       do i = 1, size(shards(s)%tensors)
-        if (known_tensor(shards(s)%tensors(i)%name, n_layers)) cycle
+        if (known_tensor(shards(s)%tensors(i)%name, arch, n_layers, experts)) cycle
         status = ft_status_err(FT_ERR_UNSUPPORTED, "the model needs a tensor this engine does not use: " // &
                                ft_display_text(shards(s)%tensors(i)%name, .true.))
         return
@@ -727,9 +731,10 @@ contains
     end do
   end subroutine check_tensor_names
 
-  pure logical function known_tensor(name, n_layers) result(known)
-    character(len=*), intent(in) :: name
+  pure logical function known_tensor(name, arch, n_layers, experts) result(known)
+    character(len=*), intent(in) :: name, arch
     integer, intent(in) :: n_layers
+    logical, intent(in) :: experts
     integer :: dot, ios, layer
 
     select case (name)
@@ -745,15 +750,19 @@ contains
     if (verify(name(5:3 + dot), "0123456789") /= 0) return
     read (name(5:3 + dot), *, iostat=ios) layer
     if (ios /= 0 .or. layer >= n_layers) return
+    if (name(5:5) == "0" .and. dot > 2) return
     select case (name(5 + dot:))
-    case ("attn_norm.weight", "post_attention_norm.weight", "attn_post_norm.weight", &
+    case ("attn_post_norm.weight", "ffn_post_norm.weight")
+      known = arch == "olmo2"
+    case ("ffn_gate_inp.weight", "ffn_gate_exps.weight", "ffn_up_exps.weight", "ffn_down_exps.weight")
+      known = experts
+    case ("attn_norm.weight", "post_attention_norm.weight", &
           "attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight", &
           "attn_q.bias", "attn_k.bias", "attn_v.bias", "attn_output.bias", &
           "attn_q_norm.weight", "attn_k_norm.weight", &
-          "ffn_norm.weight", "post_ffw_norm.weight", "ffn_post_norm.weight", &
+          "ffn_norm.weight", "post_ffw_norm.weight", &
           "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight", &
-          "ffn_gate.bias", "ffn_up.bias", "ffn_down.bias", "ffn_gate_inp.weight", &
-          "ffn_gate_exps.weight", "ffn_up_exps.weight", "ffn_down_exps.weight")
+          "ffn_gate.bias", "ffn_up.bias", "ffn_down.bias")
       known = .true.
     end select
   end function known_tensor

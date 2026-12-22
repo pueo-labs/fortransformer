@@ -146,7 +146,7 @@ contains
     integer(int64), allocatable :: moffs(:)
     integer(int64) :: vcount, mcount, ival, i, cap, n_spec, j
     integer(int32) :: bval
-    logical :: found, bflag
+    logical :: found, bflag, named_bos, named_eos
 
     call ft_tokenizer_free(tok)
 
@@ -174,7 +174,7 @@ contains
         end if
         tok%pre_name = pre_s
       else
-        tok%pre_name = "gpt2"
+        tok%pre_name = "default"
       end if
     else
       tok%add_bos_default = .true.
@@ -228,7 +228,11 @@ contains
       tok%token_types = FT_TOK_NORMAL
     end if
 
+    ! Files made for these rules may leave the setting out and expect the token.
+    if (tok%is_bpe) tok%add_bos_default = ft_bpe_adds_bos(tok%pre_name)
+
     call ft_gguf_get_int64(info, "tokenizer.ggml.bos_token_id", ival, found)
+    named_bos = found
     if (found) then
       if (ival < 0_int64 .or. ival >= vcount) then
         status = ft_status_err(FT_ERR_FORMAT, "bos_token_id out of range")
@@ -237,10 +241,11 @@ contains
       end if
       tok%bos_id = int(ival, int32)
     else
-      tok%bos_id = min(1_int32, tok%vocab_size - 1_int32)
+      tok%bos_id = min(merge(11_int32, 1_int32, tok%is_bpe), tok%vocab_size - 1_int32)
     end if
 
     call ft_gguf_get_int64(info, "tokenizer.ggml.eos_token_id", ival, found)
+    named_eos = found
     if (found) then
       if (ival < 0_int64 .or. ival >= vcount) then
         status = ft_status_err(FT_ERR_FORMAT, "eos_token_id out of range")
@@ -249,7 +254,7 @@ contains
       end if
       tok%eos_id = int(ival, int32)
     else
-      tok%eos_id = min(2_int32, tok%vocab_size - 1_int32)
+      tok%eos_id = min(merge(11_int32, 2_int32, tok%is_bpe), tok%vocab_size - 1_int32)
     end if
 
     call ft_gguf_get_int64(info, "tokenizer.ggml.unknown_token_id", ival, found)
@@ -264,12 +269,13 @@ contains
       tok%unk_id = 0_int32
     end if
 
-    ! Files made for these rules may leave the setting out and expect the token.
-    if (tok%is_bpe) tok%add_bos_default = ft_bpe_adds_bos(tok%pre_name)
     call ft_gguf_get_bool(info, "tokenizer.ggml.add_eos_token", bflag, found)
     if (found) tok%add_eos_default = bflag
     call ft_gguf_get_bool(info, "tokenizer.ggml.add_bos_token", bflag, found)
     if (found) tok%add_bos_default = bflag
+    ! A vocabulary too small for llama.cpp's default id has no such token.
+    if (.not. named_bos .and. tok%is_bpe .and. vcount <= 11_int64) tok%add_bos_default = .false.
+    if (.not. named_eos .and. tok%is_bpe .and. vcount <= 11_int64) tok%add_eos_default = .false.
     call ft_gguf_get_bool(info, "tokenizer.ggml.add_space_prefix", bflag, found)
     if (found) tok%add_space_prefix = bflag
 
