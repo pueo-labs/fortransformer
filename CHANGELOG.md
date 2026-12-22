@@ -9,9 +9,10 @@
 - Keep repetition penalties the same when part of the prompt comes from a KV cache. With `--load-kv`, `--kv-dir`, `chat` and `agent`, a penalty used to miss the cached tokens and could change the text.
 - Fix `--receipt` for prompts longer than the token limit, and replay of runs that stopped early.
 - Stop with an error when an option would be ignored, such as `--stop` with `--lookup`, or when a number is incomplete, such as `--temp 0,7`. See [options that do not combine](docs/guide.md#options-that-do-not-combine).
-- `mcp` and `a2a` no longer let the model read files unless you add `--allow-files`. No command lets a model open names that start with a dot.
+- `mcp` and `a2a` no longer let the model read files unless you add `--allow-files`. Models can no longer open names that start with a dot, or their Windows short names.
 - Replace terminal escape codes in model names, error messages and generated text.
 - Keep `chat` open when the context fills up, so the conversation can be saved. `ask` now fits its default reply into the remaining context.
+- Print only the message on an error, without a `STOP 2` line.
 - Read prompts from a file with `--prompt-file`. The Windows download now reads accented text and non-Latin scripts on the command line.
 - Replace a damaged `--kv-dir` entry, refuse an existing `--save-kv` file before generating, and load files with very many tensors or control tokens quickly.
 - Publish a signed build record for each download.
@@ -509,7 +510,7 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 
 - Review the command line and library for behavior that differs from what an option says, and every file format for hostile content. Fix 14 behavior defects and 8 security defects.
 - Fuzz about 17,400 damaged files under a checking build. One file type could write outside an array.
-- Add `test_untrusted` and command-line checks for each finding.
+- Add `test_untrusted` and command-line checks for the findings.
 
 ## Wave 54. LoRA adapters beside the base weights
 

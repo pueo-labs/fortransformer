@@ -9,6 +9,7 @@ module ft_agent
   use ft_kinds, only: int32, int64, real32, real64
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
                        FT_ERR_INVALID_ARG, FT_ERR_FORMAT, FT_ERR_LIMIT, FT_ERR_IO
+  use ft_utf8, only: ft_terminal_text
   use ft_gguf, only: ft_gguf_info_t, ft_gguf_inspect, ft_gguf_free, ft_gguf_get_string
   use ft_sha256, only: ft_sha256_file
   use ft_sci_tools, only: ft_sci_integrate_str, ft_sci_solve_str, ft_sci_fft_str, ft_sci_units_str
@@ -24,7 +25,7 @@ module ft_agent
   implicit none
   private
 
-  public :: FT_AGENT_MAX_MEM, FT_AGENT_MAX_STEPS, path_is_safe_relative
+  public :: FT_AGENT_MAX_MEM, FT_AGENT_MAX_STEPS, path_is_safe_relative, path_is_hidden
   public :: ft_mem_entry_t, ft_context_t, ft_tool_call_t, ft_agent_step_t, &
             ft_agent_result_t, ft_eval_case_t, ft_eval_suite_result_t
   public :: ft_calc_eval, ft_context_init, ft_context_add_msg, &
@@ -930,9 +931,14 @@ contains
   !> Names that start with a dot hold keys and settings more often than notes.
   pure logical function path_is_hidden(p) result(yes)
     character(len=*), intent(in) :: p
+    integer :: i
 
     yes = .false.
     if (len_trim(p) == 0) return
+    ! Windows can open .env by a short name such as ENV~1.
+    do i = 1, len(p) - 1
+      if (p(i:i) == "~" .and. is_digit(p(i+1:i+1))) yes = .true.
+    end do
     if (p(1:1) == ".") yes = index(p, "./") /= 1
     if (index(p, "/.") > 0) yes = .true.
   end function path_is_hidden
@@ -1047,7 +1053,7 @@ contains
         return
       end if
       if (path_is_hidden(call_in%arg_path)) then
-        result_text = "error: read_file does not open names that start with a dot"
+        result_text = "error: read_file does not open names that start with a dot, or short names such as A~1"
         return
       end if
       open (newunit=u, file=trim(call_in%arg_path), access="stream", form="unformatted", &
@@ -1080,6 +1086,10 @@ contains
     case ("model_info")
       if (.not. path_is_safe_relative(call_in%arg_path)) then
         result_text = "error: model_info only permits safe relative paths without '..'"
+        return
+      end if
+      if (path_is_hidden(call_in%arg_path)) then
+        result_text = "error: model_info does not open hidden names"
         return
       end if
       call ft_gguf_inspect(trim(call_in%arg_path), ginfo, st)
@@ -1385,10 +1395,10 @@ contains
         "] prompt=", res%steps(i)%prompt_tokens, " (cached=", res%steps(i)%cached_tokens, &
         ") gen=", res%steps(i)%generated_tokens, ""
       if (res%steps(i)%called_tool) then
-        write (u, '(a,a,a,l1,a,a)') "    tool_call  ", trim(res%steps(i)%tool_name), &
-          "  ok=", res%steps(i)%tool_ok, "  -> ", trim(res%steps(i)%tool_output)
+        write (u, '(a,a,a,l1,a,a)') "    tool_call  ", ft_terminal_text(trim(res%steps(i)%tool_name)), &
+          "  ok=", res%steps(i)%tool_ok, "  -> ", ft_terminal_text(trim(res%steps(i)%tool_output))
       else
-        write (u, '(a,a)') "    final      ", trim(res%steps(i)%model_text)
+        write (u, '(a,a)') "    final      ", ft_terminal_text(trim(res%steps(i)%model_text))
       end if
     end do
     write (u, '(a)') repeat("=", 78)

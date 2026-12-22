@@ -342,6 +342,10 @@ jobs:
           refused --temp 0,7
           refused --max-tokens 3,000
           refused --seed '7 8'
+          refused --draft-k 3
+          refused --lookup --load-kv prefix.ftkv
+          refused --choices a,b --stream
+          refused --json-object --stream
           printf 'he\n' > prompt.txt
           "${run[@]}" "$model" he > typed.json
           "${run[@]}" --prompt-file prompt.txt "$model" > filed.json

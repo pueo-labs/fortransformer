@@ -7,6 +7,7 @@
 !>   - Plain-text report, RFC 8259 JSON summary, and Markdown audit trace export
 module ft_team
   use, intrinsic :: iso_fortran_env, only: output_unit
+  use ft_utf8, only: ft_terminal_text
   use ft_kinds, only: int32, int64, real32, real64
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
                        FT_ERR_IO, FT_ERR_INVALID_ARG
@@ -366,8 +367,8 @@ contains
     do i = 1, res%board%n_entries
       write (u, '(a,i0,a,i0,1x,a,a,a,a)') "  [#", res%board%entries(i)%seq, &
         " R", res%board%entries(i)%round, res%board%entries(i)%author, "/", &
-        res%board%entries(i)%key, "]"
-      write (u, '(a,a)') "    ", trim(res%board%entries(i)%value)
+        ft_terminal_text(res%board%entries(i)%key), "]"
+      write (u, '(a,a)') "    ", ft_terminal_text(trim(res%board%entries(i)%value))
     end do
     write (u, '(a)') repeat("=", 78)
   end subroutine ft_print_team_report
@@ -398,7 +399,7 @@ contains
       if (ios == 0) write (u, '(a,i0,a,i0,1x,a,a,a)', iostat=ios) "### Entry #", res%board%entries(i)%seq, &
         " (Round ", res%board%entries(i)%round, res%board%entries(i)%author, "/", &
         res%board%entries(i)%key // ")"
-      if (ios == 0) write (u, '(a)', iostat=ios) trim(res%board%entries(i)%value)
+      if (ios == 0) write (u, '(a)', iostat=ios) ft_terminal_text(trim(res%board%entries(i)%value))
     end do
     close (u, iostat=close_ios)
     if (ios /= 0 .or. close_ios /= 0) then

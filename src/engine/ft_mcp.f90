@@ -19,7 +19,7 @@ module ft_mcp
   use ft_forward, only: ft_gen_stats_t, ft_prefill_ref, ft_generate_sampled_ref
   use ft_eval, only: ft_prob_summary_t, ft_eval_probs, ft_json_escape, ft_json_real64, &
                      ft_json_extract_string, ft_json_extract_id
-  use ft_agent, only: path_is_safe_relative, ft_context_t, ft_agent_result_t, ft_calc_eval, &
+  use ft_agent, only: path_is_safe_relative, path_is_hidden, ft_context_t, ft_agent_result_t, ft_calc_eval, &
                       ft_context_init, ft_agent_run
   use ft_team, only: ft_team_result_t, ft_team_run, ft_team_format_json
   implicit none
@@ -352,9 +352,9 @@ contains
 
       case ("gguf_info")
         call extract_json_str(s, "path", arg_path, fnd)
-        if (.not. fnd .or. .not. path_is_safe_relative(arg_path)) then
+        if (.not. fnd .or. .not. path_is_safe_relative(arg_path) .or. path_is_hidden(arg_path)) then
           reply = mcp_ok_envelope(id_raw, mcp_tool_result( &
-            "error: gguf_info requires a safe relative path without '..'", .true.))
+            "error: gguf_info requires a safe relative path without '..' or hidden names", .true.))
           return
         end if
         call ft_gguf_inspect(trim(arg_path), ginfo, st)

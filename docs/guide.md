@@ -160,15 +160,17 @@ fortransformer a2a --serve [/path/to/model.gguf]
 
 ### Options that do not combine
 
-A command stops with status 2 when an option would have no effect.
+`run` and `ask` stop with status 2 on these combinations, which used to drop an option without a word.
 
 - `--draft` and `--lookup` take no penalties, `--logit-bias`, `--stop`, `--trace` or `--dump-ops`. `--lookup` is greedy. `--draft` samples with `--temp` alone.
-- `--choices` only scores its labels, so it takes no `--stop`, draft, KV file or second output mode.
-- `--json-object`, `--namelist` and `--schema` take no `--stop` or repetition penalties.
+- `--choices` only scores its labels, so it takes no `--stop`, `--stream`, `--trace`, sampler penalty, draft, KV file or second output mode.
+- `--json-object`, `--namelist` and `--schema` take no `--stop`, `--stream` or repetition penalties.
+- Drafts and typed output start from the full prompt, so they take no `--load-kv` or `--kv-dir`.
+- `--draft-k` needs `--draft`.
 - `--json` writes one object, so it takes no `--stream` or `--dump-ops`.
 - `ask --system` needs a model with a chat template.
 
-Numbers must be complete. `0,7` and `3,000` are errors.
+Filters such as `--top-k` only matter when `--temp` is above 0. Numbers must be complete. `0,7` and `3,000` are errors.
 
 ### Prompts from a file
 
@@ -181,10 +183,11 @@ read such arguments correctly.
 
 `mcp` and `a2a` do not let the model open files unless you add `--allow-files`.
 `agent`, `team` and `pi` do, below the working directory only. No command lets
-a model open a name that starts with a dot, such as `.env`. Start them in a
+a model open a name that starts with a dot, such as `.env`, or a short name
+such as `ENV~1`. Start them in a
 directory without secrets. Escape codes in model names, error messages and
 generated text are replaced before they reach the terminal. JSON output
-escapes them.
+escapes them. `tokenize --decode` writes the exact bytes, for use in a pipe.
 
 For a walkthrough of `pi`, see [local files, graph retrieval and team review](agent-sessions.md).
 Use `/find` before sending a question and `/evidence` after it. `/grounded on`

@@ -213,7 +213,7 @@ program main
             " unknown command '", cmd // "'"
           write (error_unit, '(a,a,a)') "Did you mean '", ft_ui_bold(suggestion, cli_color), &
             "'? Run 'fortransformer --help' for all commands."
-          stop 2
+          stop 2, quiet=.true.
         end if
         call fail_usage("unknown subcommand '" // cmd // "'", "--help")
       end select
@@ -542,12 +542,12 @@ contains
         if (ios /= 0) then
           write (error_unit, '(a,a)') "error: invalid token id in --decode: ", arg_val(p0:p1 - 1)
           call ft_tokenizer_free(tok)
-          stop 1
+          stop 1, quiet=.true.
         end if
         if (parsed_id < 0_int32 .or. int(parsed_id) >= tok%vocab_size) then
           write (error_unit, '(a,a)') "error: token id out of range in --decode: ", arg_val(p0:p1 - 1)
           call ft_tokenizer_free(tok)
-          stop 1
+          stop 1, quiet=.true.
         end if
         k = k + 1
         tmp_ids(k) = parsed_id
@@ -573,14 +573,14 @@ contains
       if (ios /= 0) then
         write (error_unit, '(a,a)') "error: cannot open input file: ", arg_val
         call ft_tokenizer_free(tok)
-        stop 1
+        stop 1, quiet=.true.
       end if
       inquire (unit=u, size=fsize)
       if (fsize < 0_int64 .or. fsize > 16777216_int64) then
         close (u)
         write (error_unit, '(a)') "error: input file size out of safe bounds (0..16 MiB)"
         call ft_tokenizer_free(tok)
-        stop 1
+        stop 1, quiet=.true.
       end if
       allocate (character(len=int(fsize)) :: input_text)
       if (fsize > 0_int64) read (u, iostat=ios) input_text
@@ -588,7 +588,7 @@ contains
       if (ios /= 0) then
         write (error_unit, '(a,a)') "error: failed reading input file: ", arg_val
         call ft_tokenizer_free(tok)
-        stop 1
+        stop 1, quiet=.true.
       end if
     else
       input_text = arg_val
@@ -682,7 +682,7 @@ contains
     character(len=:), allocatable :: choices_csv, constrained_json, bias_csv, schema_path
     type(ft_schema_t) :: schema
     character(len=64) :: model_sha, kv_sha
-    logical :: has_draft, has_lookup, json_mode, has_choices, json_obj_mode, nml_mode, has_kv_dir, did_stream
+    logical :: has_draft, has_draft_k, has_lookup, json_mode, has_choices, json_obj_mode, nml_mode, has_kv_dir, did_stream
     integer :: draft_k, lookup_n, lookup_k, yarn_orig_override
     real(real32) :: yarn_scale_override
     type(ft_choice_result_t) :: cres
@@ -717,6 +717,7 @@ contains
     has_save_kv = .false.
     has_load_kv = .false.
     has_draft = .false.
+    has_draft_k = .false.
     has_lookup = .false.
     json_mode = .false.
     has_choices = .false.
@@ -800,6 +801,7 @@ contains
         if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, val_s)
         call read_number(val_s, draft_k, ios)
+        has_draft_k = .true.
         if (ios /= 0 .or. draft_k < 1 .or. draft_k > 8) &
           call fail_usage("bad value for " // a // ": " // val_s, "run")
         idx = idx + 2
@@ -1037,7 +1039,7 @@ contains
         idx = idx + 2
       else if (index(a, "--") == 1) then
         write (error_unit, '(a,a)') "error: unknown option for run: ", a
-        stop 2
+        stop 2, quiet=.true.
       else
         exit
       end if
@@ -1057,7 +1059,7 @@ contains
       call parse_logit_bias_csv(bias_csv, sp%bias_ids, sp%bias_vals, ios)
       if (ios /= 0) then
         write (error_unit, '(a)') "error: --logit-bias expects comma-separated id:val pairs (e.g. 12:-5.0,42:2.5)"
-        stop 2
+        stop 2, quiet=.true.
       end if
     end if
 
@@ -1069,8 +1071,15 @@ contains
       if (file_exists) call fail_usage("the --save-kv file already exists", "run")
     end if
     if (has_choices .and. (json_obj_mode .or. nml_mode .or. has_draft .or. has_lookup .or. dump_ops .or. &
-                           has_save_kv .or. has_load_kv .or. has_kv_dir .or. len(stop_seq) > 0)) &
-      call fail_usage("--choices scores its labels only. It takes no other output, draft, stop or KV file option", "run")
+                           has_save_kv .or. has_load_kv .or. has_kv_dir .or. len(stop_seq) > 0 .or. stream_mode .or. &
+                           show_trace .or. sampler_uses_history(sp) .or. allocated(sp%bias_ids))) &
+      call fail_usage("--choices scores its labels only. It takes no other output, draft, sampler, stop or KV file option", "run")
+    if ((has_load_kv .or. has_kv_dir) .and. &
+        (has_draft .or. has_lookup .or. json_obj_mode .or. nml_mode .or. allocated(schema_path))) &
+      call fail_usage("drafts and typed output start from the full prompt, so they take no --load-kv or --kv-dir", "run")
+    if (stream_mode .and. (json_obj_mode .or. nml_mode .or. allocated(schema_path))) &
+      call fail_usage("typed output is checked before it is printed, so it takes no --stream", "run")
+    if (has_draft_k .and. .not. has_draft) call fail_usage("--draft-k needs --draft", "run")
     if (json_obj_mode .and. nml_mode) call fail_usage("use --json-object or --namelist, not both", "run")
     if ((json_obj_mode .or. nml_mode) .and. &
         (has_draft .or. has_lookup .or. len(stop_seq) > 0 .or. dump_ops .or. show_trace .or. sampler_uses_history(sp))) &
@@ -1752,7 +1761,7 @@ contains
     end if
     if (has_sys .and. .not. use_chat) then
       write (error_unit, '(a)') "error: this model has no chat template, so --system cannot be used"
-      stop 1
+      stop 2, quiet=.true.
     end if
 
     if (use_chat) then
@@ -2413,7 +2422,7 @@ contains
     call ft_workspace_free(ws)
     call ft_kv_cache_free(kv)
     call ft_model_free(model)
-    if (missed) stop 1
+    if (missed) stop 1, quiet=.true.
   end subroutine run_chat_cmd
 
   subroutine run_bench_cmd(total_args)
@@ -2528,7 +2537,7 @@ contains
     call system_clock(count_rate=rate)
     if (rate <= 0_int64) then
       write (error_unit, '(a)') "error: system_clock unavailable on this platform"
-      stop 1
+      stop 1, quiet=.true.
     end if
     if (stream_res%best_gb_s <= 0.0_real64) stream_res%best_gb_s = 1.0_real64
     write (pp_name, '(a,i0)') "pp", n_pp
@@ -2566,7 +2575,7 @@ contains
           dt = t1 - t0
           if (dt <= 0_int64) then
             write (error_unit, '(a)') "error: system_clock returned non-positive delta in pp bench"
-            stop 1
+            stop 1, quiet=.true.
           end if
           secs = real(dt, real64) / real(rate, real64)
           pp_rates(r) = real(n_pp, real64) / secs
@@ -2581,7 +2590,7 @@ contains
           dt = t1 - t0
           if (dt <= 0_int64) then
             write (error_unit, '(a)') "error: system_clock returned non-positive delta in tg bench"
-            stop 1
+            stop 1, quiet=.true.
           end if
           secs = real(dt, real64) / real(rate, real64)
           tg_rates(r) = real(n_tg, real64) / secs
@@ -2616,7 +2625,7 @@ contains
         cmp_rows(2 * cfg - 1)%intensity_flop_b = real(f_tok, real64) / real(b_tok, real64)
         if (drifts(cfg)%top1_id < 0) then
           write (error_unit, '(a)') "error: invalid or nonfinite benchmark logits"
-          stop 1
+          stop 1, quiet=.true.
         end if
         if (drifts(cfg)%max_abs <= 0.0_real64) then
           cmp_rows(2 * cfg - 1)%parity_status = "equal logits"
@@ -2663,7 +2672,7 @@ contains
         dt = t1 - t0
         if (dt <= 0_int64) then
           write (error_unit, '(a)') "error: system_clock returned non-positive delta in pp bench"
-          stop 1
+          stop 1, quiet=.true.
         end if
         secs = real(dt, real64) / real(rate, real64)
         pp_rates(r) = real(n_pp, real64) / secs
@@ -2678,7 +2687,7 @@ contains
         dt = t1 - t0
         if (dt <= 0_int64) then
           write (error_unit, '(a)') "error: system_clock returned non-positive delta in tg bench"
-          stop 1
+          stop 1, quiet=.true.
         end if
         secs = real(dt, real64) / real(rate, real64)
         tg_rates(r) = real(n_tg, real64) / secs
@@ -3157,7 +3166,7 @@ contains
     if (.not. ft_is_ok(st)) call fail_status(st)
     if (ma%hp%n_vocab /= mb%hp%n_vocab) then
       write (error_unit, '(a)') "error: models have different vocab sizes; cannot diff logits"
-      stop 1
+      stop 1, quiet=.true.
     end if
 
     call ft_tokenizer_encode(ma%tok, prompt_text, ma%tok%add_bos_default, .false., ids_a, st)
@@ -3166,10 +3175,10 @@ contains
     if (.not. ft_is_ok(st)) call fail_status(st)
     if (size(ids_a) /= size(ids_b)) then
       write (error_unit, '(a)') "error: tokenizers produced different token counts for prompt"
-      stop 1
+      stop 1, quiet=.true.
     else if (any(ids_a /= ids_b)) then
       write (error_unit, '(a)') "error: tokenizers produced different token IDs for prompt"
-      stop 1
+      stop 1, quiet=.true.
     end if
 
     call ft_kv_cache_init(kva, ma%hp%n_layers, ma%hp%n_kv_heads, ma%hp%d_head, &
@@ -3479,7 +3488,7 @@ contains
       open (newunit=u, file=suite_path, status="old", action="read", iostat=ios)
       if (ios /= 0) then
         write (error_unit, '(a,a)') "error: cannot open suite file: ", suite_path
-        stop 1
+        stop 1, quiet=.true.
       end if
       n_c = 0
       allocate (cases(0))
@@ -3520,7 +3529,7 @@ contains
       close (u)
       if (n_c == 0) then
         write (error_unit, '(a)') "error: no valid TSV cases found in suite file"
-        stop 1
+        stop 1, quiet=.true.
       end if
     else
       allocate (cases(4))
@@ -4100,7 +4109,7 @@ contains
       call ft_gguf_free(info)
     end do
     write (output_unit, '(a)') repeat("=", 86)
-    if (failed) stop 1
+    if (failed) stop 1, quiet=.true.
   end subroutine run_models_cmd
 
   subroutine run_imatrix_cmd(total_args)
@@ -4226,7 +4235,7 @@ contains
         read (input_unit, '(a)', advance='no', size=sz, iostat=ios) chunk
         if (ios /= 0 .and. ios /= iostat_eor .and. ios /= iostat_end) then
           write (error_unit, '(a)') "error: failed reading passphrase from stdin"
-          stop 1
+          stop 1, quiet=.true.
         end if
         if (sz > 0) then
           if (len(pass_s) + sz <= 4096) then
@@ -4241,7 +4250,7 @@ contains
       if (too_long) then
         pass_s = ""
         write (error_unit, '(a)') "error: passphrase from stdin exceeds 4096-byte limit"
-        stop 1
+        stop 1, quiet=.true.
       end if
       ! Strip trailing CR only (CRLF pipes on Windows), preserving intentional spaces
       do while (len(pass_s) > 0)
@@ -4261,7 +4270,7 @@ contains
     if (trim(in_path) == trim(sig_path)) then
       pass_s = ""
       write (error_unit, '(a)') "error: refusing to overwrite input file with signature (input == output path)"
-      stop 2
+      stop 2, quiet=.true.
     end if
 
     call ft_slh_keygen_from_passphrase(pass_s, pk, sk)
@@ -4275,13 +4284,13 @@ contains
           status="new", action="write", iostat=ios)
     if (ios /= 0) then
       write (error_unit, '(a)') "error: cannot create signature file (choose a new path): " // trim(sig_path)
-      stop 1
+      stop 1, quiet=.true.
     end if
     write (u, iostat=ios) "FTSIG205", pk, sig
     close (u, iostat=close_ios)
     if (ios /= 0 .or. close_ios /= 0) then
       write (error_unit, '(a)') "error: write failed for signature file"
-      stop 1
+      stop 1, quiet=.true.
     end if
 
     call ft_slh_bytes_to_hex(pk, FT_SLH_PK_BYTES, pk_hex)
@@ -4324,7 +4333,7 @@ contains
     if (.not. has_pk .and. .not. (trust_embedded .and. total_args - idx + 1 == 2)) then
       write (error_unit, '(a)') "usage: fortransformer verify <file> <sig.ftsig> <expected_pk_hex>"
       write (error_unit, '(a)') "   or: fortransformer verify --trust-embedded-key <file> <sig.ftsig>"
-      stop 2
+      stop 2, quiet=.true.
     end if
     call get_arg_alloc(idx, in_path)
     call get_arg_alloc(idx + 1, sig_path)
@@ -4335,25 +4344,25 @@ contains
           status="old", action="read", iostat=ios)
     if (ios /= 0) then
       write (error_unit, '(a)') "error: cannot open signature file: " // trim(sig_path)
-      stop 1
+      stop 1, quiet=.true.
     end if
     fsz = -1_int64
     inquire (unit=u, size=fsz, iostat=ios)
     if (ios /= 0 .or. fsz /= exp_sz) then
       close (u)
       write (error_unit, '(a)') "error: signature file invalid length (expected 17128 bytes)"
-      stop 1
+      stop 1, quiet=.true.
     end if
     magic = ""
     read (u, iostat=ios) magic, file_pk, sig
     close (u)
     if (ios /= 0) then
       write (error_unit, '(a)') "error: failed reading FTSIG205 signature file"
-      stop 1
+      stop 1, quiet=.true.
     end if
     if (magic /= "FTSIG205") then
       write (error_unit, '(a)') "error: invalid FTSIG205 signature header"
-      stop 1
+      stop 1, quiet=.true.
     end if
 
     if (has_pk) then
@@ -4361,7 +4370,7 @@ contains
       if (.not. ft_is_ok(st)) call fail_status(st)
       if (any(file_pk /= exp_pk)) then
         write (error_unit, '(a)') "VERIFY FAIL: public key does not match expected key"
-        stop 1
+        stop 1, quiet=.true.
       end if
     else
       exp_pk = file_pk
@@ -4379,7 +4388,7 @@ contains
       write (output_unit, '(a,a)') "  sha3-512       ", sha3_hex
     else
       write (error_unit, '(a,a)') "VERIFY FAIL (FIPS 205 SLH-DSA-SHAKE-128f): ", trim(in_path)
-      stop 1
+      stop 1, quiet=.true.
     end if
   end subroutine run_verify_cmd
 
@@ -4441,7 +4450,7 @@ contains
       write (error_unit, '(a)') "error: this is not the recorded model"
       write (error_unit, '(a,a)') "  recorded  ", old%model_sha256
       write (error_unit, '(a,a)') "  given     ", sha
-      stop 1
+      stop 1, quiet=.true.
     end if
     allocate (model)
     call ft_model_load(model_path, model, st)
@@ -4578,7 +4587,10 @@ contains
     end if
     if (len(text) == 0) then
       write (error_unit, '(a)') "error: the prompt file is empty"
-      stop 1
+      stop 1, quiet=.true.
+    else if (.not. ft_utf8_valid(text)) then
+      write (error_unit, '(a)') "error: the prompt file is not valid UTF-8"
+      stop 1, quiet=.true.
     end if
   end subroutine read_prompt_file
 
@@ -4730,7 +4742,7 @@ contains
     else
       write (error_unit, '(a,a,a)') "Run 'fortransformer ", trim(subcmd), " --help' for usage."
     end if
-    stop 2
+    stop 2, quiet=.true.
   end subroutine fail_usage
 
   subroutine print_full_help()
@@ -4789,8 +4801,9 @@ contains
     print '(a)', "  fortransformer team [--max-rounds R] [--save-trace F] [--no-think] [--opt|--par] [--json] <model.gguf> <goal>"
     print '(a)', "  fortransformer pi [--ctx C] [--max-tokens M] [--no-think] [--opt|--par] <model.gguf>"
     print '(a)', "  fortransformer graph [--hops H] [--query Q] [--json] <file1.f90|triples.tsv> [...]"
-    print '(a)', "  fortransformer mcp [--ctx C] [--kv-f16|--kv-q8] [--opt|--par] [model.gguf]"
-    print '(a)', "  fortransformer a2a [--card|--serve] [--ctx C] [--kv-f16|--kv-q8] [--opt|--par] [model.gguf]"
+    print '(a)', "  fortransformer mcp [--allow-files] [--ctx C] [--kv-f16|--kv-q8] [--opt|--par] [model.gguf]"
+    print '(a)', "  fortransformer a2a [--card|--serve] [--allow-files] [--ctx C] [--kv-f16|--kv-q8]"
+    print '(a)', "                     [--opt|--par] [model.gguf]"
     print '(a)', ""
     print '(a)', ft_ui_dim("Global: -v|-V|--version  |  NO_COLOR=1 or --no-color  |  FORTRANSFORMER_MODEL=<path>", cli_color)
   end subroutine print_full_help
@@ -4959,14 +4972,14 @@ contains
 
     write (error_unit, '(a,a,a,a)') "error [", ft_status_name(st%code), &
       "]: ", ft_display_text(st%message)
-    stop 1
+    stop 1, quiet=.true.
   end subroutine fail_status
 
   subroutine print_usage_and_fail()
     write (error_unit, '(a)') &
       "usage: fortransformer info|models|tokenize|run|chat|bench|ppl|probs|embed|diff|" // &
       "attn|imatrix|agent|team|pi|graph|eval|mcp|a2a|sign|verify|doctor [options]"
-    stop 2
+    stop 2, quiet=.true.
   end subroutine print_usage_and_fail
 
   !> Take back a chat message that got no answer. The exit status reports it.

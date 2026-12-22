@@ -14,6 +14,7 @@ program test_untrusted
   call expert_counts()
   call many_empty_tensors()
   call terminal_text()
+  call reports()
   call slow_integral()
   call hidden_files()
   call cached_history()
@@ -91,14 +92,14 @@ contains
 
   !> Comparing every pair took minutes for a file of a few megabytes.
   subroutine many_empty_tensors()
-    integer, parameter :: N = 40000
+    integer, parameter :: N = 100000
     type(ft_st_info_t) :: info
     character(len=:), allocatable :: head
     character(len=64) :: item
     integer :: i, at
     integer(int64) :: t0, t1, hz
 
-    allocate (character(len=N * 60) :: head)
+    allocate (character(len=N * 62) :: head)
     head(1:1) = "{"
     at = 1
     do i = 1, N
@@ -112,7 +113,7 @@ contains
     call ft_safetensors_inspect(path, info, st)
     call system_clock(t1)
     call check(ft_is_ok(st) .and. info%tensor_count == N, "many empty tensors: " // st%message)
-    call check(t1 - t0 < 20_int64 * hz, "many empty tensors load in seconds")
+    call check(t1 - t0 < 40_int64 * hz, "many empty tensors load in seconds")
 
     call small('{"a":{"dtype":"I8","shape":[4],"data_offsets":[0,4]},"b":{"dtype":"I8","shape":[4],"data_offsets":[4,8]}}')
     call check(ft_is_ok(st), "adjacent tensors: " // st%message)
@@ -157,6 +158,30 @@ contains
     call check(ft_utf8_valid("caf" // e_acute) .and. .not. ft_utf8_valid("caf" // char(233)), "UTF-8 check")
   end subroutine terminal_text
 
+  !> Reports print model and file text to a terminal.
+  subroutine reports()
+    type(ft_agent_result_t) :: agent
+    type(ft_team_result_t) :: team
+    character(len=:), allocatable :: bytes
+    integer :: u
+
+    allocate (agent%steps(2))
+    agent%n_steps = 2
+    agent%steps(1)%called_tool = .true.
+    agent%steps(1)%tool_name = "a" // achar(27) // "[2J"
+    agent%steps(1)%tool_output = "b" // achar(27) // "[2J"
+    agent%steps(2)%model_text = "c" // achar(27) // "[2J"
+    team%board%n_entries = 1
+    team%board%entries(1)%key = "d" // achar(27) // "[2J"
+    team%board%entries(1)%value = "e" // achar(27) // "[2J"
+    open (newunit=u, file=path, status="replace", action="write")
+    call ft_print_agent_report("m", agent, u)
+    call ft_print_team_report("m", team, u)
+    close (u)
+    call slurp(path, bytes)
+    call check(index(bytes, "[2J") > 0 .and. index(bytes, achar(27)) == 0, "no escape codes in agent and team reports")
+  end subroutine reports
+
   subroutine slow_integral()
     character(len=:), allocatable :: out
 
@@ -168,6 +193,7 @@ contains
 
   subroutine hidden_files()
     type(ft_tool_call_t) :: request
+    type(ft_mcp_server_t) :: server
     type(ft_context_t) :: context
     type(ft_tokenizer_t) :: tok
     character(len=:), allocatable :: text
@@ -183,7 +209,15 @@ contains
     request%arg_path = "./.test_untrusted.tmp"
     call ft_agent_exec_tool(request, context, tok, text, ok)
     call check(.not. ok .and. index(text, "canary") == 0, "a dot file behind ./")
+    request%name = "model_info"
+    call ft_agent_exec_tool(request, context, tok, text, ok)
+    call check(.not. ok .and. index(text, "hidden") > 0, "model_info refuses a dot file")
     call wipe(".test_untrusted.tmp")
+    request%name = "read_file"
+    request%arg_path = "d/TEST_U~1.TMP"
+    call ft_agent_exec_tool(request, context, tok, text, ok)
+    call check(.not. ok .and. index(text, "short names") > 0, "a Windows short name")
+    call check(.not. server%allow_files, "MCP file reads are off by default")
     call spill(path, "notes")
     request%arg_path = path
     call ft_agent_exec_tool(request, context, tok, text, ok)
