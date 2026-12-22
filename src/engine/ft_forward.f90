@@ -168,8 +168,6 @@ contains
       status = ft_status_err(FT_ERR_LIMIT, "position exceeds active context_length")
       return
     end if
-    call go_to(kv, pos0, status)
-    if (.not. ft_is_ok(status)) return
 
     do_dump = present(dump_unit)
     du = -1
@@ -205,6 +203,9 @@ contains
         end if
       end if
     end if
+
+    call go_to(kv, pos0, status)
+    if (.not. ft_is_ok(status)) return
 
     d      = model%hp%n_embd
     n_ff   = model%hp%n_ff
@@ -961,6 +962,7 @@ contains
     integer(int8), allocatable :: q8_q(:, :)
     integer(int16), allocatable :: qk_q(:, :)
     integer(int32), allocatable :: qk_bs(:, :)
+    integer :: gated
     real(real32), allocatable :: qg_blk(:, :), gate_blk(:, :)
     type(moe_scratch_t) :: moe
     type(ft_delta_work_t) :: delta
@@ -1018,7 +1020,8 @@ contains
     end if
     if (astat == 0 .and. do_all_logits) allocate (lm_blk(model%hp%n_vocab, tile), stat=astat)
     if (astat == 0 .and. model%hp%n_experts > 0) call moe_scratch_init(moe, model%hp, tile, astat)
-    if (astat == 0 .and. model%hp%gated_attention) allocate (qg_blk(2 * q_dim, tile), gate_blk(q_dim, tile), stat=astat)
+    gated = merge(q_dim, 0, model%hp%gated_attention)
+    if (astat == 0) allocate (qg_blk(2 * gated, tile), gate_blk(gated, tile), stat=astat)
     if (astat /= 0) then
       status = ft_status_err(FT_ERR_LIMIT, "not enough memory for prefill scratch, try a shorter prompt or tile")
       return

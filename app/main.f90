@@ -38,7 +38,7 @@ program main
                             ft_tokenizer_token_text, ft_tokenizer_token_bytes, ft_tokenizer_encode, &
                             ft_tokenizer_detokenize, FT_CHAT_AUTO, FT_CHAT_CHATML, &
                             FT_CHAT_LLAMA3, ft_chat_msg_t, ft_chat_detect_template, &
-                            ft_chat_format_tokens, &
+                            ft_chat_format_tokens, ft_chat_opens_reasoning, ft_chat_drop_reasoning, &
                             ft_model_t, ft_kv_cache_t, &
                             FT_KV_F32, FT_KV_F16, FT_KV_Q8_0, &
                             ft_workspace_t, ft_token_trace_t, ft_gen_stats_t, &
@@ -1895,7 +1895,7 @@ contains
     type(ft_sampler_params_t) :: sp
     type(ft_rng_t) :: rng
     type(ft_gen_stats_t) :: gstats, last_stats
-    type(ft_chat_msg_t), allocatable :: history(:), tmp_h(:)
+    type(ft_chat_msg_t), allocatable :: history(:), tmp_h(:), sent(:)
     type(ft_status_t) :: st
     character(len=:), allocatable :: lora_path
     real(real32), allocatable :: lora_scale
@@ -2308,7 +2308,12 @@ contains
       call move_alloc(tmp_h, history)
       n_msgs = n_msgs + 1
 
-      call ft_chat_format_tokens(model%tok, chat_fmt, history, .true., prompt_ids, st, no_think=no_think)
+      ! Earlier replies go back without their reasoning, as chat templates do.
+      sent = history(1:n_msgs)
+      do i = 1, n_msgs
+        if (sent(i)%role == "assistant") sent(i)%content = ft_chat_drop_reasoning(sent(i)%content)
+      end do
+      call ft_chat_format_tokens(model%tok, chat_fmt, sent, .true., prompt_ids, st, no_think=no_think)
       if (.not. ft_is_ok(st)) then
         write (error_unit, '(a,a)') "chat format error: ", st%message
         call drop_message(history, n_msgs, missed)
@@ -2389,6 +2394,8 @@ contains
       end do
       tmp_h(n_msgs + 1)%role = "assistant"
       tmp_h(n_msgs + 1)%content = detok_gen
+      if (ft_chat_opens_reasoning(model%tok, chat_fmt, no_think)) &
+        tmp_h(n_msgs + 1)%content = "<think>" // new_line("a") // detok_gen
       call move_alloc(tmp_h, history)
       n_msgs = n_msgs + 1
     end do

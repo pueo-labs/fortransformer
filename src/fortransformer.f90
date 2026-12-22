@@ -71,7 +71,8 @@ module fortransformer
                           ft_detok_stream_init, ft_detok_stream_push, &
                           ft_detok_stream_flush
   use ft_chat, only: FT_CHAT_AUTO, FT_CHAT_CHATML, FT_CHAT_LLAMA3, ft_chat_msg_t, &
-                     ft_chat_detect_template, ft_chat_format_tokens
+                     ft_chat_detect_template, ft_chat_format_tokens, &
+                     ft_chat_opens_reasoning, ft_chat_drop_reasoning
   use ft_kv_cache, only: FT_KV_F32, FT_KV_F16, FT_KV_Q8_0, FT_KV_Q8_BLK, &
                          ft_kv_cache_t, ft_kv_cache_init, &
                          ft_kv_cache_reset, ft_kv_cache_free, ft_kv_cache_store, &
@@ -234,7 +235,8 @@ module fortransformer
             ft_tokenizer_encode, ft_tokenizer_detokenize, &
             ft_detok_stream_init, ft_detok_stream_push, ft_detok_stream_flush
   public :: FT_CHAT_AUTO, FT_CHAT_CHATML, FT_CHAT_LLAMA3, ft_chat_msg_t, &
-            ft_chat_detect_template, ft_chat_format_tokens
+            ft_chat_detect_template, ft_chat_format_tokens, &
+            ft_chat_opens_reasoning, ft_chat_drop_reasoning
   public :: FT_KV_F32, FT_KV_F16, FT_KV_Q8_0, FT_KV_Q8_BLK, &
             ft_kv_cache_t, ft_kv_cache_init, &
             ft_kv_cache_reset, ft_kv_cache_free, ft_kv_cache_store, &

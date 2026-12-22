@@ -6,6 +6,9 @@ Everyday use is faster and clearer.
 
 - Run [Qwen3.5 text models](docs/guide.md#linear-attention-models), which use linear attention in three of four layers.
 - Open a chat reply as the file's own template does, with or without a block to think in.
+- `chat` leaves the reasoning of earlier replies out of the next prompt, as the models' templates do. `/save` still writes it.
+- `agent` no longer runs a tool call that appears inside a finished `<think>` block.
+- Load tensors whose shape ends in ones, such as `[1024, 2048, 1, 1]`.
 - Every command now uses the parallel path by default. Only `ask` and `chat` did, and the `agent` line of the quickstart took minutes. Choose with `--par`, `--opt` or `--ref`, which every model command now accepts. `run --receipt` keeps the reference path unless you choose one.
 - `embed --json` prints every value and `probs --json` the distribution, with `--logit-lens` too.
 - `agent` and `team` report each step on standard error. `--quiet` turns that off.

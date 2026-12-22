@@ -204,6 +204,7 @@ contains
     type(ft_kv_cache_t) :: kv
     type(ft_workspace_t) :: ws
     character(len=64) :: id
+    real(real32) :: few(1)
     logical :: ok
 
     call ft_gen_synthetic_qwen35_gguf(path, 2, 2, 8, 64, st)
@@ -214,6 +215,10 @@ contains
     call ft_prefill_ref(model, kv, ws, ids(:9), st)
     call ft_kv_cache_save("test_linear_attention_kv.tmp", kv, id, ids(:9), st)
     call check(st%code == FT_ERR_UNSUPPORTED, "saving the state is refused")
+    call ft_forward_token_ref(model, kv, ws, ids(10), 9, st, capture_q_layer=2, q_capture=few)
+    call check(st%code == FT_ERR_INVALID_ARG, "a small buffer is refused")
+    call ft_forward_token_ref(model, kv, ws, ids(10), 9, st)
+    call check(ft_is_ok(st), "and the state can still be used")
     call ft_kv_cache_init(kv, 2, 1, 8, 64, st)
     call ft_forward_token_ref(model, kv, ws, ids(1), 0, st)
     call check(st%code == FT_ERR_INVALID_ARG, "a plain cache is refused")
@@ -241,6 +246,12 @@ contains
       call ft_model_load(path, model, st)
       call check(.not. ft_is_ok(st), "refused: " // trim(keys(m)))
     end do
+
+    call ft_gen_synthetic_qwen35_gguf(path, 4, 4, 8, 64, st)
+    call patch("blk.0.", "attn_q.weight", "ffn_up.weight")
+    call ft_model_load(path, model, st)
+    call check(.not. ft_is_ok(st), "refused: a layer of both kinds")
+    if (.not. ft_is_ok(st)) call check(index(st%message, "both full and linear") > 0, "and says so")
   end subroutine bad_files
 
   pure function i32(v) result(b)
@@ -250,8 +261,10 @@ contains
   end function i32
 
   !> Overwrite what follows the first copy of mark.
-  subroutine patch(mark, new)
+  !> With old, the copy of mark that old follows, and new replaces old.
+  subroutine patch(mark, new, old)
     character(len=*), intent(in) :: mark, new
+    character(len=*), intent(in), optional :: old
     character(len=:), allocatable :: bytes
     integer :: u, n, at
 
@@ -260,6 +273,7 @@ contains
     allocate (character(len=n) :: bytes)
     read (u) bytes
     at = index(bytes, mark)
+    if (present(old)) at = index(bytes, mark // old)
     call check(at > 0, "patch point")
     if (at > 0) write (u, pos=at + len(mark)) new
     close (u)
@@ -284,6 +298,7 @@ contains
     call check(ok, "a file with prediction layers loads")
     if (.not. ok) return
     call check(b%hp%n_layers == 4, "they are not run")
+    call check(b%weight_bytes == a%weight_bytes, "and not counted")
     call start(b, kv, ws, 64)
     call ft_prefill_ref(b, kv, ws, ids(:12), st)
     call check(ft_is_ok(st) .and. same(want, ws%logits), "and change nothing")
@@ -311,7 +326,7 @@ contains
 
   !> The end of the chat template says how a reply opens.
   subroutine thinking()
-    character(len=*), parameter :: nl = achar(92) // "n"
+    character(len=*), parameter :: nl = achar(92) // "n", lf = achar(10)
     character(len=*), parameter :: head = "{%- if add_generation_prompt %}{{ '<|im_start|>assistant" // nl // "' }}{%- if "
     character(len=*), parameter :: closed = "{{ '<think>" // nl // nl // "</think>" // nl // nl // "' }}"
     character(len=*), parameter :: opened = "{{ '<think>" // nl // "' }}"
@@ -323,6 +338,12 @@ contains
     call check(think_of(head // "enable_thinking is defined and enable_thinking is false %}" // closed // &
                         "{%- endif %}{%- endif %}") == FT_THINK_NONE, "nothing written, as Qwen 3")
     call check(think_of(opened // "no end") == FT_THINK_NONE, "only the end of the template counts")
+
+    call check(ft_chat_drop_reasoning("<think>" // lf // "2+2" // lf // "</think>" // lf // lf // "4") == "4", "answer only")
+    call check(ft_chat_drop_reasoning("<think>" // lf // "2+") == "", "a thought without an end is no answer")
+    call check(ft_chat_drop_reasoning("<think></think>") == "", "nothing after the thought")
+    call check(ft_chat_drop_reasoning("Write </think> to end it") == "Write </think> to end it", "no thought, no change")
+    call check(ft_chat_drop_reasoning("") == "", "empty reply")
   end subroutine thinking
 
   integer function think_of(template) result(think)

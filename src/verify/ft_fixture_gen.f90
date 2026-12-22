@@ -1063,19 +1063,23 @@ contains
     if (ok) rel_off = next_off
   end subroutine add_tinfo_1d
 
-  subroutine add_tinfo_2d(b, name, n0, n1, rel_off, align, is_le)
+  !> With trailing, the shape is written as [n0, n1, 1, 1].
+  subroutine add_tinfo_2d(b, name, n0, n1, rel_off, align, is_le, trailing)
     type(ft_byte_builder_t), intent(inout) :: b
     character(len=*), intent(in) :: name
     integer, intent(in) :: n0, n1
     integer(int64), intent(inout) :: rel_off
     integer(int64), intent(in) :: align
     logical, intent(in) :: is_le
-    integer(int64) :: dims(2), nb, next_off
+    logical, intent(in), optional :: trailing
+    integer(int64) :: dims(4), nb, next_off
+    integer :: n_dims
     logical :: ok
 
-    dims(1) = int(n0, int64)
-    dims(2) = int(n1, int64)
-    call append_tensor_header(b, name, dims, GGML_TYPE_F32, rel_off, is_le)
+    dims = [int(n0, int64), int(n1, int64), 1_int64, 1_int64]
+    n_dims = 2
+    if (present(trailing)) n_dims = merge(4, 2, trailing)
+    call append_tensor_header(b, name, dims(1:n_dims), GGML_TYPE_F32, rel_off, is_le)
     nb = 4_int64 * dims(1) * dims(2)
     call ft_align_up_i64(rel_off + nb, align, next_off, ok)
     if (ok) rel_off = next_off
@@ -1854,7 +1858,8 @@ contains
       tag = tag + 1
       if (pass == 1) then
         if (n1 == 0) call add_tinfo_1d(b, name, n0, rel_off, ALIGN, .true.)
-        if (n1 > 0) call add_tinfo_2d(b, name, n0, n1, rel_off, ALIGN, .true.)
+        if (n1 > 0) call add_tinfo_2d(b, name, n0, n1, rel_off, ALIGN, .true., &
+                                      trailing=index(name, "attn_gate") > 0)
         return
       end if
       do j = 1, max(1, n1)

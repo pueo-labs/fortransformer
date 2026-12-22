@@ -493,7 +493,7 @@ contains
 
     call check_tensor_names(shards, model%hp, n_file_layers, status)
     if (.not. ft_is_ok(status)) goto 900
-    call tensor_totals(shards, model%weight_bytes, model%load_copy_bytes, model%expert_bytes)
+    call tensor_totals(shards, model%hp%n_layers, model%weight_bytes, model%load_copy_bytes, model%expert_bytes)
     if (present(experts_on_demand)) model%experts%on_demand = experts_on_demand
     if (model%experts%on_demand .and. (model%hp%n_experts <= 0 .or. model%expert_bytes <= 0_int64)) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "this model has no experts to read on demand")
@@ -554,7 +554,14 @@ contains
       prefix = "blk." // trim(lnum) // "."
       call find_tensor_in_shards(shards, prefix // "ssm_a", s_idx, t_idx)
       model%layers(l)%is_recurrent = model%hp%n_recurrent > 0 .and. t_idx > 0_int64
-      if (model%layers(l)%is_recurrent) n_rec = n_rec + 1
+      if (model%layers(l)%is_recurrent) then
+        n_rec = n_rec + 1
+        call find_tensor_in_shards(shards, prefix // "attn_q.weight", s_idx, t_idx)
+        if (t_idx > 0_int64) then
+          status = ft_status_err(FT_ERR_FORMAT, "a layer has both full and linear attention tensors: " // prefix // "attn_q.weight")
+          goto 900
+        end if
+      end if
       model%layers(l)%slot = merge(n_rec, l - n_rec, model%layers(l)%is_recurrent)
 
       if (model%hp%no_rope_layer_step > 0) then
@@ -876,11 +883,27 @@ contains
     end do
   end subroutine check_tensor_names
 
+  !> N of a tensor named blk.N.something, or -1.
+  pure integer function layer_number(name) result(layer)
+    character(len=*), intent(in) :: name
+    integer :: dot, ios
+
+    layer = -1
+    if (len(name) < 7) return
+    if (name(1:4) /= "blk.") return
+    dot = index(name(5:), ".")
+    if (dot < 2 .or. dot > 6) return
+    if (verify(name(5:3 + dot), "0123456789") /= 0) return
+    if (name(5:5) == "0" .and. dot > 2) return
+    read (name(5:3 + dot), *, iostat=ios) layer
+    if (ios /= 0) layer = -1
+  end function layer_number
+
   pure logical function known_tensor(name, arch, n_layers, n_file_layers, experts) result(known)
     character(len=*), intent(in) :: name, arch
     integer, intent(in) :: n_layers, n_file_layers
     logical, intent(in) :: experts
-    integer :: dot, ios, layer
+    integer :: dot, layer
 
     select case (name)
     case ("token_embd.weight", "output_norm.weight", "output.weight", "rope_freqs.weight")
@@ -888,14 +911,9 @@ contains
       return
     end select
     known = .false.
-    if (len(name) < 7) return
-    if (name(1:4) /= "blk.") return
+    layer = layer_number(name)
+    if (layer < 0 .or. layer >= n_file_layers) return
     dot = index(name(5:), ".")
-    if (dot < 2 .or. dot > 6) return
-    if (verify(name(5:3 + dot), "0123456789") /= 0) return
-    read (name(5:3 + dot), *, iostat=ios) layer
-    if (ios /= 0 .or. layer >= n_file_layers) return
-    if (name(5:5) == "0" .and. dot > 2) return
     if (layer >= n_layers) then
       known = .true. ! a whole layer that the main pass does not run
       return
@@ -1057,9 +1075,10 @@ contains
 
   !> Sum tensor payloads and find the largest temporary the loader holds beside
   !> its destination. Only F32 matrices are decoded through a second buffer.
-  !> Stacked expert tensors are the only ones with three dimensions.
-  subroutine tensor_totals(shards, total, largest_copy, experts)
+  !> Layers past n_layers are in the file but never loaded.
+  subroutine tensor_totals(shards, n_layers, total, largest_copy, experts)
     type(ft_gguf_info_t), intent(in) :: shards(:)
+    integer, intent(in) :: n_layers
     integer(int64), intent(out) :: total, largest_copy, experts
     integer(int64) :: i, copy
     integer :: s
@@ -1070,11 +1089,11 @@ contains
     do s = 1, size(shards)
       do i = 1_int64, shards(s)%tensor_count
         associate (t => shards(s)%tensors(i))
+          if (layer_number(t%name) >= n_layers) cycle
           total = total + t%n_bytes
-          if (t%n_dims == 3_int32) experts = experts + t%n_bytes
+          if (index(t%name, "_exps.") > 0) experts = experts + t%n_bytes
           if (t%ggml_type /= GGML_TYPE_F32 .or. t%n_dims < 2_int32) cycle
-          copy = t%n_bytes
-          if (t%n_dims == 3_int32) copy = copy / max(1_int64, t%dims(3))
+          copy = t%n_bytes / t%dims(3)
           largest_copy = max(largest_copy, copy)
         end associate
       end do
@@ -1424,8 +1443,7 @@ contains
       status = ft_status_err(FT_ERR_UNSUPPORTED, "1D norm tensor must be F32: " // name)
       return
     end if
-    if (info%tensors(tidx)%n_dims /= 1_int32 .or. &
-        info%tensors(tidx)%dims(1) /= int(n0, int64)) then
+    if (any(info%tensors(tidx)%dims /= [int(n0, int64), 1_int64, 1_int64, 1_int64])) then
       status = ft_status_err(FT_ERR_FORMAT, "unexpected 1D shape for tensor: " // name)
       return
     end if
@@ -1449,9 +1467,8 @@ contains
       status = ft_status_err(FT_ERR_FORMAT, "missing required tensor: " // name)
       return
     end if
-    if (info%tensors(tidx)%n_dims /= 2_int32 .or. &
-        info%tensors(tidx)%dims(1) /= int(n0, int64) .or. &
-        info%tensors(tidx)%dims(2) /= int(n1, int64)) then
+    ! Some converters write trailing dimensions of 1, such as [n0, n1, 1, 1].
+    if (any(info%tensors(tidx)%dims /= [int(n0, int64), int(n1, int64), 1_int64, 1_int64])) then
       status = ft_status_err(FT_ERR_FORMAT, "unexpected 2D shape for tensor: " // name)
       return
     end if
@@ -1552,10 +1569,7 @@ contains
       status = ft_status_err(FT_ERR_FORMAT, "missing required 3D MoE tensor: " // name)
       return
     end if
-    if (info%tensors(tidx)%n_dims /= 3_int32 .or. &
-        info%tensors(tidx)%dims(1) /= int(n0, int64) .or. &
-        info%tensors(tidx)%dims(2) /= int(n1, int64) .or. &
-        info%tensors(tidx)%dims(3) /= int(n_exp, int64)) then
+    if (any(info%tensors(tidx)%dims /= [int(n0, int64), int(n1, int64), int(n_exp, int64), 1_int64])) then
       status = ft_status_err(FT_ERR_FORMAT, "unexpected 3D shape for MoE tensor: " // name)
       return
     end if

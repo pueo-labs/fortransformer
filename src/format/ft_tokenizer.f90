@@ -998,7 +998,10 @@ contains
       is_control_name = .true.
     case default
       is_control_name = name == "<" // BAR // "end" // LOW // "of" // LOW // "sentence" // BAR // ">" .or. &
-        name == "<" // BAR // "begin" // LOW // "of" // LOW // "sentence" // BAR // ">"
+        name == "<" // BAR // "begin" // LOW // "of" // LOW // "sentence" // BAR // ">" .or. &
+        name == "<" // BAR // "fim" // LOW // "begin" // BAR // ">" .or. &
+        name == "<" // BAR // "fim" // LOW // "hole" // BAR // ">" .or. &
+        name == "<" // BAR // "fim" // LOW // "end" // BAR // ">"
     end select
   end function is_control_name
 
