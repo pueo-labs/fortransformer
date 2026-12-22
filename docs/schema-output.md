@@ -91,7 +91,35 @@ A compiled schema is read only and can serve many requests.
 
 ## Does it help?
 
-@@RESULTS@@
+For form, yes with a very small model. For facts, no clear gain here.
+
+[This program](../example/measure_schema.f90) builds 48 short maintenance notes
+with known answers and asks for four fields. Each mode gets the same prompt and
+always takes the most likely token.
+
+| Model (Q4_K_M) | Mode | Plain JSON object | Pump | State | Hours | Leak | Usable and all right | Tokens per note | ms per token |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Qwen3-0.6B | free text | 0 | 28 | 40 | 48 | 48 | 0 | 42.6 | 67.1 |
+| Qwen3-0.6B | `--json-object` | 48 | 28 | 39 | 48 | 48 | 23 | 37.6 | 71.3 |
+| Qwen3-0.6B | `--schema` | 48 | 36 | 36 | 48 | 48 | 26 | 32.8 | 66.3 |
+| Qwen3-1.7B | free text | 48 | 24 | 38 | 48 | 48 | 22 | 33.8 | 123.8 |
+| Qwen3-1.7B | `--json-object` | 48 | 24 | 38 | 48 | 48 | 22 | 32.8 | 128.3 |
+| Qwen3-1.7B | `--schema` | 48 | 24 | 38 | 48 | 48 | 22 | 32.8 | 124.0 |
+
+- The 0.6B model wrapped every free answer in a Markdown code fence, so none
+  parsed as it stood. A program could strip the fence. The three modes hold
+  similar facts.
+- The 1.7B model already wrote plain objects, so the schema changed no score.
+- Both models often named the wrong pump when the note mentioned two. **About half
+  of the well-formed answers held at least one wrong value.**
+- A schema added no time per token that this run could show. `--json-object`
+  added about 4 ms, because most of the vocabulary is valid inside a free string.
+- Each request first spends about 78 ms on a table of token bytes. That time
+  is part of the reported time to first token.
+
+One prompt, one task, two models and generated notes. Times are from one run on
+shared four-core hosted runners with Flang, and the two models ran on different
+processors, so compare times only within a model.
 
 ## How it is checked
 
