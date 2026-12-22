@@ -41,7 +41,7 @@ runs produced the same digest over every logit.
 - A faster drive shifts these numbers. Read per token divided by your drive's
   speed gives the added time. A local NVMe drive has not been measured.
 - Loading everything stays the best choice when it fits.
-- Prompts are grouped by expert, so each expert is read at most once for each
+- With `--opt` or `--par`, prompts are grouped by expert, so each expert is read at most once for each
   layer and tile of 64 tokens. Limited runs processed prompts at about 6.5
   tokens per second against 10.9 when loaded.
 

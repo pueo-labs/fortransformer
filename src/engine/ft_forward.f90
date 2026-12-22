@@ -425,7 +425,10 @@ contains
         if (do_dump) call dump_op(du, "ffn_norm", l - 1, pos0, ws%xb, d)
         call moe_ffn_token(model%layers(l), l, model%experts, model%hp, ws%xb, ws%xb2, ws, &
                            do_opt, do_par, do_det, status)
-        if (.not. ft_is_ok(status)) return
+        if (.not. ft_is_ok(status)) then
+          kv%n_used = min(kv%n_used, pos0) ! this position is incomplete
+          return
+        end if
         if (allocated(model%layers(l)%ffn_post_norm)) then
           call rmsnorm_inplace(ws%xb2, d, model%layers(l)%ffn_post_norm, model%hp%rms_eps)
         end if
@@ -681,7 +684,10 @@ contains
                                   deterministic=deterministic, &
                                   compute_logits=(present(dump_unit) .or. i == n_prompt))
       end if
-      if (.not. ft_is_ok(status)) return
+      if (.not. ft_is_ok(status)) then
+        kv%n_used = min(kv%n_used, p0)
+        return
+      end if
     end do
     status = ft_status_ok()
   end subroutine ft_prefill_ref
@@ -735,7 +741,10 @@ contains
       call ft_forward_token_ref(model, kv, ws, token_ids(i), start_pos0 + i - 1, status, &
                                 use_opt=do_opt, use_par=do_par, deterministic=do_det, &
                                 compute_logits=.true.)
-      if (.not. ft_is_ok(status)) return
+      if (.not. ft_is_ok(status)) then
+        kv%n_used = min(kv%n_used, start_pos0)
+        return
+      end if
       all_logits(1:model%hp%n_vocab, i) = ws%logits(1:model%hp%n_vocab)
     end do
     status = ft_status_ok()
@@ -1009,7 +1018,10 @@ contains
         if (model%layers(l)%is_moe) then
           call moe_ffn_batch(model%layers(l), l, model%experts, model%hp, xb_blk, xb2_blk, nb, ws, moe, &
                              do_opt, do_par, do_det, status)
-          if (.not. ft_is_ok(status)) return
+          if (.not. ft_is_ok(status)) then
+            kv%n_used = min(kv%n_used, p0) ! drop the whole prompt
+            return
+          end if
           do t = 1, nb
             if (allocated(model%layers(l)%ffn_post_norm)) then
               call rmsnorm_inplace(xb2_blk(:, t), d, model%layers(l)%ffn_post_norm, model%hp%rms_eps)

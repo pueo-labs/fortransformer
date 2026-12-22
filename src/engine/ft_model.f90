@@ -24,7 +24,7 @@ module ft_model
                           FT_QK5_0, FT_Q5_0_BYTES
   use ft_kquants_ref, only: FT_QK_K, FT_Q4_K_BYTES, FT_Q5_K_BYTES, FT_Q6_K_BYTES
   use ft_experts, only: ft_weight_2d_t, ft_expert_part_t, ft_expert_store_t, ft_expert_cache_t, &
-                        ft_expert_store_file, ft_expert_cache_free
+                        ft_expert_store_file, ft_expert_store_reset, ft_expert_cache_free
   use ft_tokenizer, only: ft_tokenizer_t, ft_tokenizer_load_gguf, ft_tokenizer_free
   implicit none
   private
@@ -682,6 +682,10 @@ contains
     integer(int64) :: triple
     integer :: l, k, s
 
+    if (.not. allocated(model%experts%part)) then
+      status = ft_status_err(FT_ERR_FORMAT, "the model names experts but no layer uses them")
+      return
+    end if
     associate (store => model%experts)
       store%n_experts = model%hp%n_experts
       store%n_used = model%hp%n_experts_used
@@ -732,7 +736,7 @@ contains
     model%weight_bytes = 0_int64
     model%load_copy_bytes = 0_int64
     model%expert_bytes = 0_int64
-    model%experts = ft_expert_store_t()
+    call ft_expert_store_reset(model%experts)
     call ft_tokenizer_free(model%tok)
     call free_weight_2d(model%token_embd)
     if (allocated(model%output_norm)) deallocate (model%output_norm)
@@ -838,8 +842,10 @@ contains
     nbytes = nbytes + 12_int64 * e + 8_int64 * k
   end function ft_workspace_bytes
 
+  !> A workspace that is already set up is freed first, which closes the file of
+  !> its expert cache.
   subroutine ft_workspace_init(ws, hp, status, max_ctx)
-    type(ft_workspace_t), intent(out) :: ws
+    type(ft_workspace_t), intent(inout) :: ws
     type(ft_hparams_t), intent(in) :: hp
     type(ft_status_t), intent(out) :: status
     integer, intent(in), optional :: max_ctx
@@ -847,6 +853,7 @@ contains
     integer :: n_ff, n_exp, n_sel, astat
     integer(int64) :: ws_bytes
 
+    call ft_workspace_free(ws)
     if (hp%n_embd <= 0 .or. hp%n_ff <= 0 .or. hp%n_vocab <= 0 .or. &
         hp%n_ctx <= 0 .or. hp%n_heads <= 0 .or. hp%n_kv_heads <= 0 .or. &
         hp%d_head <= 0 .or. hp%n_rot <= 0) then

@@ -17,7 +17,7 @@ module ft_experts
 
   public :: ft_weight_2d_t, ft_expert_file_t, ft_expert_part_t, ft_expert_store_t
   public :: ft_expert_slot_t, ft_expert_cache_t
-  public :: ft_expert_store_file, ft_expert_cache_min_bytes
+  public :: ft_expert_store_file, ft_expert_cache_min_bytes, ft_expert_cache_max_bytes, ft_expert_store_reset
   public :: ft_expert_cache_init, ft_expert_cache_free, ft_expert_fetch
 
   !> 2D weight matrix stored in GGUF column-contiguous order (n_in, n_out):
@@ -119,6 +119,14 @@ contains
     n = int(store%n_used, int64) * store%largest + store%copy_bytes
   end function ft_expert_cache_min_bytes
 
+  !> The most memory a cache can take, however large its budget.
+  pure integer(int64) function ft_expert_cache_max_bytes(store) result(n)
+    type(ft_expert_store_t), intent(in) :: store
+    n = store%copy_bytes
+    if (allocated(store%part)) &
+      n = n + int(store%n_experts, int64) * size(store%part, 2, kind=int64) * store%largest
+  end function ft_expert_cache_max_bytes
+
   !> Open the model files and set up an empty cache. Slots take memory when they
   !> are first filled and never exceed budget bytes together. Fails before any
   !> generation if the budget is too small or a file is not the one loaded.
@@ -141,9 +149,9 @@ contains
       return
     end if
     if (budget < ft_expert_cache_min_bytes(store)) then
-      write (need, '(i0)') ft_expert_cache_min_bytes(store)
+      write (need, '(i0)') 1_int64 + (ft_expert_cache_min_bytes(store) - 1_int64) / 1048576_int64
       status = ft_status_err(FT_ERR_LIMIT, "expert cache budget is too small, one token needs " // &
-                             trim(need) // " bytes")
+                             trim(need) // " MiB")
       return
     end if
     n_slots = min((budget - store%copy_bytes) / store%largest, &
@@ -187,8 +195,25 @@ contains
         call ft_stream_close(cache%stream(f))
       end do
     end if
-    cache = ft_expert_cache_t()
+    call reset_cache(cache)
   end subroutine ft_expert_cache_free
+
+  ! Entering these with intent(out) frees every array and restores the defaults.
+  ! NVFortran rejects the empty constructor of a type like these.
+  subroutine reset_cache(cache)
+    type(ft_expert_cache_t), intent(out) :: cache
+    cache%ready = .false.
+  end subroutine reset_cache
+
+  subroutine reset_weight(w)
+    type(ft_weight_2d_t), intent(out) :: w
+    w%n_in = 0
+  end subroutine reset_weight
+
+  subroutine ft_expert_store_reset(store)
+    type(ft_expert_store_t), intent(out) :: store
+    store%on_demand = .false.
+  end subroutine ft_expert_store_reset
 
   !> Return the slot that holds one expert, reading it first if needed. On
   !> failure the slot stays empty, so partial weights are never used.
@@ -231,6 +256,14 @@ contains
       s%layer = 0
       s%expert = 0
       s%last_use = 0_int64
+      if (.not. (fits(s%gate, store%part(1, layer)) .and. fits(s%up, store%part(2, layer)) .and. &
+                 fits(s%down, store%part(3, layer)))) then
+        ! Layers may use other types. Drop all three so old and new arrays
+        ! never add up to more than one expert.
+        call reset_weight(s%gate)
+        call reset_weight(s%up)
+        call reset_weight(s%down)
+      end if
       call read_part(cache%stream, cache%copy, store%part(1, layer), expert, s%gate, status)
       if (ft_is_ok(status)) call read_part(cache%stream, cache%copy, store%part(2, layer), expert, s%up, status)
       if (ft_is_ok(status)) call read_part(cache%stream, cache%copy, store%part(3, layer), expert, s%down, status)
@@ -248,6 +281,20 @@ contains
     cache%bytes_read = cache%bytes_read + sum(store%part(:, layer)%slice)
   end subroutine ft_expert_fetch
 
+  !> Whether the arrays of w can be reused for this tensor.
+  pure logical function fits(w, part) result(yes)
+    type(ft_weight_2d_t), intent(in) :: w
+    type(ft_expert_part_t), intent(in) :: part
+
+    yes = .false.
+    if (part%ggml_type == GGML_TYPE_F32) then
+      if (allocated(w%f32) .and. .not. allocated(w%raw)) &
+        yes = size(w%f32, 1) == part%n_in .and. size(w%f32, 2) == part%n_out
+    else if (allocated(w%raw) .and. .not. allocated(w%f32)) then
+      yes = size(w%raw, kind=int64) == part%slice
+    end if
+  end function fits
+
   subroutine read_part(stream, copy, part, expert, w, status)
     type(ft_stream_t), intent(inout) :: stream(:)
     integer(int8), contiguous, intent(inout) :: copy(:)
@@ -258,20 +305,10 @@ contains
     integer(int64) :: at
     integer :: i, j, astat
 
-    ! Drop an old array of another size before taking a new one, so the two
-    ! never exist together.
     astat = 0
     if (part%ggml_type == GGML_TYPE_F32) then
-      if (allocated(w%raw)) deallocate (w%raw)
-      if (allocated(w%f32)) then
-        if (size(w%f32, 1) /= part%n_in .or. size(w%f32, 2) /= part%n_out) deallocate (w%f32)
-      end if
       if (.not. allocated(w%f32)) allocate (w%f32(part%n_in, part%n_out), stat=astat)
     else
-      if (allocated(w%f32)) deallocate (w%f32)
-      if (allocated(w%raw)) then
-        if (size(w%raw, kind=int64) /= part%slice) deallocate (w%raw)
-      end if
       if (.not. allocated(w%raw)) allocate (w%raw(part%slice), stat=astat)
     end if
     if (astat /= 0) then

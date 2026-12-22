@@ -21,6 +21,7 @@ program test_experts
   call every_budget("qwen3moe", GGML_TYPE_Q6_K, .true.)
   call refusals()
   call changed_files()
+  call replacement_order()
   call wipe()
   if (failed > 0) error stop 1
   print '(a)', "expert cache checks passed"
@@ -50,10 +51,12 @@ contains
   end subroutine make
 
   !> Logits after a batched prompt and after each of five decoded tokens.
-  subroutine run(model, ws, par, logits, status)
+  !> Path 1 is the reference, 2 optimized, 3 parallel and 4 parallel and
+  !> deterministic.
+  subroutine run(model, ws, path_id, logits, status)
     type(ft_model_t), intent(in) :: model
     type(ft_workspace_t), intent(inout) :: ws
-    logical, intent(in) :: par
+    integer, intent(in) :: path_id
     real(real32), intent(out) :: logits(:, :)
     type(ft_status_t), intent(out) :: status
     type(ft_kv_cache_t) :: kv
@@ -64,13 +67,15 @@ contains
     prompt = [(int(mod(37 * i, 250), int32), i=1, N)]
     call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, 32, status)
     if (.not. ft_is_ok(status)) return
-    call ft_prefill_ref(model, kv, ws, prompt, status, use_par=par)
+    call ft_prefill_ref(model, kv, ws, prompt, status, use_opt=path_id == 2, use_par=path_id > 2, &
+                        deterministic=path_id == 4)
     do i = 0, 5
       if (.not. ft_is_ok(status)) exit
       logits(:, i + 1) = ws%logits
       if (i == 5) exit
       next = int(17 * i + 3, int32)
-      call ft_forward_token_ref(model, kv, ws, next, N + i, status, use_par=par)
+      call ft_forward_token_ref(model, kv, ws, next, N + i, status, use_opt=path_id == 2, use_par=path_id > 2, &
+                                deterministic=path_id == 4)
     end do
     call ft_kv_cache_free(kv)
   end subroutine run
@@ -84,7 +89,6 @@ contains
     real(real32), allocatable :: want(:, :), got(:, :)
     integer(int64) :: budget, held
     integer :: slots, s, pass
-    logical :: par
 
     allocate (whole, lean, ws)
     call make(arch, gtype, is_le)
@@ -96,17 +100,16 @@ contains
     call check(.not. allocated(lean%layers(1)%wgate_exps(1)%raw) .and. &
                .not. allocated(lean%layers(1)%wgate_exps(1)%f32), "experts stay in the file")
     allocate (want(whole%hp%n_vocab, 6), got(whole%hp%n_vocab, 6))
-    do pass = 1, 2
-      par = pass == 2
+    do pass = 1, 4
       call ft_workspace_init(ws, whole%hp, st, max_ctx=32)
-      call run(whole, ws, par, want, st)
+      call run(whole, ws, pass, want, st)
       call check(ft_is_ok(st), arch // " loaded run")
       do slots = USED, L * E + 1
         call ft_workspace_init(ws, lean%hp, st, max_ctx=32)
         budget = lean%experts%copy_bytes + slots * lean%experts%largest + merge(1, 0, slots < L * E)
         call ft_expert_cache_init(ws%experts, lean%experts, budget, st)
         call check(ft_is_ok(st), arch // " cache: " // st%message)
-        call run(lean, ws, par, got, st)
+        call run(lean, ws, pass, got, st)
         call check(ft_is_ok(st), arch // " cached run: " // st%message)
         call check(all(transfer(got, [0_int32]) == transfer(want, [0_int32])), arch // " same bits at every budget")
         held = size(ws%experts%copy, kind=int64)
@@ -151,7 +154,7 @@ contains
     call check(ft_is_ok(st) .and. model%weight_bytes == whole, "file total is unchanged")
     call check(model%expert_bytes == L * E * model%experts%largest, "expert total")
     allocate (got(model%hp%n_vocab, 6))
-    call run(model, ws, .true., got, st)
+    call run(model, ws, 3, got, st)
     call check(st%code == FT_ERR_INVALID_ARG, "a workspace without a cache is refused")
     least = ft_expert_cache_min_bytes(model%experts)
     call check(least == USED * model%experts%largest, "smallest budget")
@@ -176,6 +179,10 @@ contains
                plan%steady == plan%weights + least + plan%kv + plan%workspace, "memory plan")
     call ft_memory_plan(model, 32, FT_KV_F32, plan, st, expert_cache=-1_int64)
     call check(.not. ft_is_ok(st), "memory plan refuses a negative cache")
+    call ft_memory_plan(model, 32, FT_KV_F32, plan, st, expert_cache=least - 1_int64)
+    call check(.not. ft_is_ok(st), "memory plan refuses what the cache refuses")
+    call ft_memory_plan(model, 32, FT_KV_F32, plan, st, expert_cache=shiftr(huge(1_int64), 1))
+    call check(ft_is_ok(st) .and. plan%experts == model%expert_bytes, "memory plan stops at every expert")
     call ft_model_load(path, model, st, experts_on_demand=.true., &
                        max_bytes=whole - model%expert_bytes + model%load_copy_bytes)
     call check(ft_is_ok(st), "weight budget leaves out the experts")
@@ -189,6 +196,7 @@ contains
     integer(int8) :: byte
     integer(int64) :: n_bytes
     integer :: u, slot
+    type(ft_kv_cache_t) :: kv
 
     allocate (model, ws)
     call make("olmoe", GGML_TYPE_Q8_0, .true.)
@@ -211,7 +219,7 @@ contains
     call ft_expert_cache_init(ws%experts, model%experts, huge(1_int64), st)
     call check(.not. ft_is_ok(st), "longer file")
 
-    ! The file loses its end while the cache is open.
+    ! The stream ends early, as it does when a file is cut.
     call make("olmoe", GGML_TYPE_Q8_0, .true.)
     call ft_expert_cache_init(ws%experts, model%experts, huge(1_int64), st)
     call check(ft_is_ok(st), "same content again is accepted")
@@ -222,8 +230,62 @@ contains
     ws%experts%stream(1)%file_size = n_bytes
     call ft_expert_fetch(ws%experts, model%experts, L, E, slot, st)
     call check(ft_is_ok(st) .and. slot > 0, "the slot works after a failed read")
-    call ft_expert_cache_free(ws%experts)
+
+    ! A failed read during a token or a prompt leaves the positions as before.
+    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, 32, st)
+    call ft_workspace_init(ws, model%hp, st, max_ctx=32)
+    call ft_expert_cache_init(ws%experts, model%experts, huge(1_int64), st)
+    call check(ft_is_ok(st), "setting up a workspace again closes its old file")
+    call ft_prefill_ref(model, kv, ws, [1_int32, 2_int32, 3_int32], st, use_par=.true.)
+    call check(ft_is_ok(st) .and. kv%n_used == 3, "three positions")
+    call ft_expert_cache_init(ws%experts, model%experts, huge(1_int64), st)
+    ws%experts%stream(1)%file_size = model%experts%part(1, L)%first
+    call ft_forward_token_ref(model, kv, ws, 4_int32, 3, st, use_par=.true.)
+    call check(.not. ft_is_ok(st) .and. kv%n_used == 3, "failed token leaves the KV cache as it was")
+    call ft_prefill_ref(model, kv, ws, [4_int32, 5_int32, 6_int32], st, use_par=.true., start_pos0=3)
+    call check(.not. ft_is_ok(st) .and. kv%n_used == 3, "failed prompt leaves the KV cache as it was")
+    call ft_workspace_free(ws)
+    call ft_kv_cache_free(kv)
     call ft_model_free(model)
   end subroutine changed_files
+
+  !> The expert used longest ago leaves first, not the one read first.
+  subroutine replacement_order()
+    type(ft_model_t), allocatable :: model
+    type(ft_expert_cache_t), allocatable :: cache
+    integer :: slot
+
+    allocate (model, cache)
+    call make("olmoe", GGML_TYPE_Q8_0, .true.)
+    call ft_model_load(path, model, st, experts_on_demand=.true.)
+    call ft_expert_cache_init(cache, model%experts, ft_expert_cache_min_bytes(model%experts), st)
+    call check(ft_is_ok(st) .and. size(cache%slot) == 2, "two slots")
+    call ft_expert_fetch(cache, model%experts, 1, 1, slot, st)
+    call ft_expert_fetch(cache, model%experts, 2, 2, slot, st)
+    call ft_expert_fetch(cache, model%experts, 1, 1, slot, st)
+    call ft_expert_fetch(cache, model%experts, 1, 3, slot, st)
+    call check(cache%place(1, 1) > 0 .and. cache%place(2, 2) == 0 .and. cache%place(3, 1) > 0, "least recently used leaves")
+    call check(cache%hits == 1 .and. cache%misses == 3, "hits and misses")
+    call ft_expert_fetch(cache, model%experts, 2, 5, slot, st)
+    call check(cache%place(1, 1) == 0 .and. cache%place(3, 1) > 0, "then the next one")
+
+    ! Pretend the first layer uses a larger gate and the second a larger down
+    ! tensor. Memory held must stay within one expert for each slot.
+    model%experts%part(1, 1)%slice = 3 * model%experts%part(1, 1)%slice / 2
+    model%experts%part(3, 2)%slice = 3 * model%experts%part(3, 2)%slice / 2
+    model%experts%largest = max(sum(model%experts%part(:, 1)%slice), sum(model%experts%part(:, 2)%slice))
+    call ft_expert_cache_init(cache, model%experts, ft_expert_cache_min_bytes(model%experts), st)
+    call ft_expert_fetch(cache, model%experts, 2, 1, slot, st)
+    call ft_expert_fetch(cache, model%experts, 2, 2, slot, st)
+    call check(model%experts%part(1, 1)%first < model%experts%part(2, 1)%first, "gate comes before up in the file")
+    cache%stream(1)%file_size = model%experts%part(2, 1)%first
+    call ft_expert_fetch(cache, model%experts, 1, 1, slot, st)
+    call check(.not. ft_is_ok(st), "second tensor fails")
+    call check(payload(cache%slot(1)%gate) == model%experts%part(1, 1)%slice, "first tensor has its own size")
+    call check(payload(cache%slot(1)%gate) + payload(cache%slot(1)%up) + payload(cache%slot(1)%down) <= &
+               model%experts%largest, "mixed sizes stay inside one slot")
+    call ft_expert_cache_free(cache)
+    call ft_model_free(model)
+  end subroutine replacement_order
 
 end program test_experts

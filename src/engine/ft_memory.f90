@@ -9,6 +9,7 @@ module ft_memory
   use ft_kquants_ref, only: FT_QK_K
   use ft_kernels_par, only: FT_PREFILL_TBLK
   use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_bytes, FT_KV_F32, FT_KV_F16, FT_KV_Q8_0
+  use ft_experts, only: ft_expert_cache_min_bytes, ft_expert_cache_max_bytes
   use ft_model, only: ft_hparams_t, ft_model_t, ft_workspace_bytes
   implicit none
   private
@@ -111,6 +112,16 @@ contains
       end if
       plan%weights = plan%weights - model%expert_bytes
       plan%experts = expert_cache
+      ! A header alone does not give the cache's limits, so then the whole
+      ! budget counts.
+      if (model%experts%largest > 0_int64) then
+        if (expert_cache < ft_expert_cache_min_bytes(model%experts)) then
+          plan = ft_memory_plan_t()
+          status = ft_status_err(FT_ERR_LIMIT, "expert cache budget is too small for one token")
+          return
+        end if
+        plan%experts = min(expert_cache, ft_expert_cache_max_bytes(model%experts))
+      end if
     end if
     plan%load_copy = model%load_copy_bytes
     plan%prefill = ft_prefill_bytes(model%hp, prompt, n_ctx, all_logits)

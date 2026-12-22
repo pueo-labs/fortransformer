@@ -496,7 +496,7 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 ## Wave 53. Expert models larger than memory
 
 - Keep only the place of each expert in the model and give each workspace a bounded cache with least-recently-used replacement.
-- Compare every budget with the loaded model bit for bit, over seven tensor types and byte orders and two compute paths.
+- Compare every budget with the loaded model bit for bit, over seven tensor types and byte orders and four compute paths.
 - Measure OLMoE-1B-7B from 10 to 100 percent of its expert bytes with the system file cache limited. Reading takes 55 percent of the time at half the bytes on a 432 MB/s disk.
 
 ## Wave 52. Output a program can read

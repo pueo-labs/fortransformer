@@ -767,6 +767,7 @@ contains
         if (idx + 1 > total_args) call fail_usage("--expert-cache requires a size in MiB", "run")
         call get_arg_alloc(idx + 1, val_s)
         read (val_s, *, iostat=ios) expert_mib
+        if (verify(val_s, "0123456789") > 0) ios = 1
         if (ios /= 0 .or. expert_mib < 1 .or. expert_mib > 16777216) &
           call fail_usage("--expert-cache must be a whole number of MiB from 1", "run")
         idx = idx + 2
@@ -1499,6 +1500,7 @@ contains
           if (idx + 1 > total_args) call fail_usage("--expert-cache requires a size in MiB", "ask")
           call get_arg_alloc(idx + 1, val_s)
           read (val_s, *, iostat=ios) expert_mib
+          if (verify(val_s, "0123456789") > 0) ios = 1
           if (ios /= 0 .or. expert_mib < 1 .or. expert_mib > 16777216) &
             call fail_usage("--expert-cache must be a whole number of MiB from 1", "ask")
           idx = idx + 2
