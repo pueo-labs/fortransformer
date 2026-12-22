@@ -10,6 +10,7 @@ module ft_eval
   use, intrinsic :: iso_fortran_env, only: output_unit, numeric_storage_size, &
                                            character_storage_size
   use ft_kinds, only: int32, int64, real32, real64
+  use ft_utf8, only: ft_terminal_text
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
                        FT_ERR_INVALID_ARG, FT_ERR_LIMIT
   use ft_f16, only: ft_f16_init_lut, ft_f16_lut_ready, ft_f16_bits_to_f32_fast
@@ -699,6 +700,7 @@ contains
       end if
       if (len(out) >= 24) exit
     end do
+    out = ft_terminal_text(out)
   end function escape_piece
 
   subroutine ft_print_ppl_report(model_name, mode_desc, res, unit)

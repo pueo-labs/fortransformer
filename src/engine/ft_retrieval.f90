@@ -3,7 +3,7 @@ module ft_retrieval
   use ft_kinds, only: int32, int64, real64
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, FT_ERR_INVALID_ARG, &
                        FT_ERR_FORMAT, FT_ERR_LIMIT, FT_ERR_IO
-  use ft_utf8, only: ft_utf8_decode_strict
+  use ft_utf8, only: ft_utf8_decode_strict, ft_display_text
   use ft_agent, only: path_is_safe_relative
   use ft_sha256, only: ft_sha256_string
   implicit none
@@ -24,25 +24,6 @@ module ft_retrieval
     type(passage_t), allocatable :: parts(:)
   end type
 contains
-
-  ! Terminal text must not execute escape sequences. Preserve valid UTF-8.
-  pure function ft_display_text(s) result(out)
-    character(*), intent(in) :: s
-    character(:), allocatable :: out
-    integer :: i
-    integer(int32) :: cp, step
-    logical :: valid
-    out = s
-    i = 1
-    do while (i <= len(s))
-      call ft_utf8_decode_strict(s, i, cp, step, valid)
-      if (.not. valid .or. (cp < 32 .and. cp /= 10) .or. (cp >= 127 .and. cp <= 159) .or. &
-          (cp >= 8234 .and. cp <= 8238) .or. (cp >= 8294 .and. cp <= 8297)) then
-        out(i:i+step-1) = repeat(" ",step)
-      end if
-      i = i + step
-    end do
-  end function
 
   ! Validate that each bracketed label belongs to a record actually sent.
   ! Membership cannot determine whether the passage supports a claim.

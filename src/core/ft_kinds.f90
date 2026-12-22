@@ -7,8 +7,9 @@ module ft_kinds
   private
 
   public :: int8, int16, int32, int64, real32, real64
-  public :: FT_MAX_INT64
+  public :: FT_MAX_INT64, FT_VERSION
 
   integer(int64), parameter :: FT_MAX_INT64 = huge(0_int64)
+  character(len=*), parameter :: FT_VERSION = "1.5.0"
 
 end module ft_kinds

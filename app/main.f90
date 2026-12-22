@@ -94,9 +94,13 @@ program main
                             ft_ui_green, ft_ui_yellow, ft_ui_red, ft_ui_accent, &
                             ft_ui_meter, ft_ui_human_bytes, ft_ui_suggest_command, &
                             ft_ui_looks_like_model_path, ft_ui_ends_with_ci, &
-                            ft_ui_resolve_model_env, int8, int32, int64, real32, real64
+                            ft_ui_resolve_model_env, ft_utf8_valid, ft_display_text, &
+                            ft_terminal_text, int8, int32, int64, real32, real64
   implicit none
 
+  interface read_number
+    procedure read_int32, read_int64, read_real32, read_real64
+  end interface read_number
   integer :: n_args
   logical :: cli_no_color, cli_color
   character(len=:), allocatable :: cmd, arg2, suggestion
@@ -226,7 +230,7 @@ contains
 
     if (token_id == -999999_int32) cancel = .true.
     if (len(piece) > 0) then
-      write (output_unit, '(a)', advance='no') piece
+      write (output_unit, '(a)', advance='no') ft_terminal_text(piece)
       flush (output_unit)
     end if
   end subroutine stream_stdout_cb
@@ -470,7 +474,7 @@ contains
     ! Mode 1: Vocabulary inspector / search (--vocab <id|substring>)
     if (vocab_mode) then
       q_id = -1
-      read (arg_val, *, iostat=ios) q_id
+      call read_number(arg_val, q_id, ios)
       is_num = (ios == 0 .and. len_trim(arg_val) > 0)
       if (is_num) then
         do i = 1, len_trim(arg_val)
@@ -489,7 +493,7 @@ contains
         if (q_id >= 0 .and. q_id < tok%vocab_size) then
           call ft_tokenizer_token_text(tok, int(q_id, int32), tok_piece, st)
           write (output_unit, '(2x,i8,3x,i4,1x,f10.3,3x,a)') q_id, tok%token_types(q_id + 1), &
-            tok%scores(q_id + 1), tok_piece
+            tok%scores(q_id + 1), ft_terminal_text(tok_piece)
           n_hits = 1
           n_shown = 1
         end if
@@ -501,7 +505,7 @@ contains
             n_hits = n_hits + 1
             if (n_shown < 25) then
               write (output_unit, '(2x,i8,3x,i4,1x,f10.3,3x,a)') i, tok%token_types(i + 1), &
-                tok%scores(i + 1), tok_piece
+                tok%scores(i + 1), ft_terminal_text(tok_piece)
               n_shown = n_shown + 1
             end if
           end if
@@ -534,7 +538,7 @@ contains
           p1 = p1 + 1
         end do
         parsed_id = -1_int32
-        read (arg_val(p0:p1 - 1), *, iostat=ios) parsed_id
+        call read_number(arg_val(p0:p1 - 1), parsed_id, ios)
         if (ios /= 0) then
           write (error_unit, '(a,a)') "error: invalid token id in --decode: ", arg_val(p0:p1 - 1)
           call ft_tokenizer_free(tok)
@@ -641,7 +645,7 @@ contains
 
     write (output_unit, '(a)') "=============================================================================="
     if (tok%is_bpe) then
-      write (output_unit, '(a,a,a)') "FORTRANSFORMER TOKENIZER (Byte-level BPE, pre=", tok%pre_name, ")"
+      write (output_unit, '(a,a,a)') "FORTRANSFORMER TOKENIZER (Byte-level BPE, pre=", ft_display_text(tok%pre_name, .true.), ")"
     else
       write (output_unit, '(a)') "FORTRANSFORMER TOKENIZER (SentencePiece)"
     end if
@@ -649,14 +653,14 @@ contains
     write (output_unit, '(a,a)') "  model          ", model_path
     write (output_unit, '(a,i0,a,i0,a,i0)') "  vocab_size     ", tok%vocab_size, &
       "   token_count=", size(ids), "   bytes=", len(input_text)
-    write (output_unit, '(a,a)') "  input          ", input_text
-    write (output_unit, '(a,a)') "  detokenized    ", detok
+    write (output_unit, '(a,a)') "  input          ", ft_terminal_text(input_text)
+    write (output_unit, '(a,a)') "  detokenized    ", ft_terminal_text(detok)
     write (output_unit, '(a)') "------------------------------------------------------------------------------"
     write (output_unit, '(a)') "  pos       id   raw_piece"
     write (output_unit, '(a)') "------------------------------------------------------------------------------"
     do i = 1, size(ids)
       call ft_tokenizer_token_text(tok, ids(i), tok_piece, st)
-      write (output_unit, '(1x,i4,1x,i8,3x,a)') i, ids(i), tok_piece
+      write (output_unit, '(1x,i4,1x,i8,3x,a)') i, ids(i), ft_terminal_text(tok_piece)
     end do
     write (output_unit, '(a)') "=============================================================================="
     call ft_tokenizer_free(tok)
@@ -668,12 +672,12 @@ contains
     integer(int32) :: kv_mode
     integer(int64) :: seed
     logical :: add_bos, show_trace, dump_ops, use_opt, use_par, plain_mode, has_sys, det_mode
-    logical :: receipt_exists, default_max
+    logical :: file_exists, default_max
     integer :: expert_mib
     logical :: use_chat, no_think, stream_mode, do_sha, has_save_kv, has_load_kv
     character(len=:), allocatable :: a, val_s, model_path, prompt_text, sys_msg
     character(len=:), allocatable :: p1, p2, detok_gen, detok_all, stop_seq
-    character(len=:), allocatable :: receipt_path
+    character(len=:), allocatable :: receipt_path, prompt_path
     character(len=:), allocatable :: save_kv_path, load_kv_path, kv_dir_path, draft_path
     character(len=:), allocatable :: choices_csv, constrained_json, bias_csv, schema_path
     type(ft_schema_t) :: schema
@@ -753,6 +757,8 @@ contains
         use_par = .true.; use_opt = .false.; idx = idx + 1
       else if (a == "--gumbel") then
         sp%use_gumbel = .true.; idx = idx + 1
+      else if (a == "--no-color") then
+        idx = idx + 1 ! run prints no color
       else if (a == "--plain") then
         plain_mode = .true.; idx = idx + 1
       else if (a == "--json") then
@@ -767,45 +773,51 @@ contains
         idx = idx + 2
       else if (lora_option(a, idx, total_args, "run", lora_path, lora_scale)) then
         continue
+      else if (a == "--prompt-file") then
+        if (idx + 1 > total_args) call fail_usage("--prompt-file requires a path", "run")
+        call get_arg_alloc(idx + 1, prompt_path)
+        idx = idx + 2
       else if (a == "--expert-cache") then
         if (idx + 1 > total_args) call fail_usage("--expert-cache requires a size in MiB", "run")
         call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) expert_mib
-        if (verify(val_s, "0123456789") > 0) ios = 1
+        call read_number(val_s, expert_mib, ios)
         if (ios /= 0 .or. expert_mib < 1 .or. expert_mib > 16777216) &
           call fail_usage("--expert-cache must be a whole number of MiB from 1", "run")
         idx = idx + 2
       else if (a == "--kv-dir") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, kv_dir_path)
         has_kv_dir = .true.; idx = idx + 2
       else if (a == "--choices") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, choices_csv)
         has_choices = .true.; idx = idx + 2
       else if (a == "--draft") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, draft_path)
         has_draft = .true.; idx = idx + 2
       else if (a == "--draft-k") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) draft_k
-        if (ios /= 0 .or. draft_k < 1 .or. draft_k > 8) call print_usage_and_fail()
+        call read_number(val_s, draft_k, ios)
+        if (ios /= 0 .or. draft_k < 1 .or. draft_k > 8) &
+          call fail_usage("bad value for " // a // ": " // val_s, "run")
         idx = idx + 2
       else if (a == "--lookup") then
         has_lookup = .true.; idx = idx + 1
       else if (a == "--lookup-n") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) lookup_n
-        if (ios /= 0 .or. lookup_n < 1 .or. lookup_n > 8) call print_usage_and_fail()
+        call read_number(val_s, lookup_n, ios)
+        if (ios /= 0 .or. lookup_n < 1 .or. lookup_n > 8) &
+          call fail_usage("bad value for " // a // ": " // val_s, "run")
         has_lookup = .true.; idx = idx + 2
       else if (a == "--lookup-k") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) lookup_k
-        if (ios /= 0 .or. lookup_k < 1 .or. lookup_k > 8) call print_usage_and_fail()
+        call read_number(val_s, lookup_k, ios)
+        if (ios /= 0 .or. lookup_k < 1 .or. lookup_k > 8) &
+          call fail_usage("bad value for " // a // ": " // val_s, "run")
         has_lookup = .true.; idx = idx + 2
       else if (a == "--stream") then
         stream_mode = .true.; idx = idx + 1
@@ -816,35 +828,39 @@ contains
       else if (a == "--deterministic") then
         det_mode = .true.; idx = idx + 1
       else if (a == "--max-tokens") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) max_new
-        if (ios /= 0 .or. max_new < 0) call print_usage_and_fail()
+        call read_number(val_s, max_new, ios)
+        if (ios /= 0 .or. max_new < 0) &
+          call fail_usage("bad value for " // a // ": " // val_s, "run")
         idx = idx + 2
       else if (a == "--ctx") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) ctx_cap
-        if (ios /= 0 .or. ctx_cap <= 0) call print_usage_and_fail()
+        call read_number(val_s, ctx_cap, ios)
+        if (ios /= 0 .or. ctx_cap <= 0) &
+          call fail_usage("bad value for " // a // ": " // val_s, "run")
         idx = idx + 2
       else if (a == "--temp") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) sp%temperature
+        call read_number(val_s, sp%temperature, ios)
         if (ios /= 0 .or. .not. ieee_is_finite(sp%temperature) .or. &
-            sp%temperature < 0.0_real32) call print_usage_and_fail()
+            sp%temperature < 0.0_real32) &
+          call fail_usage("bad value for " // a // ": " // val_s, "run")
         idx = idx + 2
       else if (a == "--top-k") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) sp%top_k
-        if (ios /= 0 .or. sp%top_k < 0) call print_usage_and_fail()
+        call read_number(val_s, sp%top_k, ios)
+        if (ios /= 0 .or. sp%top_k < 0) &
+          call fail_usage("bad value for " // a // ": " // val_s, "run")
         idx = idx + 2
       else if (a == "--top-p") then
         if (idx + 1 > total_args) call fail_usage("--top-p requires a value", "run")
         call get_arg_alloc(idx + 1, val_s)
         sp%top_p = -1.0_real32
-        read (val_s, *, iostat=ios) sp%top_p
+        call read_number(val_s, sp%top_p, ios)
         if (ios /= 0) call fail_usage("--top-p must be a number in (0, 1]", "run")
         if (.not. ieee_is_finite(sp%top_p) .or. sp%top_p <= 0.0_real32 .or. sp%top_p > 1.0_real32) &
           call fail_usage("--top-p must be finite and in (0, 1]", "run")
@@ -853,7 +869,7 @@ contains
         if (idx + 1 > total_args) call fail_usage("--min-p requires a value", "run")
         call get_arg_alloc(idx + 1, val_s)
         sp%min_p = -1.0_real32
-        read (val_s, *, iostat=ios) sp%min_p
+        call read_number(val_s, sp%min_p, ios)
         if (ios /= 0) call fail_usage("--min-p must be a number in [0, 1]", "run")
         if (.not. ieee_is_finite(sp%min_p) .or. sp%min_p < 0.0_real32 .or. sp%min_p > 1.0_real32) &
           call fail_usage("--min-p must be finite and in [0, 1]", "run")
@@ -862,128 +878,142 @@ contains
         if (idx + 1 > total_args) call fail_usage("--repeat-penalty requires a value", "run")
         call get_arg_alloc(idx + 1, val_s)
         sp%repeat_penalty = -1.0_real32
-        read (val_s, *, iostat=ios) sp%repeat_penalty
+        call read_number(val_s, sp%repeat_penalty, ios)
         if (ios /= 0) call fail_usage("--repeat-penalty must be a positive number", "run")
         if (.not. ieee_is_finite(sp%repeat_penalty) .or. sp%repeat_penalty <= 0.0_real32) &
           call fail_usage("--repeat-penalty must be finite and > 0", "run")
         idx = idx + 2
       else if (a == "--presence-penalty") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) sp%presence_penalty
-        if (ios /= 0 .or. .not. ieee_is_finite(sp%presence_penalty)) call print_usage_and_fail()
+        call read_number(val_s, sp%presence_penalty, ios)
+        if (ios /= 0 .or. .not. ieee_is_finite(sp%presence_penalty)) &
+          call fail_usage("bad value for " // a // ": " // val_s, "run")
         idx = idx + 2
       else if (a == "--frequency-penalty") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) sp%frequency_penalty
-        if (ios /= 0 .or. .not. ieee_is_finite(sp%frequency_penalty)) call print_usage_and_fail()
+        call read_number(val_s, sp%frequency_penalty, ios)
+        if (ios /= 0 .or. .not. ieee_is_finite(sp%frequency_penalty)) &
+          call fail_usage("bad value for " // a // ": " // val_s, "run")
         idx = idx + 2
       else if (a == "--dry-multiplier") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) sp%dry_multiplier
+        call read_number(val_s, sp%dry_multiplier, ios)
         if (ios /= 0 .or. .not. ieee_is_finite(sp%dry_multiplier) .or. &
-            sp%dry_multiplier < 0.0_real32) call print_usage_and_fail()
+            sp%dry_multiplier < 0.0_real32) &
+          call fail_usage("bad value for " // a // ": " // val_s, "run")
         idx = idx + 2
       else if (a == "--dry-base") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) sp%dry_base
+        call read_number(val_s, sp%dry_base, ios)
         if (ios /= 0 .or. .not. ieee_is_finite(sp%dry_base) .or. &
-            sp%dry_base < 1.0_real32) call print_usage_and_fail()
+            sp%dry_base < 1.0_real32) &
+          call fail_usage("bad value for " // a // ": " // val_s, "run")
         idx = idx + 2
       else if (a == "--dry-allowed-length") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) sp%dry_allowed_length
-        if (ios /= 0 .or. sp%dry_allowed_length < 1) call print_usage_and_fail()
+        call read_number(val_s, sp%dry_allowed_length, ios)
+        if (ios /= 0 .or. sp%dry_allowed_length < 1) &
+          call fail_usage("bad value for " // a // ": " // val_s, "run")
         idx = idx + 2
       else if (a == "--xtc-prob") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) sp%xtc_probability
+        call read_number(val_s, sp%xtc_probability, ios)
         if (ios /= 0 .or. .not. ieee_is_finite(sp%xtc_probability) .or. &
-            sp%xtc_probability < 0.0_real32 .or. sp%xtc_probability > 1.0_real32) call print_usage_and_fail()
+            sp%xtc_probability < 0.0_real32 .or. sp%xtc_probability > 1.0_real32) &
+          call fail_usage("bad value for " // a // ": " // val_s, "run")
         idx = idx + 2
       else if (a == "--xtc-threshold") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) sp%xtc_threshold
+        call read_number(val_s, sp%xtc_threshold, ios)
         if (ios /= 0 .or. .not. ieee_is_finite(sp%xtc_threshold) .or. &
-            sp%xtc_threshold <= 0.0_real32 .or. sp%xtc_threshold > 0.5_real32) call print_usage_and_fail()
+            sp%xtc_threshold <= 0.0_real32 .or. sp%xtc_threshold > 0.5_real32) &
+          call fail_usage("bad value for " // a // ": " // val_s, "run")
         idx = idx + 2
       else if (a == "--top-n-sigma") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) sp%top_n_sigma
+        call read_number(val_s, sp%top_n_sigma, ios)
         if (ios /= 0 .or. .not. ieee_is_finite(sp%top_n_sigma) .or. &
-            sp%top_n_sigma < 0.0_real32) call print_usage_and_fail()
+            sp%top_n_sigma < 0.0_real32) &
+          call fail_usage("bad value for " // a // ": " // val_s, "run")
         idx = idx + 2
       else if (a == "--typical-p") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) sp%typical_p
+        call read_number(val_s, sp%typical_p, ios)
         if (ios /= 0 .or. .not. ieee_is_finite(sp%typical_p) .or. &
-            sp%typical_p <= 0.0_real32 .or. sp%typical_p > 1.0_real32) call print_usage_and_fail()
+            sp%typical_p <= 0.0_real32 .or. sp%typical_p > 1.0_real32) &
+          call fail_usage("bad value for " // a // ": " // val_s, "run")
         idx = idx + 2
       else if (a == "--mirostat-tau") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) sp%mirostat_tau
+        call read_number(val_s, sp%mirostat_tau, ios)
         if (ios /= 0 .or. .not. ieee_is_finite(sp%mirostat_tau) .or. &
-            sp%mirostat_tau < 0.0_real32) call print_usage_and_fail()
+            sp%mirostat_tau < 0.0_real32) &
+          call fail_usage("bad value for " // a // ": " // val_s, "run")
         idx = idx + 2
       else if (a == "--mirostat-eta") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) sp%mirostat_eta
+        call read_number(val_s, sp%mirostat_eta, ios)
         if (ios /= 0 .or. .not. ieee_is_finite(sp%mirostat_eta) .or. &
-            sp%mirostat_eta <= 0.0_real32) call print_usage_and_fail()
+            sp%mirostat_eta <= 0.0_real32) &
+          call fail_usage("bad value for " // a // ": " // val_s, "run")
         idx = idx + 2
       else if (a == "--logit-bias") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, bias_csv)
         idx = idx + 2
       else if (a == "--yarn-scale") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) yarn_scale_override
+        call read_number(val_s, yarn_scale_override, ios)
         if (ios /= 0 .or. .not. ieee_is_finite(yarn_scale_override) .or. &
-            yarn_scale_override < 1.0_real32 .or. yarn_scale_override > 1024.0_real32) call print_usage_and_fail()
+            yarn_scale_override < 1.0_real32 .or. yarn_scale_override > 1024.0_real32) &
+          call fail_usage("bad value for " // a // ": " // val_s, "run")
         idx = idx + 2
       else if (a == "--yarn-orig-ctx") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) yarn_orig_override
-        if (ios /= 0 .or. yarn_orig_override < 1) call print_usage_and_fail()
+        call read_number(val_s, yarn_orig_override, ios)
+        if (ios /= 0 .or. yarn_orig_override < 1) &
+          call fail_usage("bad value for " // a // ": " // val_s, "run")
         idx = idx + 2
       else if (a == "--stop") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, stop_seq)
         idx = idx + 2
       else if (a == "--save-kv") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, save_kv_path)
         has_save_kv = .true.
         idx = idx + 2
       else if (a == "--receipt") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, receipt_path)
         idx = idx + 2
       else if (a == "--load-kv") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, load_kv_path)
         has_load_kv = .true.
         idx = idx + 2
       else if (a == "--seed") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, val_s)
-        read (val_s, *, iostat=ios) seed
-        if (ios /= 0) call print_usage_and_fail()
+        call read_number(val_s, seed, ios)
+        if (ios /= 0) &
+          call fail_usage("bad value for " // a // ": " // val_s, "run")
         idx = idx + 2
       else if (a == "--chat") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, val_s)
         use_chat = .true.
         if (val_s == "auto") then
@@ -993,11 +1023,11 @@ contains
         else if (val_s == "llama3") then
           chat_fmt = FT_CHAT_LLAMA3
         else
-          call print_usage_and_fail()
+          call fail_usage("bad value for " // a // ": " // val_s, "run")
         end if
         idx = idx + 2
       else if (a == "--system") then
-        if (idx + 1 > total_args) call print_usage_and_fail()
+        if (idx + 1 > total_args) call fail_usage(a // " requires a value", "run")
         call get_arg_alloc(idx + 1, sys_msg)
         has_sys = .true.
         if (.not. use_chat) then
@@ -1013,9 +1043,15 @@ contains
       end if
     end do
 
-    if (idx + 1 /= total_args) call print_usage_and_fail()
+    if (allocated(prompt_path)) then
+      if (idx /= total_args) call fail_usage("with --prompt-file, run expects options, then <model.gguf>", "run")
+      call read_prompt_file(prompt_path, prompt_text)
+    else
+      if (idx + 1 /= total_args) call fail_usage("run expects options, then <model.gguf> <prompt>", "run")
+      call get_arg_alloc(idx + 1, prompt_text)
+      call check_prompt_text(prompt_text, "run")
+    end if
     call get_arg_alloc(idx, model_path)
-    call get_arg_alloc(idx + 1, prompt_text)
 
     if (len_trim(bias_csv) > 0) then
       call parse_logit_bias_csv(bias_csv, sp%bias_ids, sp%bias_vals, ios)
@@ -1025,13 +1061,36 @@ contains
       end if
     end if
 
+    if (json_mode .and. (stream_mode .or. dump_ops)) &
+      call fail_usage("--json writes one object, so it takes no --stream or --dump-ops", "run")
+    if (has_kv_dir .and. has_load_kv) call fail_usage("use --kv-dir or --load-kv, not both", "run")
+    if (has_save_kv) then
+      inquire (file=save_kv_path, exist=file_exists)
+      if (file_exists) call fail_usage("the --save-kv file already exists", "run")
+    end if
+    if (has_choices .and. (json_obj_mode .or. nml_mode .or. has_draft .or. has_lookup .or. dump_ops .or. &
+                           has_save_kv .or. has_load_kv .or. has_kv_dir .or. len(stop_seq) > 0)) &
+      call fail_usage("--choices scores its labels only. It takes no other output, draft, stop or KV file option", "run")
+    if (json_obj_mode .and. nml_mode) call fail_usage("use --json-object or --namelist, not both", "run")
+    if ((json_obj_mode .or. nml_mode) .and. &
+        (has_draft .or. has_lookup .or. len(stop_seq) > 0 .or. dump_ops .or. show_trace .or. sampler_uses_history(sp))) &
+      call fail_usage("--json-object and --namelist take no draft, --stop, --trace, --dump-ops or repetition penalties", "run")
+    if (has_draft .or. has_lookup) then
+      if (has_draft .and. has_lookup) call fail_usage("use --draft or --lookup, not both", "run")
+      if (len(stop_seq) > 0 .or. dump_ops .or. show_trace) &
+        call fail_usage("--draft and --lookup take no --stop, --trace or --dump-ops", "run")
+      if (sampler_uses_history(sp) .or. allocated(sp%bias_ids)) &
+        call fail_usage("--draft and --lookup take no penalties or --logit-bias", "run")
+      if (has_lookup .and. sp%temperature > 0.0_real32) call fail_usage("--lookup is greedy, so --temp must be 0", "run")
+      if (sp%temperature > 0.0_real32 .and. sampler_filters_changed(sp)) &
+        call fail_usage("--draft samples with --temp only, not the other sampler options", "run")
+    end if
+
     if (allocated(schema_path)) then
       if (has_choices .or. json_obj_mode .or. has_draft .or. has_lookup) then
         call fail_usage("--schema cannot be combined with another output mode or a draft", "run")
       end if
-      if (len(stop_seq) > 0 .or. dump_ops .or. show_trace .or. sp%dry_multiplier > 0.0_real32 .or. &
-          abs(sp%repeat_penalty - 1.0_real32) > 0.0_real32 .or. abs(sp%presence_penalty) > 0.0_real32 .or. &
-          abs(sp%frequency_penalty) > 0.0_real32) then
+      if (len(stop_seq) > 0 .or. dump_ops .or. show_trace .or. sampler_uses_history(sp)) then
         call fail_usage("--schema does not use --stop, --trace, --dump-ops or repetition penalties", "run")
       end if
       call load_schema(schema_path, nml_mode, schema)
@@ -1046,8 +1105,8 @@ contains
         call fail_usage("--receipt records plain generation from an empty cache only", "run")
       end if
       if (max_new < 1) call fail_usage("--receipt needs at least one token", "run")
-      inquire (file=receipt_path, exist=receipt_exists)
-      if (receipt_exists) call fail_usage("the receipt file already exists", "run")
+      inquire (file=receipt_path, exist=file_exists)
+      if (file_exists) call fail_usage("the receipt file already exists", "run")
     end if
 
     call ft_model_load(model_path, model, st, experts_on_demand=expert_mib > 0)
@@ -1106,6 +1165,8 @@ contains
       call ft_model_free(model); call fail_status(st)
     end if
 
+    if (default_max) max_new = max(1, min(max_new, run_ctx - size(prompt_ids)))
+
     start_p0 = 0
     if (has_kv_dir .and. size(prompt_ids) > 1) then
       call ft_kv_radix_load_longest(kv_dir_path, kv, kv_sha, prompt_ids(1:size(prompt_ids) - 1), &
@@ -1160,7 +1221,7 @@ contains
       if (model%has_lora) write (output_unit, '(a,a,a,g0.4,a,i0)') "  adapter        ", lora_path, &
         "   scale=", model%lora_scale, "   projections=", model%lora_tensors
       write (output_unit, '(a,a)') "  compiler       ", ft_compiler_version_str()
-      write (output_unit, '(a,a)') "  prompt         ", prompt_text
+      write (output_unit, '(a,a)') "  prompt         ", ft_terminal_text(prompt_text)
       write (output_unit, '(a)', advance='no') "  continuation   "
       flush (output_unit)
     end if
@@ -1212,21 +1273,18 @@ contains
       call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(model)
       return
     else if (allocated(schema_path)) then
-      if (default_max) max_new = max(1, min(max_new, run_ctx - size(prompt_ids)))
       call ft_generate_schema_constrained(model, kv, ws, prompt_ids, max_new, sp, rng, schema, &
                                           gen_ids, constrained_json, st, &
                                           use_opt=use_opt, use_par=use_par, &
                                           deterministic=det_mode, gen_stats=gstats)
       call show_partial(constrained_json, st)
     else if (json_obj_mode) then
-      if (default_max) max_new = max(1, min(max_new, run_ctx - size(prompt_ids)))
       call ft_generate_json_constrained(model, kv, ws, prompt_ids, max_new, sp, rng, &
                                         gen_ids, constrained_json, st, &
                                         use_opt=use_opt, use_par=use_par, &
                                         deterministic=det_mode, gen_stats=gstats)
       call show_partial(constrained_json, st)
     else if (nml_mode) then
-      if (default_max) max_new = max(1, min(max_new, run_ctx - size(prompt_ids)))
       call ft_generate_namelist_constrained(model, kv, ws, prompt_ids, max_new, sp, rng, &
                                             gen_ids, constrained_json, st, &
                                             use_opt=use_opt, use_par=use_par, &
@@ -1271,19 +1329,22 @@ contains
       call ft_generate_sampled_ref(model, kv, ws, delta_ids, max_new, sp, rng, gen_ids, st, &
                                    dump_unit=output_unit, first_trace=trace, &
                                    use_opt=use_opt, use_par=use_par, deterministic=det_mode, &
-                                   start_pos0=start_p0, stop_str=stop_seq, gen_stats=gstats)
+                                   start_pos0=start_p0, stop_str=stop_seq, gen_stats=gstats, &
+                                   cached_ids=prompt_ids(:start_p0))
     else if (stream_mode .or. (.not. plain_mode .and. .not. json_mode)) then
       did_stream = .true.
       call ft_generate_sampled_ref(model, kv, ws, delta_ids, max_new, sp, rng, gen_ids, st, &
                                    first_trace=trace, use_opt=use_opt, use_par=use_par, &
                                    deterministic=det_mode, start_pos0=start_p0, &
                                    stop_str=stop_seq, on_token=stream_stdout_cb, gen_stats=gstats, &
-                                   receipt=receipt)
+                                   receipt=receipt, &
+                                   cached_ids=prompt_ids(:start_p0))
     else
       call ft_generate_sampled_ref(model, kv, ws, delta_ids, max_new, sp, rng, gen_ids, st, &
                                    first_trace=trace, use_opt=use_opt, use_par=use_par, &
                                    deterministic=det_mode, start_pos0=start_p0, &
-                                   stop_str=stop_seq, gen_stats=gstats, receipt=receipt)
+                                   stop_str=stop_seq, gen_stats=gstats, receipt=receipt, &
+                                   cached_ids=prompt_ids(:start_p0))
     end if
     if (.not. ft_is_ok(st)) then
       call ft_workspace_free(ws); call ft_kv_cache_free(kv)
@@ -1295,7 +1356,7 @@ contains
       if (.not. ft_is_ok(st)) call fail_status(st)
     end if
 
-    if (has_kv_dir .and. size(prompt_ids) > 1 .and. kv%n_used >= size(prompt_ids) - 1) then
+    if (has_kv_dir .and. size(prompt_ids) - 1 > start_p0 .and. kv%n_used >= size(prompt_ids) - 1) then
       call ft_kv_radix_save(kv_dir_path, kv, kv_sha, prompt_ids, size(prompt_ids) - 1, st)
       if (.not. ft_is_ok(st)) then
         write (error_unit, '(a,a)') "warning: radix KV cache save failed: ", st%message
@@ -1330,13 +1391,13 @@ contains
       if (did_stream) then
         write (output_unit, '(a)') ""
       else
-        write (output_unit, '(a)') detok_gen
+        write (output_unit, '(a)') ft_terminal_text(detok_gen)
       end if
     else
       if (did_stream) then
         write (output_unit, '(a)') ""
       else if (.not. dump_ops) then
-        write (output_unit, '(a)') detok_gen
+        write (output_unit, '(a)') ft_terminal_text(detok_gen)
       end if
       allocate (all_ids(size(prompt_ids) + size(gen_ids)))
       all_ids(1:size(prompt_ids)) = prompt_ids
@@ -1345,7 +1406,7 @@ contains
       if (.not. ft_is_ok(st)) detok_all = ""
 
       if (dump_ops) then
-        write (output_unit, '(a,a)') "  continuation   ", detok_gen
+        write (output_unit, '(a,a)') "  continuation   ", ft_terminal_text(detok_gen)
       end if
       write (output_unit, '(a,i0,a,i0,a,i0)') "  tokens         prompt=", size(prompt_ids), &
         " (cached=", gstats%n_cached, ")   generated=", gstats%n_generated
@@ -1361,12 +1422,12 @@ contains
         write (output_unit, '(a,i0,a,i0,a,f0.1,a)') "  expert cache   hits=", ws%experts%hits, &
           "   reads=", ws%experts%misses, "   read=", real(ws%experts%bytes_read, real64) / 1048576.0_real64, " MiB"
       end if
-      write (output_unit, '(a,a)') "  full_text      ", detok_all
+      write (output_unit, '(a,a)') "  full_text      ", ft_terminal_text(detok_all)
 
       if (show_trace .and. trace%valid) then
         call ft_tokenizer_token_text(model%tok, trace%top1_id, p1, st)
         call ft_tokenizer_token_text(model%tok, trace%top2_id, p2, st)
-        call ft_print_token_trace(trace, output_unit, p1, p2)
+        call ft_print_token_trace(trace, output_unit, ft_display_text(p1), ft_display_text(p2))
       end if
       write (output_unit, '(a)') "=============================================================================="
     end if
@@ -1376,6 +1437,25 @@ contains
     call ft_kv_cache_free(kv)
     call ft_model_free(model)
   end subroutine run_generate_cmd
+
+  !> Penalties that look back at earlier tokens.
+  pure logical function sampler_uses_history(sp) result(yes)
+    type(ft_sampler_params_t), intent(in) :: sp
+
+    yes = sp%dry_multiplier > 0.0_real32 .or. abs(sp%repeat_penalty - 1.0_real32) > 0.0_real32 .or. &
+          abs(sp%presence_penalty) > 0.0_real32 .or. abs(sp%frequency_penalty) > 0.0_real32
+  end function sampler_uses_history
+
+  !> True when an option that only matters above temperature 0 was changed.
+  pure logical function sampler_filters_changed(sp) result(yes)
+    type(ft_sampler_params_t), intent(in) :: sp
+    type(ft_sampler_params_t) :: d
+
+    d = ft_sampler_default()
+    yes = sp%top_k /= d%top_k .or. abs(sp%top_p - d%top_p) > 0.0_real32 .or. sp%use_gumbel .or. &
+          sp%min_p > 0.0_real32 .or. sp%xtc_probability > 0.0_real32 .or. sp%top_n_sigma > 0.0_real32 .or. &
+          sp%typical_p < 1.0_real32 .or. sp%mirostat_tau > 0.0_real32
+  end function sampler_filters_changed
 
   subroutine run_speculative_helper(target_m, target_kv, target_ws, draft_path, prompt_ids, &
                                     max_new, draft_k, temp, rng, run_ctx, kv_mode, &
@@ -1433,7 +1513,7 @@ contains
     logical :: quiet_mode, json_mode, json_obj_mode, namelist_mode, has_choices
     logical :: use_color, no_color_opt, has_env_m
     character(len=:), allocatable :: a, val_s, model_path, prompt_text, sys_msg
-    character(len=:), allocatable :: choices_csv, detok_gen, stop_seq, path_lbl, schema_path
+    character(len=:), allocatable :: choices_csv, detok_gen, stop_seq, path_lbl, schema_path, prompt_path
     type(ft_schema_t) :: schema
     character(len=160) :: footer_buf
     type(ft_model_t) :: model
@@ -1454,7 +1534,7 @@ contains
     expert_mib = 0
     chat_fmt = FT_CHAT_AUTO
     kv_mode = FT_KV_F32
-    max_new = 256
+    max_new = -1
     ctx_cap = 4096
     seed = 42_int64
     use_opt = .false.
@@ -1508,11 +1588,14 @@ contains
           idx = idx + 2
         else if (lora_option(a, idx, total_args, "ask", lora_path, lora_scale)) then
           continue
+        else if (a == "--prompt-file") then
+          if (idx + 1 > total_args) call fail_usage("--prompt-file requires a path", "ask")
+          call get_arg_alloc(idx + 1, prompt_path)
+          idx = idx + 2
         else if (a == "--expert-cache") then
           if (idx + 1 > total_args) call fail_usage("--expert-cache requires a size in MiB", "ask")
           call get_arg_alloc(idx + 1, val_s)
-          read (val_s, *, iostat=ios) expert_mib
-          if (verify(val_s, "0123456789") > 0) ios = 1
+          call read_number(val_s, expert_mib, ios)
           if (ios /= 0 .or. expert_mib < 1 .or. expert_mib > 16777216) &
             call fail_usage("--expert-cache must be a whole number of MiB from 1", "ask")
           idx = idx + 2
@@ -1523,26 +1606,26 @@ contains
         else if (a == "--max-tokens" .or. a == "-n") then
           if (idx + 1 > total_args) call fail_usage("--max-tokens requires a value", "ask")
           call get_arg_alloc(idx + 1, val_s)
-          read (val_s, *, iostat=ios) max_new
+          call read_number(val_s, max_new, ios)
           if (ios /= 0 .or. max_new <= 0) call fail_usage("--max-tokens must be positive", "ask")
           idx = idx + 2
         else if (a == "--ctx") then
           if (idx + 1 > total_args) call fail_usage("--ctx requires a value", "ask")
           call get_arg_alloc(idx + 1, val_s)
-          read (val_s, *, iostat=ios) ctx_cap
+          call read_number(val_s, ctx_cap, ios)
           if (ios /= 0 .or. ctx_cap <= 0) call fail_usage("--ctx must be positive", "ask")
           idx = idx + 2
         else if (a == "--temp") then
           if (idx + 1 > total_args) call fail_usage("--temp requires a value", "ask")
           call get_arg_alloc(idx + 1, val_s)
-          read (val_s, *, iostat=ios) sp%temperature
+          call read_number(val_s, sp%temperature, ios)
           if (ios /= 0 .or. .not. ieee_is_finite(sp%temperature) .or. &
               sp%temperature < 0.0_real32) call fail_usage("--temp must be finite and >= 0", "ask")
           idx = idx + 2
         else if (a == "--top-p") then
           if (idx + 1 > total_args) call fail_usage("--top-p requires a value", "ask")
           call get_arg_alloc(idx + 1, val_s)
-          read (val_s, *, iostat=ios) sp%top_p
+          call read_number(val_s, sp%top_p, ios)
           if (ios /= 0 .or. .not. ieee_is_finite(sp%top_p) .or. &
               sp%top_p <= 0.0_real32 .or. sp%top_p > 1.0_real32) &
             call fail_usage("--top-p must be in (0, 1]", "ask")
@@ -1550,13 +1633,13 @@ contains
         else if (a == "--top-k") then
           if (idx + 1 > total_args) call fail_usage("--top-k requires a value", "ask")
           call get_arg_alloc(idx + 1, val_s)
-          read (val_s, *, iostat=ios) sp%top_k
+          call read_number(val_s, sp%top_k, ios)
           if (ios /= 0 .or. sp%top_k < 0) call fail_usage("--top-k must be >= 0", "ask")
           idx = idx + 2
         else if (a == "--min-p") then
           if (idx + 1 > total_args) call fail_usage("--min-p requires a value", "ask")
           call get_arg_alloc(idx + 1, val_s)
-          read (val_s, *, iostat=ios) sp%min_p
+          call read_number(val_s, sp%min_p, ios)
           if (ios /= 0 .or. .not. ieee_is_finite(sp%min_p) .or. &
               sp%min_p < 0.0_real32 .or. sp%min_p > 1.0_real32) &
             call fail_usage("--min-p must be in [0, 1]", "ask")
@@ -1564,7 +1647,7 @@ contains
         else if (a == "--seed") then
           if (idx + 1 > total_args) call fail_usage("--seed requires a value", "ask")
           call get_arg_alloc(idx + 1, val_s)
-          read (val_s, *, iostat=ios) seed
+          call read_number(val_s, seed, ios)
           if (ios /= 0) call fail_usage("--seed must be an integer", "ask")
           idx = idx + 2
         else if (a == "--stop") then
@@ -1601,7 +1684,17 @@ contains
       end do
 
       n_rem = total_args - idx + 1
-      if (n_rem == 2) then
+      if (allocated(prompt_path)) then
+        if (n_rem > 1) call fail_usage("with --prompt-file, ask expects only [model.gguf]", "ask")
+        if (n_rem == 1) then
+          call get_arg_alloc(idx, model_path)
+        else
+          call ft_ui_resolve_model_env(model_path, has_env_m)
+          if (.not. has_env_m) &
+            call fail_usage("no model specified; pass <model.gguf> or set FORTRANSFORMER_MODEL", "ask")
+        end if
+        call read_prompt_file(prompt_path, prompt_text)
+      else if (n_rem == 2) then
         call get_arg_alloc(idx, model_path)
         call get_arg_alloc(idx + 1, prompt_text)
       else if (n_rem == 1) then
@@ -1614,7 +1707,14 @@ contains
         call fail_usage("ask expects [model.gguf] <prompt>", "ask")
       end if
     end if
+    if (.not. allocated(prompt_path)) call check_prompt_text(prompt_text, "ask")
 
+    if (has_sys .and. raw_mode) call fail_usage("--raw sends the prompt as is, so it takes no --system", "ask")
+    if (json_obj_mode .and. namelist_mode) call fail_usage("use --json-object or --namelist, not both", "ask")
+    if (has_choices .and. (json_obj_mode .or. namelist_mode .or. len(stop_seq) > 0)) &
+      call fail_usage("--choices scores its labels only. It takes no other output mode or --stop", "ask")
+    if ((json_obj_mode .or. namelist_mode) .and. (json_mode .or. len(stop_seq) > 0)) &
+      call fail_usage("--json-object and --namelist print only their text, so they take no --json or --stop", "ask")
     if (allocated(schema_path)) then
       if (has_choices .or. json_obj_mode) then
         call fail_usage("--schema cannot be combined with --choices or --json-object", "ask")
@@ -1650,6 +1750,10 @@ contains
         if (chat_fmt == 0) use_chat = .false.
       end if
     end if
+    if (has_sys .and. .not. use_chat) then
+      write (error_unit, '(a)') "error: this model has no chat template, so --system cannot be used"
+      stop 1
+    end if
 
     if (use_chat) then
       if (has_sys) then
@@ -1671,6 +1775,7 @@ contains
       call fail_status(st)
     end if
 
+    if (max_new < 0) max_new = max(1, min(256, run_ctx - size(prompt_ids)))
     call ft_rng_seed(rng, seed)
 
     if (has_choices) then
@@ -1738,7 +1843,7 @@ contains
         call show_partial(detok_gen, st)
         call fail_status(st)
       end if
-      write (output_unit, '(a)') detok_gen
+      write (output_unit, '(a)') ft_terminal_text(detok_gen)
     else
       if (json_mode) then
         call ft_generate_sampled_ref(model, kv, ws, prompt_ids, max_new, sp, rng, gen_ids, st, &
@@ -1788,12 +1893,12 @@ contains
     integer, intent(in) :: total_args
     character(len=*), intent(in), optional :: direct_model
     integer :: idx, max_new, ios, chat_fmt, n_msgs, i, ctx_cap, run_ctx, n_match, n_prev
-    integer :: yarn_orig_override, n_turns, tot_gen_toks, u_md, close_ios
+    integer :: yarn_orig_override, n_turns, tot_gen_toks, u_md, close_ios, room
     integer(int32) :: kv_mode
     integer(int64) :: seed
     real(real32) :: yarn_scale_override
     logical :: use_opt, use_par, plain_mode, has_sys, det_mode, no_think
-    logical :: no_color_opt, use_color, has_env_m
+    logical :: no_color_opt, use_color, has_env_m, missed
     character(len=:), allocatable :: a, val_s, model_path, sys_msg, detok_gen, stop_seq
     character(len=:), allocatable :: kv_lbl, path_lbl, save_target
     character(len=2049) :: line_buf
@@ -1859,33 +1964,33 @@ contains
         else if (a == "--max-tokens" .or. a == "-n") then
           if (idx + 1 > total_args) call fail_usage("--max-tokens requires a value", "chat")
           call get_arg_alloc(idx + 1, val_s)
-          read (val_s, *, iostat=ios) max_new
+          call read_number(val_s, max_new, ios)
           if (ios /= 0 .or. max_new <= 0) call fail_usage("--max-tokens must be positive", "chat")
           idx = idx + 2
         else if (a == "--ctx") then
           if (idx + 1 > total_args) call fail_usage("--ctx requires a value", "chat")
           call get_arg_alloc(idx + 1, val_s)
-          read (val_s, *, iostat=ios) ctx_cap
+          call read_number(val_s, ctx_cap, ios)
           if (ios /= 0 .or. ctx_cap <= 0) call fail_usage("--ctx must be positive", "chat")
           idx = idx + 2
         else if (a == "--temp") then
           if (idx + 1 > total_args) call fail_usage("--temp requires a value", "chat")
           call get_arg_alloc(idx + 1, val_s)
-          read (val_s, *, iostat=ios) sp%temperature
+          call read_number(val_s, sp%temperature, ios)
           if (ios /= 0 .or. .not. ieee_is_finite(sp%temperature) .or. &
               sp%temperature < 0.0_real32) call fail_usage("--temp must be finite and >= 0", "chat")
           idx = idx + 2
         else if (a == "--dry-multiplier") then
           if (idx + 1 > total_args) call fail_usage("--dry-multiplier requires a value", "chat")
           call get_arg_alloc(idx + 1, val_s)
-          read (val_s, *, iostat=ios) sp%dry_multiplier
+          call read_number(val_s, sp%dry_multiplier, ios)
           if (ios /= 0 .or. .not. ieee_is_finite(sp%dry_multiplier) .or. &
               sp%dry_multiplier < 0.0_real32) call fail_usage("--dry-multiplier must be >= 0", "chat")
           idx = idx + 2
         else if (a == "--xtc-prob") then
           if (idx + 1 > total_args) call fail_usage("--xtc-prob requires a value", "chat")
           call get_arg_alloc(idx + 1, val_s)
-          read (val_s, *, iostat=ios) sp%xtc_probability
+          call read_number(val_s, sp%xtc_probability, ios)
           if (ios /= 0 .or. .not. ieee_is_finite(sp%xtc_probability) .or. &
               sp%xtc_probability < 0.0_real32 .or. sp%xtc_probability > 1.0_real32) &
             call fail_usage("--xtc-prob must be in [0, 1]", "chat")
@@ -1893,21 +1998,21 @@ contains
         else if (a == "--presence-penalty") then
           if (idx + 1 > total_args) call fail_usage("--presence-penalty requires a value", "chat")
           call get_arg_alloc(idx + 1, val_s)
-          read (val_s, *, iostat=ios) sp%presence_penalty
+          call read_number(val_s, sp%presence_penalty, ios)
           if (ios /= 0 .or. .not. ieee_is_finite(sp%presence_penalty)) &
             call fail_usage("--presence-penalty must be finite", "chat")
           idx = idx + 2
         else if (a == "--frequency-penalty") then
           if (idx + 1 > total_args) call fail_usage("--frequency-penalty requires a value", "chat")
           call get_arg_alloc(idx + 1, val_s)
-          read (val_s, *, iostat=ios) sp%frequency_penalty
+          call read_number(val_s, sp%frequency_penalty, ios)
           if (ios /= 0 .or. .not. ieee_is_finite(sp%frequency_penalty)) &
             call fail_usage("--frequency-penalty must be finite", "chat")
           idx = idx + 2
         else if (a == "--yarn-scale") then
           if (idx + 1 > total_args) call fail_usage("--yarn-scale requires a value", "chat")
           call get_arg_alloc(idx + 1, val_s)
-          read (val_s, *, iostat=ios) yarn_scale_override
+          call read_number(val_s, yarn_scale_override, ios)
           if (ios /= 0 .or. .not. ieee_is_finite(yarn_scale_override) .or. &
               yarn_scale_override < 1.0_real32 .or. yarn_scale_override > 1024.0_real32) &
             call fail_usage("--yarn-scale must be in [1, 1024]", "chat")
@@ -1915,7 +2020,7 @@ contains
         else if (a == "--yarn-orig-ctx") then
           if (idx + 1 > total_args) call fail_usage("--yarn-orig-ctx requires a value", "chat")
           call get_arg_alloc(idx + 1, val_s)
-          read (val_s, *, iostat=ios) yarn_orig_override
+          call read_number(val_s, yarn_orig_override, ios)
           if (ios /= 0 .or. yarn_orig_override < 1) call fail_usage("--yarn-orig-ctx must be >= 1", "chat")
           idx = idx + 2
         else if (a == "--stop") then
@@ -1925,7 +2030,7 @@ contains
         else if (a == "--seed") then
           if (idx + 1 > total_args) call fail_usage("--seed requires a value", "chat")
           call get_arg_alloc(idx + 1, val_s)
-          read (val_s, *, iostat=ios) seed
+          call read_number(val_s, seed, ios)
           if (ios /= 0) call fail_usage("--seed must be an integer", "chat")
           idx = idx + 2
         else if (a == "--chat") then
@@ -2010,14 +2115,20 @@ contains
       path_lbl = "ref"
     end if
 
+    ! Say now, not after the first message, that the model cannot chat.
+    allocate (tmp_h(1))
+    tmp_h(1)%role = "user"; tmp_h(1)%content = "hello"
+    call ft_chat_format_tokens(model%tok, chat_fmt, tmp_h, .true., prompt_ids, st, no_think=no_think)
+    if (.not. ft_is_ok(st)) write (error_unit, '(a,a)') "warning: this model cannot answer in chat: ", st%message
+    deallocate (tmp_h)
+    missed = .false.
+
     if (.not. plain_mode) then
       write (output_unit, '(a)') ft_ui_dim( &
         "+----------------------------------------------------------------------------+", use_color)
-      write (footer_buf, '(a,a,a,a,a,a,a,a,a,i0,a)') &
-        "  ", trim(model%hp%name), "  (", trim(model%hp%arch), ", ", path_lbl, &
-        ", kv=", kv_lbl, ", ctx=", run_ctx, ")"
+      write (footer_buf, '(a,a,a,a,a,i0,a)') ", ", path_lbl, ", kv=", kv_lbl, ", ctx=", run_ctx, ")"
       write (output_unit, '(a,a)') ft_ui_accent("  fortransformer chat", use_color), &
-        ft_ui_bold(trim(footer_buf), use_color)
+        ft_ui_bold("  " // model%hp%name(:min(60, len(model%hp%name))) // "  (" // model%hp%arch // trim(footer_buf), use_color)
       write (output_unit, '(a)') ft_ui_dim( &
         "  100% offline Fortran 2018  |  /help  /stats  /kv  /temp  /think  /save  /quit", use_color)
       write (output_unit, '(a)') ft_ui_dim( &
@@ -2092,7 +2203,7 @@ contains
           real(real32) :: new_temp
           logical :: t_ok
           new_temp = -1.0_real32
-          read (a(7:), *, iostat=ios) new_temp
+          call read_number(a(7:), new_temp, ios)
           t_ok = .false.
           if (ios == 0) then
             if (ieee_is_finite(new_temp) .and. new_temp >= 0.0_real32) t_ok = .true.
@@ -2113,7 +2224,7 @@ contains
           real(real32) :: new_tp
           logical :: tp_ok
           new_tp = -1.0_real32
-          read (a(8:), *, iostat=ios) new_tp
+          call read_number(a(8:), new_tp, ios)
           tp_ok = .false.
           if (ios == 0) then
             if (ieee_is_finite(new_tp) .and. new_tp > 0.0_real32 .and. new_tp <= 1.0_real32) tp_ok = .true.
@@ -2217,7 +2328,15 @@ contains
       call ft_chat_format_tokens(model%tok, chat_fmt, history, .true., prompt_ids, st, no_think=no_think)
       if (.not. ft_is_ok(st)) then
         write (error_unit, '(a,a)') "chat format error: ", st%message
-        exit
+        call drop_message(history, n_msgs, missed)
+        cycle
+      end if
+      room = run_ctx - size(prompt_ids)
+      if (room < 1) then
+        write (error_unit, '(a,i0,a,i0,a)') "context full: this message needs ", size(prompt_ids), " of ", run_ctx, &
+          " tokens. It was not sent. Use /save FILE.md to keep the conversation, then /reset, or start with a larger --ctx."
+        call drop_message(history, n_msgs, missed)
+        cycle
       end if
 
       ! Multi-turn KV prefix reuse: find longest common token prefix already in KV cache
@@ -2237,16 +2356,18 @@ contains
       delta_ids = prompt_ids(n_match + 1:)
 
       if (plain_mode) then
-        call ft_generate_sampled_ref(model, kv, ws, delta_ids, max_new, sp, rng, gen_ids, st, &
+        call ft_generate_sampled_ref(model, kv, ws, delta_ids, min(max_new, room), sp, rng, gen_ids, st, &
                                      use_opt=use_opt, use_par=use_par, deterministic=det_mode, &
-                                     start_pos0=n_match, stop_str=stop_seq, gen_stats=gstats)
+                                     start_pos0=n_match, stop_str=stop_seq, gen_stats=gstats, &
+                                     cached_ids=prompt_ids(:n_match))
       else
         write (output_unit, '(a)', advance='no') ft_ui_green("assistant> ", use_color)
         flush (output_unit)
-        call ft_generate_sampled_ref(model, kv, ws, delta_ids, max_new, sp, rng, gen_ids, st, &
+        call ft_generate_sampled_ref(model, kv, ws, delta_ids, min(max_new, room), sp, rng, gen_ids, st, &
                                      use_opt=use_opt, use_par=use_par, deterministic=det_mode, &
                                      start_pos0=n_match, stop_str=stop_seq, &
-                                     on_token=stream_stdout_cb, gen_stats=gstats)
+                                     on_token=stream_stdout_cb, gen_stats=gstats, &
+                                     cached_ids=prompt_ids(:n_match))
         write (output_unit, '(a)') ""
         write (footer_buf, '(a,a,a,a,a,i0,a,i0,a,i0,a,a,a)') &
           "  [tg ", fmt_f1(gstats%decode_tok_s), " tok/s | pp ", fmt_f1(gstats%prefill_tok_s), &
@@ -2257,7 +2378,10 @@ contains
       deallocate (delta_ids)
       if (.not. ft_is_ok(st)) then
         write (error_unit, '(a,a)') "generation error: ", st%message
-        exit
+        call ft_kv_cache_reset(kv)
+        deallocate (cached_ids); allocate (cached_ids(0))
+        call drop_message(history, n_msgs, missed)
+        cycle
       end if
       last_stats = gstats
       n_turns = n_turns + 1
@@ -2272,7 +2396,7 @@ contains
       call ft_tokenizer_detokenize(model%tok, gen_ids, detok_gen, st)
       if (.not. ft_is_ok(st)) detok_gen = ""
       if (plain_mode) then
-        write (output_unit, '(a)') detok_gen
+        write (output_unit, '(a)') ft_terminal_text(detok_gen)
       end if
 
       allocate (tmp_h(n_msgs + 1))
@@ -2289,6 +2413,7 @@ contains
     call ft_workspace_free(ws)
     call ft_kv_cache_free(kv)
     call ft_model_free(model)
+    if (missed) stop 1
   end subroutine run_chat_cmd
 
   subroutine run_bench_cmd(total_args)
@@ -2347,21 +2472,21 @@ contains
         if (idx + 1 > total_args) call fail_usage("--pp requires a value", "bench")
         call get_arg_alloc(idx + 1, val_s)
         n_pp = 0
-        read (val_s, *, iostat=ios) n_pp
+        call read_number(val_s, n_pp, ios)
         if (ios /= 0 .or. n_pp <= 0 .or. n_pp > 1048576) call fail_usage("--pp must be in 1..1048576", "bench")
         idx = idx + 2
       else if (a == "--tg") then
         if (idx + 1 > total_args) call fail_usage("--tg requires a value", "bench")
         call get_arg_alloc(idx + 1, val_s)
         n_tg = 0
-        read (val_s, *, iostat=ios) n_tg
+        call read_number(val_s, n_tg, ios)
         if (ios /= 0 .or. n_tg <= 0 .or. n_tg > 1048576) call fail_usage("--tg must be in 1..1048576", "bench")
         idx = idx + 2
       else if (a == "--reps") then
         if (idx + 1 > total_args) call fail_usage("--reps requires a value", "bench")
         call get_arg_alloc(idx + 1, val_s)
         n_reps = 0
-        read (val_s, *, iostat=ios) n_reps
+        call read_number(val_s, n_reps, ios)
         if (ios /= 0 .or. n_reps <= 0 .or. n_reps > 100000) call fail_usage("--reps must be in 1..100000", "bench")
         idx = idx + 2
       else if (a == "--") then
@@ -2640,14 +2765,14 @@ contains
         if (idx + 1 > total_args) call fail_usage("--ctx requires a value", "ppl")
         call get_arg_alloc(idx + 1, v)
         ctx_cap = 0
-        read (v, *, iostat=ios) ctx_cap
+        call read_number(v, ctx_cap, ios)
         if (ios /= 0 .or. ctx_cap < 2 .or. ctx_cap > 1048576) call fail_usage("--ctx must be in 2..1048576", "ppl")
         idx = idx + 2
       else if (a == "--stride") then
         if (idx + 1 > total_args) call fail_usage("--stride requires a value", "ppl")
         call get_arg_alloc(idx + 1, v)
         stride_n = 0
-        read (v, *, iostat=ios) stride_n
+        call read_number(v, stride_n, ios)
         if (ios /= 0 .or. stride_n < 1) call fail_usage("--stride must be >= 1", "ppl")
         idx = idx + 2
       else if (a == "--kv-f16") then
@@ -2778,14 +2903,14 @@ contains
         if (idx + 1 > total_args) call fail_usage("--top-k requires a value", "probs")
         call get_arg_alloc(idx + 1, v)
         top_k = 0
-        read (v, *, iostat=ios) top_k
+        call read_number(v, top_k, ios)
         if (ios /= 0 .or. top_k < 1) call fail_usage("--top-k must be >= 1", "probs")
         idx = idx + 2
       else if (a == "--ctx") then
         if (idx + 1 > total_args) call fail_usage("--ctx requires a value", "probs")
         call get_arg_alloc(idx + 1, v)
         ctx_cap = 0
-        read (v, *, iostat=ios) ctx_cap
+        call read_number(v, ctx_cap, ios)
         if (ios /= 0 .or. ctx_cap < 1 .or. ctx_cap > 1048576) call fail_usage("--ctx must be in 1..1048576", "probs")
         idx = idx + 2
       else if (a == "--plain") then
@@ -2910,7 +3035,7 @@ contains
         if (idx + 1 > total_args) call fail_usage("--ctx requires a value", "embed")
         call get_arg_alloc(idx + 1, v)
         ctx_cap = 0
-        read (v, *, iostat=ios) ctx_cap
+        call read_number(v, ctx_cap, ios)
         if (ios /= 0 .or. ctx_cap < 1 .or. ctx_cap > 1048576) call fail_usage("--ctx must be in 1..1048576", "embed")
         idx = idx + 2
       else if (a == "--opt") then
@@ -3000,7 +3125,7 @@ contains
         if (idx + 1 > total_args) call fail_usage("--ctx requires a value", "diff")
         call get_arg_alloc(idx + 1, v)
         ctx_cap = 0
-        read (v, *, iostat=ios) ctx_cap
+        call read_number(v, ctx_cap, ios)
         if (ios /= 0 .or. ctx_cap < 1 .or. ctx_cap > 1048576) call fail_usage("--ctx must be in 1..1048576", "diff")
         idx = idx + 2
       else if (a == "--kv-f16") then
@@ -3107,21 +3232,21 @@ contains
         if (idx + 1 > total_args) call fail_usage("--layer requires a value", "attn")
         call get_arg_alloc(idx + 1, v)
         layer_idx = 0
-        read (v, *, iostat=ios) layer_idx
+        call read_number(v, layer_idx, ios)
         if (ios /= 0 .or. layer_idx < 1) call fail_usage("--layer must be >= 1", "attn")
         idx = idx + 2
       else if (a == "--head") then
         if (idx + 1 > total_args) call fail_usage("--head requires a value", "attn")
         call get_arg_alloc(idx + 1, v)
         head_idx = -1
-        read (v, *, iostat=ios) head_idx
+        call read_number(v, head_idx, ios)
         if (ios /= 0 .or. head_idx < 0) call fail_usage("--head must be >= 0", "attn")
         idx = idx + 2
       else if (a == "--ctx") then
         if (idx + 1 > total_args) call fail_usage("--ctx requires a value", "attn")
         call get_arg_alloc(idx + 1, v)
         ctx_cap = 0
-        read (v, *, iostat=ios) ctx_cap
+        call read_number(v, ctx_cap, ios)
         if (ios /= 0 .or. ctx_cap < 1 .or. ctx_cap > 1048576) call fail_usage("--ctx must be in 1..1048576", "attn")
         idx = idx + 2
       else if (a == "--kv-f16") then
@@ -3198,24 +3323,24 @@ contains
       call get_arg_alloc(idx, a)
       if (a == "--max-steps" .and. idx + 1 <= total_args) then
         call get_arg_alloc(idx + 1, v)
-        read (v, *, iostat=ios) max_steps
+        call read_number(v, max_steps, ios)
         if (ios /= 0 .or. max_steps < 1) call print_usage_and_fail()
         idx = idx + 2
       else if (a == "--max-tokens" .and. idx + 1 <= total_args) then
         call get_arg_alloc(idx + 1, v)
-        read (v, *, iostat=ios) max_step_tok
+        call read_number(v, max_step_tok, ios)
         if (ios /= 0 .or. max_step_tok < 1) call print_usage_and_fail()
         idx = idx + 2
       else if (a == "--ctx" .and. idx + 1 <= total_args) then
         call get_arg_alloc(idx + 1, v)
-        read (v, *, iostat=ios) ctx_cap
+        call read_number(v, ctx_cap, ios)
         if (ios /= 0 .or. ctx_cap < 64) call print_usage_and_fail()
         idx = idx + 2
       else if (a == "--temp") then
         if (idx + 1 > total_args) call fail_usage("--temp requires a value", "agent")
         call get_arg_alloc(idx + 1, v)
         sp%temperature = -1.0_real32
-        read (v, *, iostat=ios) sp%temperature
+        call read_number(v, sp%temperature, ios)
         if (ios /= 0) call fail_usage("--temp must be a finite number >= 0", "agent")
         if (.not. ieee_is_finite(sp%temperature) .or. sp%temperature < 0.0_real32) &
           call fail_usage("--temp must be a finite number >= 0", "agent")
@@ -3223,7 +3348,7 @@ contains
       else if (a == "--seed") then
         if (idx + 1 > total_args) call fail_usage("--seed requires an integer", "agent")
         call get_arg_alloc(idx + 1, v)
-        read (v, *, iostat=ios) seed
+        call read_number(v, seed, ios)
         if (ios /= 0) call fail_usage("--seed must be an integer", "agent")
         idx = idx + 2
       else if (a == "--chat") then
@@ -3319,14 +3444,14 @@ contains
         if (idx + 1 > total_args) call fail_usage("--ctx requires a value", "eval")
         call get_arg_alloc(idx + 1, v)
         ctx_cap = 0
-        read (v, *, iostat=ios) ctx_cap
+        call read_number(v, ctx_cap, ios)
         if (ios /= 0 .or. ctx_cap < 64 .or. ctx_cap > 1048576) call fail_usage("--ctx must be in 64..1048576", "eval")
         idx = idx + 2
       else if (a == "--max-tokens") then
         if (idx + 1 > total_args) call fail_usage("--max-tokens requires a value", "eval")
         call get_arg_alloc(idx + 1, v)
         max_tok = 0
-        read (v, *, iostat=ios) max_tok
+        call read_number(v, max_tok, ios)
         if (ios /= 0 .or. max_tok < 1 .or. max_tok > 1048576) call fail_usage("--max-tokens must be in 1..1048576", "eval")
         idx = idx + 2
       else if (a == "--no-think") then
@@ -3469,29 +3594,29 @@ contains
       call get_arg_alloc(idx, a)
       if (a == "--max-rounds" .and. idx + 1 <= total_args) then
         call get_arg_alloc(idx + 1, v)
-        read (v, *, iostat=ios) max_rounds
+        call read_number(v, max_rounds, ios)
         if (ios /= 0 .or. max_rounds < 1) call print_usage_and_fail()
         idx = idx + 2
       else if (a == "--max-steps" .and. idx + 1 <= total_args) then
         call get_arg_alloc(idx + 1, v)
-        read (v, *, iostat=ios) max_steps
+        call read_number(v, max_steps, ios)
         if (ios /= 0 .or. max_steps < 1) call print_usage_and_fail()
         idx = idx + 2
       else if (a == "--max-tokens" .and. idx + 1 <= total_args) then
         call get_arg_alloc(idx + 1, v)
-        read (v, *, iostat=ios) max_step_tok
+        call read_number(v, max_step_tok, ios)
         if (ios /= 0 .or. max_step_tok < 1) call print_usage_and_fail()
         idx = idx + 2
       else if (a == "--ctx" .and. idx + 1 <= total_args) then
         call get_arg_alloc(idx + 1, v)
-        read (v, *, iostat=ios) ctx_cap
+        call read_number(v, ctx_cap, ios)
         if (ios /= 0 .or. ctx_cap < 64) call print_usage_and_fail()
         idx = idx + 2
       else if (a == "--temp") then
         if (idx + 1 > total_args) call fail_usage("--temp requires a value", "team")
         call get_arg_alloc(idx + 1, v)
         sp%temperature = -1.0_real32
-        read (v, *, iostat=ios) sp%temperature
+        call read_number(v, sp%temperature, ios)
         if (ios /= 0) call fail_usage("--temp must be a finite number >= 0", "team")
         if (.not. ieee_is_finite(sp%temperature) .or. sp%temperature < 0.0_real32) &
           call fail_usage("--temp must be a finite number >= 0", "team")
@@ -3499,7 +3624,7 @@ contains
       else if (a == "--seed") then
         if (idx + 1 > total_args) call fail_usage("--seed requires an integer", "team")
         call get_arg_alloc(idx + 1, v)
-        read (v, *, iostat=ios) seed
+        call read_number(v, seed, ios)
         if (ios /= 0) call fail_usage("--seed must be an integer", "team")
         idx = idx + 2
       else if (a == "--save-trace") then
@@ -3598,17 +3723,19 @@ contains
         if (idx + 1 > total_args) call fail_usage("--ctx requires a value", "mcp")
         call get_arg_alloc(idx + 1, v)
         ctx_cap = 0
-        read (v, *, iostat=ios) ctx_cap
+        call read_number(v, ctx_cap, ios)
         if (ios /= 0 .or. ctx_cap < 64 .or. ctx_cap > 1048576) call fail_usage("--ctx must be in 64..1048576", "mcp")
         idx = idx + 2
       else if (a == "--max-tokens") then
         if (idx + 1 > total_args) call fail_usage("--max-tokens requires a value", "mcp")
         call get_arg_alloc(idx + 1, v)
         srv%max_tokens = 0
-        read (v, *, iostat=ios) srv%max_tokens
+        call read_number(v, srv%max_tokens, ios)
         if (ios /= 0 .or. srv%max_tokens < 1 .or. srv%max_tokens > 1048576) &
           call fail_usage("--max-tokens must be in 1..1048576", "mcp")
         idx = idx + 2
+      else if (a == "--allow-files") then
+        srv%allow_files = .true.; idx = idx + 1
       else if (a == "--kv-f16") then
         kv_type = FT_KV_F16; idx = idx + 1
       else if (a == "--kv-q8") then
@@ -3675,7 +3802,7 @@ contains
         if (idx + 1 > total_args) call fail_usage("--hops requires a value", "graph")
         call get_arg_alloc(idx + 1, v)
         hops = 0
-        read (v, *, iostat=ios) hops
+        call read_number(v, hops, ios)
         if (ios /= 0 .or. hops < 1 .or. hops > 16) call fail_usage("--hops must be in 1..16", "graph")
         idx = idx + 2
       else if (a == "--query") then
@@ -3727,8 +3854,9 @@ contains
     type(ft_gguf_info_t) :: info
     type(ft_status_t) :: st
     character(len=:), allocatable :: mname, arch
-    logical :: f1, f2, use_opt
+    logical :: f1, f2, use_opt, allow_files
 
+    allow_files = .false.
     card_only = .true.; use_par = .false.; use_opt = .false.; ctx_cap = 2048; kv_type = FT_KV_F32
     idx = 2
     do while (idx <= total_args)
@@ -3741,9 +3869,11 @@ contains
         if (idx + 1 > total_args) call fail_usage("--ctx requires a value", "a2a")
         call get_arg_alloc(idx + 1, v)
         ctx_cap = 0
-        read (v, *, iostat=ios) ctx_cap
+        call read_number(v, ctx_cap, ios)
         if (ios /= 0 .or. ctx_cap < 64 .or. ctx_cap > 1048576) call fail_usage("--ctx must be in 64..1048576", "a2a")
         idx = idx + 2
+      else if (a == "--allow-files") then
+        allow_files = .true.; idx = idx + 1
       else if (a == "--kv-f16") then
         kv_type = FT_KV_F16; idx = idx + 1
       else if (a == "--kv-q8") then
@@ -3778,17 +3908,17 @@ contains
     else
       if (idx <= total_args) then
         call get_arg_alloc(idx, model_path)
-        call run_a2a_with_model(model_path, ctx_cap, kv_type, use_opt, use_par)
+        call run_a2a_with_model(model_path, ctx_cap, kv_type, use_opt, use_par, allow_files)
       else
         call ft_a2a_serve_stdio(.false., use_par, use_opt=use_opt)
       end if
     end if
   end subroutine run_a2a_cmd
 
-  subroutine run_a2a_with_model(model_path, ctx_req, kv_type, use_opt, use_par)
+  subroutine run_a2a_with_model(model_path, ctx_req, kv_type, use_opt, use_par, allow_files)
     character(len=*), intent(in) :: model_path
     integer, intent(in) :: ctx_req, kv_type
-    logical, intent(in) :: use_opt, use_par
+    logical, intent(in) :: use_opt, use_par, allow_files
     integer :: ctx_cap
     type(ft_model_t), allocatable :: model
     type(ft_kv_cache_t) :: kv
@@ -3803,7 +3933,7 @@ contains
     if (.not. ft_is_ok(st)) call fail_status(st)
     call ft_workspace_init(ws, model%hp, st, ctx_cap)
     if (.not. ft_is_ok(st)) call fail_status(st)
-    call ft_a2a_serve_stdio(.true., use_par, model, kv, ws, use_opt=use_opt)
+    call ft_a2a_serve_stdio(.true., use_par, model, kv, ws, use_opt=use_opt, allow_files=allow_files)
     call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(model)
     deallocate (model)
   end subroutine run_a2a_with_model
@@ -3823,14 +3953,14 @@ contains
         if (idx + 1 > total_args) call fail_usage("--ctx requires a value", "pi")
         call get_arg_alloc(idx + 1, v)
         ctx_cap = 0
-        read (v, *, iostat=ios) ctx_cap
+        call read_number(v, ctx_cap, ios)
         if (ios /= 0 .or. ctx_cap < 64 .or. ctx_cap > 1048576) call fail_usage("--ctx must be in 64..1048576", "pi")
         idx = idx + 2
       else if (a == "--max-tokens") then
         if (idx + 1 > total_args) call fail_usage("--max-tokens requires a value", "pi")
         call get_arg_alloc(idx + 1, v)
         max_tok = 0
-        read (v, *, iostat=ios) max_tok
+        call read_number(v, max_tok, ios)
         if (ios /= 0 .or. max_tok < 1 .or. max_tok > 1048576) call fail_usage("--max-tokens must be in 1..1048576", "pi")
         idx = idx + 2
       else if (a == "--no-think") then
@@ -3885,17 +4015,19 @@ contains
   subroutine run_models_cmd(total_args)
     integer, intent(in) :: total_args
     integer :: idx, i, hash_mode
-    logical :: f1, f2, f3, f4
+    logical :: f1, f2, f3, f4, failed
     character(len=:), allocatable :: a, arch, mname
     character(len=28) :: col_name
     character(len=10) :: col_arch
     character(len=12) :: col_exp
+    character(len=48) :: wide
     character(len=64) :: sha_hex
     character(len=128) :: sha512_hex
     integer(int64) :: n_exp, n_used
     type(ft_gguf_info_t) :: info
     type(ft_status_t) :: st
 
+    failed = .false.
     hash_mode = 0 ! 0=none, 1=sha256, 2=sha512 (CNSA 2.0), 3=sha3-512 (FIPS 202)
     idx = 2
     do while (idx <= total_args)
@@ -3924,7 +4056,8 @@ contains
       call get_arg_alloc(i, a)
       call ft_gguf_inspect(a, info, st)
       if (.not. ft_is_ok(st)) then
-        write (output_unit, '(2x,a28,1x,a)') a(1:min(28, len(a))), "ERROR: " // st%message
+        write (output_unit, '(2x,a28,1x,a)') a(1:min(28, len(a))), "ERROR: " // ft_display_text(st%message, .true.)
+        failed = .true.
         cycle
       end if
       call ft_gguf_get_string(info, "general.architecture", arch, f1)
@@ -3933,10 +4066,11 @@ contains
       if (.not. f2) mname = a
       call ft_gguf_get_int64(info, arch // ".expert_count", n_exp, f3)
       call ft_gguf_get_int64(info, arch // ".expert_used_count", n_used, f4)
-      col_name = mname
-      col_arch = arch
+      col_name = ft_display_text(mname, .true.)
+      col_arch = ft_display_text(arch, .true.)
       if (f3 .and. f4) then
-        write (col_exp, '(i0,"x",i0)') n_exp, n_used
+        write (wide, '(i0,"x",i0)') n_exp, n_used
+        col_exp = wide(:len(col_exp))
       else
         col_exp = "dense"
       end if
@@ -3966,6 +4100,7 @@ contains
       call ft_gguf_free(info)
     end do
     write (output_unit, '(a)') repeat("=", 86)
+    if (failed) stop 1
   end subroutine run_models_cmd
 
   subroutine run_imatrix_cmd(total_args)
@@ -3995,7 +4130,7 @@ contains
         if (idx + 1 > total_args) call fail_usage("--ctx requires a value", "imatrix")
         call get_arg_alloc(idx + 1, v)
         ctx_cap = 0
-        read (v, *, iostat=ios) ctx_cap
+        call read_number(v, ctx_cap, ios)
         if (ios /= 0 .or. ctx_cap < 2 .or. ctx_cap > 1048576) call fail_usage("--ctx must be in 2..1048576", "imatrix")
         idx = idx + 2
       else if (a == "--kv-f16") then
@@ -4383,7 +4518,7 @@ contains
         ios = 1; return
       end if
       tok_i = -1
-      read (item(1:p_colon - 1), *, iostat=ios) tok_i
+      call read_number(item(1:p_colon - 1), tok_i, ios)
       if (ios /= 0) then
         ios = 1; return
       end if
@@ -4391,7 +4526,7 @@ contains
         ios = 1; return
       end if
       bval = 0.0_real32
-      read (item(p_colon + 1:), *, iostat=ios) bval
+      call read_number(item(p_colon + 1:), bval, ios)
       if (ios /= 0) then
         ios = 1; return
       end if
@@ -4424,8 +4559,36 @@ contains
     type(ft_status_t), intent(in) :: st
 
     if (ft_is_ok(st) .or. len(text) == 0) return
-    write (error_unit, '(a,a)') "incomplete output: ", text
+    write (error_unit, '(a,a)') "incomplete output: ", ft_terminal_text(text)
   end subroutine show_partial
+
+  !> A file keeps every character on every system. One final line end is dropped.
+  subroutine read_prompt_file(path, text)
+    character(len=*), intent(in) :: path
+    character(len=:), allocatable, intent(out) :: text
+    type(ft_status_t) :: st
+
+    call read_entire_file(path, text, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    if (len(text) > 0) then
+      if (text(len(text):) == achar(10)) text = text(:len(text) - 1)
+    end if
+    if (len(text) > 0) then
+      if (text(len(text):) == achar(13)) text = text(:len(text) - 1)
+    end if
+    if (len(text) == 0) then
+      write (error_unit, '(a)') "error: the prompt file is empty"
+      stop 1
+    end if
+  end subroutine read_prompt_file
+
+  !> Some Windows builds receive arguments in an old code page.
+  subroutine check_prompt_text(text, cmd)
+    character(len=*), intent(in) :: text, cmd
+
+    if (ft_utf8_valid(text)) return
+    call fail_usage("the prompt is not valid UTF-8. Put it in a file and use --prompt-file", cmd)
+  end subroutine check_prompt_text
 
   subroutine read_entire_file(path, text, st)
     character(len=*), intent(in) :: path
@@ -4582,7 +4745,7 @@ contains
     print '(a)', ft_ui_bold("Chat & Generation:", cli_color)
     print '(a)', "  fortransformer ask [--raw] [--no-think] [--system MSG] [--temp T] [--max-tokens N]"
     print '(a)', "                     [--choices A,B,C | --json-object | --schema FILE | --namelist]"
-    print '(a)', "                     [--json] [--quiet]"
+    print '(a)', "                     [--json] [--quiet] [--prompt-file FILE]"
     print '(a)', "                     [--kv-f16|--kv-q8] [--ref|--opt|--par] [--no-color] [model.gguf] <prompt>"
     print '(a)', "  fortransformer chat [--chat auto|chatml|llama3] [--system MSG] [--no-think] [--ctx C]"
     print '(a)', "                      [--max-tokens N] [--temp T] [--kv-f16|--kv-q8] [--ref|--opt|--par]"
@@ -4593,7 +4756,7 @@ contains
     print '(a)', "                     [--mirostat-tau T] [--mirostat-eta E] [--logit-bias ID:V]"
     print '(a)', "                     [--yarn-scale S] [--yarn-orig-ctx N] [--seed S] [--gumbel]"
     print '(a)', "                     [--draft M] [--lookup] [--choices A,B,C] [--json-object] [--schema FILE]"
-    print '(a)', "                     [--namelist]"
+    print '(a)', "                     [--namelist] [--prompt-file FILE]"
     print '(a)', "                     [--chat auto|chatml|llama3] [--system MSG] [--no-think] [--stop S]"
     print '(a)', "                     [--save-kv NEW_FILE] [--load-kv F] [--kv-dir DIR] [--kv-f16|--kv-q8]"
     print '(a)', "                     [--opt|--par] [--deterministic] [--stream] [--plain|--json]"
@@ -4735,7 +4898,7 @@ contains
     real(real32), allocatable, intent(inout) :: scale
     character(len=:), allocatable :: text
     real(real64) :: value
-    integer :: ios, i
+    integer :: ios
 
     taken = a == "--lora" .or. a == "--lora-scale"
     if (.not. taken) return
@@ -4749,12 +4912,7 @@ contains
     end if
     if (.not. allocated(scale)) allocate (scale)
     value = 0.0_real64
-    read (text, *, iostat=ios) value
-    if (len(text) == 0 .or. verify(text, "0123456789+-.eE") > 0) ios = 1
-    ! Fortran reads 1+2 as 1e2. A sign belongs at the start or after an e.
-    do i = 2, len(text)
-      if (scan(text(i:i), "+-") > 0 .and. scan(text(i-1:i-1), "eE") == 0) ios = 1
-    end do
+    call read_number(text, value, ios)
     if (ios /= 0) call fail_usage("--lora-scale must be a number", cmd)
     if (abs(value) > real(huge(1.0_real32), real64) .or. &
         (abs(value) > 0.0_real64 .and. abs(value) < real(tiny(1.0_real32), real64))) &
@@ -4800,7 +4958,7 @@ contains
     type(ft_status_t), intent(in) :: st
 
     write (error_unit, '(a,a,a,a)') "error [", ft_status_name(st%code), &
-      "]: ", st%message
+      "]: ", ft_display_text(st%message)
     stop 1
   end subroutine fail_status
 
@@ -4810,6 +4968,88 @@ contains
       "attn|imatrix|agent|team|pi|graph|eval|mcp|a2a|sign|verify|doctor [options]"
     stop 2
   end subroutine print_usage_and_fail
+
+  !> Take back a chat message that got no answer. The exit status reports it.
+  subroutine drop_message(history, n_msgs, missed)
+    type(ft_chat_msg_t), allocatable, intent(inout) :: history(:)
+    integer, intent(inout) :: n_msgs
+    logical, intent(out) :: missed
+
+    n_msgs = n_msgs - 1
+    history = history(:n_msgs)
+    missed = .true.
+  end subroutine drop_message
+
+  !> List-directed reads take "0,7" as 0, "3,000" as 3 and "1+2" as 1e2.
+  !> Accept one complete number, or set ios.
+  subroutine read_int32(text, value, ios)
+    character(len=*), intent(in) :: text
+    integer, intent(inout) :: value
+    integer, intent(out) :: ios
+
+    ios = 1
+    if (is_number(text, .false.)) read (text, *, iostat=ios) value
+  end subroutine read_int32
+
+  subroutine read_int64(text, value, ios)
+    character(len=*), intent(in) :: text
+    integer(int64), intent(inout) :: value
+    integer, intent(out) :: ios
+
+    ios = 1
+    if (is_number(text, .false.)) read (text, *, iostat=ios) value
+  end subroutine read_int64
+
+  subroutine read_real32(text, value, ios)
+    character(len=*), intent(in) :: text
+    real(real32), intent(inout) :: value
+    integer, intent(out) :: ios
+
+    ios = 1
+    if (is_number(text, .true.)) read (text, *, iostat=ios) value
+  end subroutine read_real32
+
+  subroutine read_real64(text, value, ios)
+    character(len=*), intent(in) :: text
+    real(real64), intent(inout) :: value
+    integer, intent(out) :: ios
+
+    ios = 1
+    if (is_number(text, .true.)) read (text, *, iostat=ios) value
+  end subroutine read_real64
+
+  pure logical function is_number(text, real_form) result(ok)
+    character(len=*), intent(in) :: text
+    logical, intent(in) :: real_form
+    character(len=:), allocatable :: t
+    integer :: i, digits, dots, exps
+
+    t = trim(adjustl(text))
+    digits = 0
+    dots = 0
+    exps = 0
+    ok = .false.
+    do i = 1, len(t)
+      select case (t(i:i))
+      case ("0":"9")
+        digits = digits + 1
+      case ("+", "-")
+        if (i > 1) then
+          if (scan(t(i-1:i-1), "eE") == 0) return
+        end if
+      case (".")
+        dots = dots + 1
+        if (.not. real_form .or. dots > 1 .or. exps > 0) return
+      case ("e", "E")
+        exps = exps + 1
+        if (.not. real_form .or. exps > 1 .or. digits == 0) return
+        digits = 0
+      case default
+        return
+      end select
+    end do
+    ok = digits > 0
+  end function is_number
 
   subroutine get_arg_alloc(idx, val)
     integer, intent(in) :: idx

@@ -5,7 +5,7 @@
 module ft_agent
   use, intrinsic :: iso_fortran_env, only: output_unit
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
-  use, intrinsic :: ieee_exceptions, only: ieee_status_type, ieee_get_status, ieee_set_status, &
+  use, intrinsic :: ieee_exceptions, only: ieee_get_flag, ieee_set_flag, ieee_get_halting_mode, &
                                          ieee_support_halting, ieee_set_halting_mode, ieee_all
   use ft_kinds, only: int32, int64, real32, real64
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
@@ -133,7 +133,7 @@ contains
     real(real64), intent(out) :: val
     type(ft_status_t), intent(out) :: status
     integer :: pos, n, i
-    type(ieee_status_type) :: caller_env
+    logical :: caller_flags(size(ieee_all)), caller_halts(size(ieee_all))
 
     val = 0.0_real64
     pos = 1
@@ -144,12 +144,16 @@ contains
     end if
     status = ft_status_ok()
     ! Keep expression errors local, including when a host enables IEEE traps.
-    call ieee_get_status(caller_env)
+    call ieee_get_flag(ieee_all, caller_flags)
+    call ieee_get_halting_mode(ieee_all, caller_halts)
     do i = 1, size(ieee_all)
       if (ieee_support_halting(ieee_all(i))) call ieee_set_halting_mode(ieee_all(i), .false.)
     end do
     call parse_expr(expr(1:n), pos, 0, val, status)
-    call ieee_set_status(caller_env)
+    call ieee_set_flag(ieee_all, caller_flags)
+    do i = 1, size(ieee_all)
+      if (ieee_support_halting(ieee_all(i))) call ieee_set_halting_mode(ieee_all(i), caller_halts(i))
+    end do
     if (.not. ft_is_ok(status)) return
     call skip_ws(expr(1:n), pos)
     if (pos <= n) then
@@ -843,9 +847,9 @@ contains
       if (seg_e < seg_s) return
       seg_l = to_lower_ascii(trimmed(seg_s:seg_e))
       dot_p = index(seg_l, ".")
-      if (dot_p > 1) seg_l = seg_l(1:dot_p - 1)
+      if (dot_p > 1) seg_l = trim(seg_l(1:dot_p - 1))
       if (seg_l == "con" .or. seg_l == "prn" .or. seg_l == "aux" .or. seg_l == "nul" .or. &
-          seg_l == "com1" .or. seg_l == "com2" .or. seg_l == "com3" .or. &
+          seg_l == "conin$" .or. seg_l == "conout$" .or. seg_l == "com1" .or. seg_l == "com2" .or. seg_l == "com3" .or. &
           seg_l == "com4" .or. seg_l == "com5" .or. seg_l == "com6" .or. &
           seg_l == "com7" .or. seg_l == "com8" .or. seg_l == "com9" .or. &
           seg_l == "lpt1" .or. seg_l == "lpt2" .or. seg_l == "lpt3" .or. &
@@ -855,6 +859,16 @@ contains
     end do
     path_is_safe_relative = .true.
   end function path_is_safe_relative
+
+  !> Names that start with a dot hold keys and settings more often than notes.
+  pure logical function path_is_hidden(p) result(yes)
+    character(len=*), intent(in) :: p
+
+    yes = .false.
+    if (len_trim(p) == 0) return
+    if (p(1:1) == ".") yes = index(p, "./") /= 1
+    if (index(p, "/.") > 0) yes = .true.
+  end function path_is_hidden
 
   !> Execute a parsed tool call inside the pure-Fortran sandbox.
   subroutine ft_agent_exec_tool(call_in, ctx, tok, result_text, ok, allow_files)
@@ -963,6 +977,10 @@ contains
     case ("read_file")
       if (.not. path_is_safe_relative(call_in%arg_path)) then
         result_text = "error: read_file only permits safe relative paths without '..'"
+        return
+      end if
+      if (path_is_hidden(call_in%arg_path)) then
+        result_text = "error: read_file does not open names that start with a dot"
         return
       end if
       open (newunit=u, file=trim(call_in%arg_path), access="stream", form="unformatted", &
@@ -1102,12 +1120,12 @@ contains
       if (present(on_token)) then
         call ft_generate_sampled_ref(model, kv, ws, delta_ids, max_step_tokens, sp, rng, gen_ids, &
                                      status, use_opt=do_opt, use_par=do_par, deterministic=do_det, &
-                                     start_pos0=start_p0, stop_str="</tool_call>", &
+                                     start_pos0=start_p0, cached_ids=prompt_ids(:start_p0), stop_str="</tool_call>", &
                                      on_token=on_token, gen_stats=gstats)
       else
         call ft_generate_sampled_ref(model, kv, ws, delta_ids, max_step_tokens, sp, rng, gen_ids, &
                                      status, use_opt=do_opt, use_par=do_par, deterministic=do_det, &
-                                     start_pos0=start_p0, stop_str="</tool_call>", &
+                                     start_pos0=start_p0, cached_ids=prompt_ids(:start_p0), stop_str="</tool_call>", &
                                      gen_stats=gstats)
       end if
       deallocate (delta_ids)

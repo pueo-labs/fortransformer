@@ -15,6 +15,7 @@
 !>   - Sanitizes untrusted metadata/tensor strings before terminal display.
 module ft_safetensors
   use ft_kinds, only: int8, int32, int64, real32, real64
+  use ft_utf8, only: ft_display_text
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
                        FT_ERR_IO, FT_ERR_TRUNCATED, FT_ERR_FORMAT, &
                        FT_ERR_UNSUPPORTED, FT_ERR_LIMIT, FT_ERR_INVALID_ARG
@@ -479,6 +480,7 @@ contains
     type(ft_st_tensor_t), allocatable :: tbuf(:), tnew(:)
     type(ft_st_tensor_t) :: cur_t
     integer(int64) :: hdr_len, data_off, abs_end, i, j, cap, n_t, tot_b, next_tot, file_sz
+    integer(int64), allocatable :: order(:)
     integer :: p, n_hdr, astat
     logical :: u64_ok, ok, ok_add
 
@@ -711,19 +713,27 @@ contains
     end if
 
     ! Validate no duplicate names and no overlapping non-empty byte ranges
+    allocate (order(n_t), stat=astat)
+    if (astat /= 0) then
+      status = ft_status_err(FT_ERR_LIMIT, "out of memory checking safetensors entries")
+      deallocate (tbuf); return
+    end if
+    call sort_entries(tbuf, n_t, .true., order)
+    do i = 2_int64, n_t
+      if (tbuf(order(i))%name == tbuf(order(i-1))%name) then
+        status = ft_status_err(FT_ERR_FORMAT, "duplicate tensor name in safetensors: " // tbuf(order(i))%name)
+        deallocate (tbuf); return
+      end if
+    end do
+    call sort_entries(tbuf, n_t, .false., order)
+    j = 0_int64 ! end of the bytes covered so far
     do i = 1_int64, n_t
-      do j = i + 1_int64, n_t
-        if (tbuf(i)%name == tbuf(j)%name) then
-          status = ft_status_err(FT_ERR_FORMAT, "duplicate tensor name in safetensors: " // tbuf(i)%name)
-          deallocate (tbuf); return
-        end if
-        if (tbuf(i)%n_bytes > 0_int64 .and. tbuf(j)%n_bytes > 0_int64) then
-          if (tbuf(i)%data_begin < tbuf(j)%data_end .and. tbuf(j)%data_begin < tbuf(i)%data_end) then
-            status = ft_status_err(FT_ERR_FORMAT, "overlapping tensor byte ranges in safetensors")
-            deallocate (tbuf); return
-          end if
-        end if
-      end do
+      if (tbuf(order(i))%n_bytes <= 0_int64) cycle
+      if (tbuf(order(i))%data_begin < j) then
+        status = ft_status_err(FT_ERR_FORMAT, "overlapping tensor byte ranges in safetensors")
+        deallocate (tbuf); return
+      end if
+      j = tbuf(order(i))%data_end
     end do
 
     info%tensor_count = n_t
@@ -738,6 +748,50 @@ contains
     deallocate (tbuf)
     status = ft_status_ok()
   end subroutine ft_safetensors_inspect
+
+  !> Bottom-up merge sort of entry numbers, by name or by first byte.
+  pure subroutine sort_entries(entries, n, by_name, order)
+    type(ft_st_tensor_t), intent(in) :: entries(:)
+    integer(int64), intent(in) :: n
+    logical, intent(in) :: by_name
+    integer(int64), intent(out) :: order(:)
+    integer(int64), allocatable :: work(:)
+    integer(int64) :: width, lo, mid, hi, a, b, k
+    logical :: left
+
+    allocate (work(n))
+    do k = 1_int64, n
+      order(k) = k
+    end do
+    width = 1_int64
+    do while (width < n)
+      do lo = 1_int64, n, 2_int64 * width
+        mid = min(lo + width, n + 1_int64)
+        hi = min(lo + 2_int64 * width, n + 1_int64)
+        a = lo
+        b = mid
+        do k = lo, hi - 1_int64
+          left = b >= hi
+          if (.not. left .and. a < mid) then
+            if (by_name) then
+              left = entries(order(a))%name <= entries(order(b))%name
+            else
+              left = entries(order(a))%data_begin <= entries(order(b))%data_begin
+            end if
+          end if
+          if (left) then
+            work(k) = order(a)
+            a = a + 1_int64
+          else
+            work(k) = order(b)
+            b = b + 1_int64
+          end if
+        end do
+      end do
+      order(1:n) = work(1:n)
+      width = 2_int64 * width
+    end do
+  end subroutine sort_entries
 
   subroutine ft_safetensors_find_tensor(info, name, idx, found)
     type(ft_st_info_t), intent(in) :: info
@@ -847,20 +901,6 @@ contains
     status = ft_status_ok()
   end subroutine ft_safetensors_read_tensor_f32
 
-  pure function sanitize_st_str(s) result(out)
-    character(len=*), intent(in) :: s
-    character(len=len(s)) :: out
-    integer :: i, c
-    do i = 1, len(s)
-      c = iachar(s(i:i))
-      if (c < 32 .or. c == 127) then
-        out(i:i) = '?'
-      else
-        out(i:i) = s(i:i)
-      end if
-    end do
-  end function sanitize_st_str
-
   pure function format_st_shape(n_dims, shape) result(text)
     integer, intent(in) :: n_dims
     integer(int64), intent(in) :: shape(FT_ST_MAX_DIMS)
@@ -887,21 +927,21 @@ contains
     write (unit, '(a)') "=============================================================================================="
     write (unit, '(a)') "FORTRANSFORMER SAFETENSORS v1 INSPECTOR (100% STANDARD FORTRAN 2018)"
     write (unit, '(a)') "=============================================================================================="
-    write (unit, '(a,a)') "  file           ", sanitize_st_str(info%path)
+    write (unit, '(a,a)') "  file           ", ft_display_text(info%path, .true.)
     write (unit, '(a,i0,a,i0,a,i0)') "  layout         size=", info%file_size, &
       " B   header=", info%header_size, " B   data_offset=", info%data_offset
     write (unit, '(a,i0,a,i0,a)') "  accounting     tensors=", info%tensor_count, &
       "   payload=", info%total_tensor_bytes, " B"
     if (allocated(info%format_meta)) then
       if (len_trim(info%format_meta) > 0) then
-        write (unit, '(a,a)') "  format         ", sanitize_st_str(info%format_meta)
+        write (unit, '(a,a)') "  format         ", ft_display_text(info%format_meta, .true.)
       end if
     end if
     write (unit, '(a)') "----------------------------------------------------------------------------------------------"
     write (unit, '(a)') "     #  name                       shape (C-order)     dtype         bytes          abs"
     write (unit, '(a)') "----------------------------------------------------------------------------------------------"
     do i = 1_int64, info%tensor_count
-      name_col = sanitize_st_str(info%tensors(i)%name)
+      name_col = ft_display_text(info%tensors(i)%name, .true.)
       shape_col = format_st_shape(info%tensors(i)%n_dims, info%tensors(i)%shape)
       dt_col = info%tensors(i)%dtype
       write (unit, '(1x,i6,2x,a26,1x,a18,1x,a8,1x,i12,1x,i12)') &

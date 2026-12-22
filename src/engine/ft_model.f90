@@ -5,6 +5,7 @@
 module ft_model
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use ft_kinds, only: int8, int32, int64, real32, real64
+  use ft_utf8, only: ft_display_text
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
                        FT_ERR_FORMAT, FT_ERR_UNSUPPORTED, FT_ERR_INVALID_ARG, &
                        FT_ERR_LIMIT
@@ -259,7 +260,7 @@ contains
 
     call ft_gguf_get_string(shards(1), "general.name", mname, found)
     if (found) then
-      model%hp%name = mname
+      model%hp%name = ft_display_text(mname(:min(len(mname), 256)), .true.)
     else
       model%hp%name = path
     end if
@@ -279,7 +280,8 @@ contains
     call ft_gguf_get_int64(shards(1), arch // ".expert_feed_forward_length", v_ff_exp, found)
     if (.not. found) v_ff_exp = v_ff
 
-    if (arch == "olmoe" .or. arch == "qwen3moe") then
+    ! A dense architecture name with experts loads as a mixture too.
+    if (arch == "olmoe" .or. arch == "qwen3moe" .or. v_exp /= 0_int64) then
       if (v_exp <= 0_int64 .or. v_exp > 1024_int64) then
         status = ft_status_err(FT_ERR_FORMAT, "invalid or missing expert_count for MoE model")
         goto 900
@@ -293,7 +295,13 @@ contains
         goto 900
       end if
       if (v_ff <= 0_int64) v_ff = v_ff_exp
+      if (v_ff > FT_MODEL_MAX_DIM) then
+        status = ft_status_err(FT_ERR_FORMAT, "invalid feed_forward_length")
+        goto 900
+      end if
     else
+      v_exp_used = 0_int64
+      v_ff_exp = 0_int64
       if (v_ff <= 0_int64 .or. v_ff > FT_MODEL_MAX_DIM) then
         status = ft_status_err(FT_ERR_FORMAT, "missing or invalid feed_forward_length")
         goto 900

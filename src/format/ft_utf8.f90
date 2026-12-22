@@ -8,6 +8,7 @@ module ft_utf8
 
   public :: ft_utf8_len_nibble, ft_utf8_symbol_step
   public :: ft_utf8_decode_strict, ft_utf8_incomplete_tail, ft_utf8_next
+  public :: ft_utf8_valid, ft_display_text, ft_terminal_text
 
   ! High-nibble lookup table matching llama.cpp src/unicode.cpp:17-21 verbatim:
   ! index = (unsigned_byte >> 4) + 1 in 1..16.
@@ -191,5 +192,66 @@ contains
       return
     end do
   end function ft_utf8_incomplete_tail
+
+  pure logical function ft_utf8_valid(text) result(ok)
+    character(len=*), intent(in) :: text
+    integer :: i
+    integer(int32) :: cp, step
+
+    ok = .true.
+    i = 1
+    do while (ok .and. i <= len(text))
+      call ft_utf8_decode_strict(text, i, cp, step, ok)
+      i = i + step
+    end do
+  end function ft_utf8_valid
+
+  !> Names and messages for a terminal. They come from files, so blank control
+  !> codes, text direction overrides and invalid bytes. Length is unchanged.
+  pure function ft_display_text(s, one_line) result(out)
+    character(len=*), intent(in) :: s
+    logical, intent(in), optional :: one_line
+    character(len=:), allocatable :: out
+    integer :: i
+    integer(int32) :: cp, step
+    logical :: valid, keep_lf
+
+    keep_lf = .true.
+    if (present(one_line)) keep_lf = .not. one_line
+    out = s
+    i = 1
+    do while (i <= len(s))
+      call ft_utf8_decode_strict(s, i, cp, step, valid)
+      if (.not. valid .or. (cp < 32 .and. .not. (cp == 10 .and. keep_lf)) .or. (cp >= 127 .and. cp <= 159) .or. &
+          (cp >= 8234 .and. cp <= 8238) .or. (cp >= 8294 .and. cp <= 8297)) then
+        out(i:i+step-1) = repeat(" ", step)
+      end if
+      i = i + step
+    end do
+  end function ft_display_text
+
+  !> Generated text for a terminal. A model can emit escape sequences that move
+  !> the cursor or change the window. Tabs, line ends and all other text stay.
+  pure function ft_terminal_text(s) result(out)
+    character(len=*), intent(in) :: s
+    character(len=:), allocatable :: out
+    integer :: i, c
+    integer(int32) :: cp, step
+    logical :: valid
+
+    out = s
+    i = 1
+    do while (i <= len(s))
+      call ft_utf8_decode_strict(s, i, cp, step, valid)
+      c = iachar(s(i:i))
+      if (.not. valid) then
+        if (c >= 128 .and. c <= 159) out(i:i) = "?"
+        step = 1
+      else if ((cp < 32 .and. cp /= 9 .and. cp /= 10 .and. cp /= 13) .or. (cp >= 127 .and. cp <= 159)) then
+        out(i:i+step-1) = repeat("?", step)
+      end if
+      i = i + step
+    end do
+  end function ft_terminal_text
 
 end module ft_utf8

@@ -1,7 +1,8 @@
 !> Public library facade for fortransformer: a modern transformer inference
 !> engine in 100% standard Fortran 2018 with zero external dependencies.
 module fortransformer
-  use ft_kinds, only: int8, int16, int32, int64, real32, real64
+  use ft_utf8, only: ft_utf8_valid, ft_display_text, ft_terminal_text
+  use ft_kinds, only: FT_VERSION, int8, int16, int32, int64, real32, real64
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
                        ft_status_name, FT_OK, FT_ERR_IO, FT_ERR_TRUNCATED, &
                        FT_ERR_FORMAT, FT_ERR_UNSUPPORTED, FT_ERR_LIMIT, &
@@ -174,6 +175,7 @@ module fortransformer
   public :: ft_memory_plan_t, ft_memory_plan, ft_prefill_bytes, ft_workspace_bytes
   public :: ft_lora_load, ft_lora_free, ft_lora_state_id
   public :: ft_expert_cache_t, ft_expert_cache_init, ft_expert_cache_free, ft_expert_cache_min_bytes
+  public :: ft_utf8_valid, ft_display_text, ft_terminal_text
   public :: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, ft_status_name
   public :: FT_OK, FT_ERR_IO, FT_ERR_TRUNCATED, FT_ERR_FORMAT, &
             FT_ERR_UNSUPPORTED, FT_ERR_LIMIT, FT_ERR_INVALID_ARG, FT_ERR_CANCELLED
@@ -319,7 +321,7 @@ module fortransformer
             ft_ui_looks_like_model_path, ft_ui_ends_with_ci, &
             ft_ui_resolve_model_env
 
-  character(len=*), parameter :: version = "1.5.0"
+  character(len=*), parameter :: version = FT_VERSION
 
 contains
 

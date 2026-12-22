@@ -144,19 +144,47 @@ fortransformer a2a --serve [/path/to/model.gguf]
 ### Complete CLI Flag Reference
 
 - Direct shorthand: `fortransformer <model.gguf>` (interactive chat), `fortransformer <model.gguf> "<prompt>"` (streamed one-shot `ask`), `fortransformer <model.safetensors>` (inspector)
-- `ask [--raw] [--no-think] [--system MSG] [--temp T] [--top-p P] [--top-k K] [--min-p M] [--max-tokens N] [--ctx C] [--choices A,B,C | --json-object | --namelist | --schema FILE [--namelist]] [--expert-cache MIB] [--lora FILE] [--lora-scale S] [--json] [--quiet] [--no-color] [--kv-f16|--kv-q8] [--ref|--opt|--par] [--deterministic] [--seed S] [model.gguf] <prompt>`
+- `ask [--raw] [--no-think] [--system MSG] [--temp T] [--top-p P] [--top-k K] [--min-p M] [--max-tokens N] [--ctx C] [--choices A,B,C | --json-object | --namelist | --schema FILE [--namelist]] [--expert-cache MIB] [--lora FILE] [--lora-scale S] [--json] [--quiet] [--no-color] [--kv-f16|--kv-q8] [--ref|--opt|--par] [--deterministic] [--seed S] [model.gguf] <prompt | --prompt-file FILE>`
 - `info [--split] [--sha256] [--sha512] [--sha3-512] [--json] [model.gguf|model.safetensors]`
 - `sign [--passphrase S|--passphrase-stdin] <file> <sig.ftsig>` / `verify <file> <sig.ftsig> <expected_pk_hex>` (or `verify --trust-embedded-key <file> <sig.ftsig>`)
 - `models [--sha256|--sha512|--sha3-512] <model1.gguf> [model2.gguf ...]`
 - `tokenize [--bos|--no-bos] [--special] [--ids|--count] [--file] <model.gguf> <text|file>`
 - `tokenize --decode [--special] <model.gguf> <id1,id2,...>` / `tokenize --vocab <model.gguf> <id|substring>`
-- `run [--max-tokens N] [--ctx C] [--temp T] [--top-k K] [--top-p P] [--min-p M] [--repeat-penalty R] [--presence-penalty P] [--frequency-penalty F] [--dry-multiplier M] [--dry-base B] [--dry-allowed-length L] [--xtc-prob P] [--xtc-threshold T] [--top-n-sigma N] [--typical-p P] [--mirostat-tau T] [--mirostat-eta E] [--logit-bias ID:VAL,...] [--yarn-scale S] [--yarn-orig-ctx N] [--seed S] [--gumbel] [--draft M] [--draft-k K] [--lookup] [--lookup-n N] [--lookup-k K] [--choices A,B,C] [--json-object] [--namelist] [--schema FILE] [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--stop S] [--save-kv NEW_FILE] [--load-kv F] [--kv-dir DIR] [--kv-f16|--kv-q8] [--opt|--par] [--deterministic] [--stream] [--plain|--json] [--receipt NEW_FILE] [--expert-cache MIB] [--lora FILE] [--lora-scale S] <model.gguf> <prompt>`
+- `run [--max-tokens N] [--ctx C] [--temp T] [--top-k K] [--top-p P] [--min-p M] [--repeat-penalty R] [--presence-penalty P] [--frequency-penalty F] [--dry-multiplier M] [--dry-base B] [--dry-allowed-length L] [--xtc-prob P] [--xtc-threshold T] [--top-n-sigma N] [--typical-p P] [--mirostat-tau T] [--mirostat-eta E] [--logit-bias ID:VAL,...] [--yarn-scale S] [--yarn-orig-ctx N] [--seed S] [--gumbel] [--draft M] [--draft-k K] [--lookup] [--lookup-n N] [--lookup-k K] [--choices A,B,C] [--json-object] [--namelist] [--schema FILE] [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--stop S] [--save-kv NEW_FILE] [--load-kv F] [--kv-dir DIR] [--kv-f16|--kv-q8] [--opt|--par] [--deterministic] [--stream] [--plain|--json] [--receipt NEW_FILE] [--expert-cache MIB] [--lora FILE] [--lora-scale S] <model.gguf> <prompt | --prompt-file FILE>`
 - `replay [--ref|--opt|--par] [--deterministic] <model.gguf> <receipt>` repeats a [recorded run](receipts.md)
 - `chat [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--ctx C] [--max-tokens N] [--temp T] [--dry-multiplier M] [--xtc-prob P] [--yarn-scale S] [--yarn-orig-ctx N] [--stop S] [--seed S] [--kv-f16|--kv-q8] [--ref|--opt|--par] [--deterministic] [--plain] [--no-color] [--lora FILE] [--lora-scale S] [model.gguf]`
 - `bench [--pp N] [--tg M] [--reps R] [--kv-f16|--kv-q8] [--opt|--par|--compare] <model.gguf>`
 - `ppl [--file PATH] [--stride N] [--ctx C] [--kv-f16|--kv-q8] [--lora FILE] [--lora-scale S]`, `probs [--top-k K] [--logit-lens]`, `embed [--pooling last|mean]`, `diff`, `attn [--layer L] [--head H]`, `imatrix [--file PATH] [--ctx C]`, `eval [--suite FILE]`, `doctor`
-- `agent [--json]`, `team [--max-rounds R] [--save-trace FILE] [--json]`, `pi [--ctx C] [--max-tokens M] [--no-think] [--opt|--par] <model.gguf>`, `graph [--hops H] [--query Q] [--json] <file1.f90|triples.tsv> [...]`, `mcp [--kv-f16|--kv-q8]`, `a2a [--card|--serve] [--kv-f16|--kv-q8] [--opt|--par]`
+- `agent [--json]`, `team [--max-rounds R] [--save-trace FILE] [--json]`, `pi [--ctx C] [--max-tokens M] [--no-think] [--opt|--par] <model.gguf>`, `graph [--hops H] [--query Q] [--json] <file1.f90|triples.tsv> [...]`, `mcp [--allow-files] [--kv-f16|--kv-q8]`, `a2a [--card|--serve] [--allow-files] [--kv-f16|--kv-q8] [--opt|--par]`
 - Every subcommand supports `-h` / `--help` (and `--` to separate options from positional filenames); global `-v` / `-V` / `--version` prints the version banner; `NO_COLOR=1` or `--no-color` disables ANSI styling; `FORTRANSFORMER_MODEL=<path>` supplies a default model path for `ask`, `chat`, and `info`.
+
+### Options that do not combine
+
+A command stops with status 2 when an option would have no effect.
+
+- `--draft` and `--lookup` take no penalties, `--logit-bias`, `--stop`, `--trace` or `--dump-ops`. `--lookup` is greedy. `--draft` samples with `--temp` alone.
+- `--choices` only scores its labels, so it takes no `--stop`, draft, KV file or second output mode.
+- `--json-object`, `--namelist` and `--schema` take no `--stop` or repetition penalties.
+- `--json` writes one object, so it takes no `--stream` or `--dump-ops`.
+- `ask --system` needs a model with a chat template.
+
+Numbers must be complete. `0,7` and `3,000` are errors.
+
+### Prompts from a file
+
+`--prompt-file FILE` reads the prompt from a UTF-8 file and drops one final
+line end. Use it for long prompts, and for accented text or non-Latin scripts
+if your own Windows build says the prompt is not valid UTF-8. The downloads
+read such arguments correctly.
+
+### What a model may read
+
+`mcp` and `a2a` do not let the model open files unless you add `--allow-files`.
+`agent`, `team` and `pi` do, below the working directory only. No command lets
+a model open a name that starts with a dot, such as `.env`. Start them in a
+directory without secrets. Escape codes in model names, error messages and
+generated text are replaced before they reach the terminal. JSON output
+escapes them.
 
 For a walkthrough of `pi`, see [local files, graph retrieval and team review](agent-sessions.md).
 Use `/find` before sending a question and `/evidence` after it. `/grounded on`
@@ -247,7 +275,7 @@ Every numerical step in the forward pass has a readable reference implementation
 
 ## 5. How `fortransformer` is tested
 
-- **Offline CI suite**. The 36 test programs run locally with `fpm test --profile strict`. CI also audits Fortran in examples, samples and packaging, checks the manifest and workflows, exercises IEEE traps, and requires at least 80% executable line coverage under `src/`.
+- **Offline CI suite**. The 46 test programs run locally with `fpm test --profile strict`. CI also audits Fortran in examples, samples and packaging, checks the manifest and workflows, exercises IEEE traps, and requires at least 80% executable line coverage under `src/`.
 - **Cross-compiler verification:** Tested on both GNU Fortran (`gfortran 16.2.0`) and LLVM `flang 23.1.7` (1 to 16 threads with `-fdo-concurrent-to-openmp=host`).
 - **Oracle parity ladder (`docs/parity.md`):** Measured against the pinned `llama.cpp` build (`b13043`, Decision R2) across 11 real open-weight GGUFs from `260K` parameters up to `6.92B` total parameters (`OLMoE-1B-7B` 64-expert Sparse MoE).
 
@@ -261,3 +289,5 @@ high-entropy secret and avoid command-line secrets. The file envelope signs
 the hexadecimal SHA3-512 digest in a project context. The algorithm reference
 is [FIPS 205](https://csrc.nist.gov/pubs/fips/205/final). The envelope and
 passphrase scheme are experimental and carry no independent certification.
+A signature file lets anyone test guesses of the passphrase offline. Use at
+least six random words or 20 random characters.

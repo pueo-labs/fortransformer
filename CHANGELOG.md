@@ -5,6 +5,16 @@
 - Run [expert models larger than memory](docs/expert-cache.md) with `--expert-cache MIB`. Experts are read from the file when needed, and every logit keeps the same bits at any budget.
 - Apply a [LoRA adapter](docs/lora.md) with `--lora FILE` in `run`, `ask`, `chat` and `ppl`. The base weights are not changed or copied. An adapter that does not fit the base file's normalization vectors is refused.
 - Saved KV state now depends on `--yarn-scale` and `--yarn-orig-ctx`. State saved under one setting used to load under another. Files saved with either option must be made again.
+- Fix memory corruption when a crafted GGUF file of a dense architecture declares more active experts than it has. Such files are now refused.
+- Keep repetition penalties the same when part of the prompt comes from a KV cache. With `--load-kv`, `--kv-dir`, `chat` and `agent`, a penalty used to miss the cached tokens and could change the text.
+- Fix `--receipt` for prompts longer than the token limit, and replay of runs that stopped early.
+- Stop with an error when an option would be ignored, such as `--stop` with `--lookup`, or when a number is incomplete, such as `--temp 0,7`. See [options that do not combine](docs/guide.md#options-that-do-not-combine).
+- `mcp` and `a2a` no longer let the model read files unless you add `--allow-files`. No command lets a model open names that start with a dot.
+- Replace terminal escape codes in model names, error messages and generated text.
+- Keep `chat` open when the context fills up, so the conversation can be saved. `ask` now fits its default reply into the remaining context.
+- Read prompts from a file with `--prompt-file`. The Windows download now reads accented text and non-Latin scripts on the command line.
+- Replace a damaged `--kv-dir` entry, refuse an existing `--save-kv` file before generating, and load files with very many tensors or control tokens quickly.
+- Publish a signed build record for each download.
 
 ## 1.5.0
 
@@ -494,6 +504,12 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - Decode Q4_K coefficients once, group experts per tile and share cache rows between query heads. Bits stay the same.
 - Plan session memory and return a status when an allocation fails.
 - Test with threaded Flang and with address and undefined behavior checks on every change. Compile for NVIDIA GPUs when source files change.
+
+## Wave 55. A second look at every input
+
+- Review the command line and library for behavior that differs from what an option says, and every file format for hostile content. Fix 14 behavior defects and 8 security defects.
+- Fuzz about 17,400 damaged files under a checking build. One file type could write outside an array.
+- Add `test_untrusted` and command-line checks for each finding.
 
 ## Wave 54. LoRA adapters beside the base weights
 

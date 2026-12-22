@@ -28,6 +28,8 @@ jobs:
       - name: Build and verify release binary
         shell: bash
         run: |
+          gfortran --version | head -n 1
+          sha256sum "$(command -v fpm)"
           fpm test
           rm -rf build
           fpm build --profile release --link-flag "-static"
@@ -66,7 +68,7 @@ jobs:
           mkdir -p smoke
           fixture=$(find build -type f -name release_fixture -perm -111 -print -quit)
           (cd smoke && "../$fixture" && sha256sum release-smoke.gguf > fixture.sha256)
-          sed -n 's/.*parameter :: version = "\(.*\)"/\1/p' src/fortransformer.f90 > smoke/version
+          sed -n 's/.*FT_VERSION = "\(.*\)"/\1/p' src/core/ft_kinds.f90 > smoke/version
           test -s smoke/version
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             test "$GITHUB_REF_NAME" = "v$(cat smoke/version)"
@@ -201,7 +203,9 @@ jobs:
           fpm --version | head -n 2
           fpm test
           rm -rf build
-          fpm build --profile release --link-flag "-static -static-libgfortran -static-libgcc"
+          # The manifest gives the program UTF-8 arguments and file names.
+          (cd packaging/windows && windres utf8.rc -o ../../utf8.o)
+          fpm build --profile release --link-flag "utf8.o -static -static-libgfortran -static-libgcc"
           mkdir -p dist
           bin=$(find build -type f -name fortransformer.exe | head -n 1)
           test -n "$bin"
@@ -307,6 +311,9 @@ jobs:
           grep -F 'Skipped generation' resumed.log
           grep -F 'No pending task' resumed.log
           grep -F 'model_file_tools=F' resumed.log
+          accents=$(printf 'caf\303\251 \346\227\245')
+          "./$BIN" run --json --max-tokens 1 release-smoke.gguf "$accents" > accents.json
+          grep -F "$accents" accents.json
           "./$BIN" lava --svg --still > lamp.svg
           grep -F '</svg>' lamp.svg
 
@@ -314,6 +321,8 @@ jobs:
     name: Publish release checksums and binaries
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     needs: qualify
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
@@ -324,6 +333,15 @@ jobs:
           path: artifacts
           pattern: fortransformer-*
           merge-multiple: true
+
+      - name: Record which workflow run and commit built each file
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            artifacts/fortransformer-linux-x86_64
+            artifacts/fortransformer-macos-arm64
+            artifacts/fortransformer-windows-x86_64.exe
+            artifacts/*.tar.gz
 
       - name: Assemble SHA256SUMS.txt and attach to GitHub Release
         env:
@@ -341,7 +359,8 @@ jobs:
           sha256sum -c SHA256SUMS.txt
           cat SHA256SUMS.txt
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            gh release upload "$TAG_NAME" --clobber \
+            # Published files never change. This stops if one is already there.
+            gh release upload "$TAG_NAME" \
               fortransformer-linux-x86_64 \
               fortransformer-macos-arm64 \
               fortransformer-windows-x86_64.exe \
