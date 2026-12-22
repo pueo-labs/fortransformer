@@ -284,7 +284,7 @@ nsys profile --trace=cuda --stats=true -o /tmp/spike_cpu_nsys /tmp/spike_cpu
 fpm run --profile release -- bench --compare --pp 16 --tg 32 --reps 5 /path/to/model.gguf
 
 # Multi-core standard Fortran 2018 do concurrent via LLVM flang (zero pragmas in source):
-fpm run --compiler flang --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host" \
+fpm run --compiler flang --flag "-O3 -ffp-contract=off -fopenmp -fdo-concurrent-to-openmp=host" \
   --link-flag "-fopenmp" -- bench --par --pp 8 --tg 16 --reps 5 /path/to/model.gguf
 
 # GCC 16 native shared-memory coarray tensor-parallelism spike (when libcaf_shmem is installed):

@@ -61,7 +61,11 @@ contains
     if (present(all_logits)) then
       if (all_logits) per_col = per_col + 4_int64 * int(hp%n_vocab, int64)
     end if
-    nbytes = tile * per_col
+    ! A K-quant kernel turns scales and group sums around, 36 bytes a block, for
+    ! tokens rounded up to 8.
+    dim = max(d, f, q)
+    if (hp%n_experts > 0) dim = max(dim, int(hp%n_ff_exp, int64))
+    nbytes = tile * per_col + 8_int64 * ((tile + 7_int64) / 8_int64) * 36_int64 * blocks(dim, FT_QK_K)
   end function ft_prefill_bytes
 
   pure integer(int64) function blocks(n, width) result(count)

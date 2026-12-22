@@ -54,6 +54,15 @@ jobs:
           fpm run --example measure_projection
           fpm run --example measure_moe
 
+      - name: Check the loops that the AVX2 downloads use
+        env:
+          FPM_FFLAGS: >-
+            -O3 -ffp-contract=off -fopenmp -fdo-concurrent-to-openmp=host
+            -march=x86-64-v3 -mllvm -vectorizer-maximize-bandwidth
+        run: |
+          fpm test test_par_dc
+          fpm run --example measure_projection
+
   sanitizers:
     name: Address and undefined behavior checks
     runs-on: ubuntu-latest

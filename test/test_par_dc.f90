@@ -177,14 +177,16 @@ contains
   end subroutine test_dc_matvecs_bit_identical_to_opt
 
   subroutine test_projection_tiles()
-    integer, parameter :: blocks = 9, n = blocks * FT_QK_K, rows = 3, count = 64
+    integer, parameter :: blocks = 9, n = blocks * FT_QK_K, rows = 11, count = 64
     integer, parameter :: widths(*) = [1, 2, 3, 4, 5, 7, 8, 15, 16, 31, 32, 63, 64]
+    ! Rows run in blocks, so take counts below, at and past whole blocks.
+    integer, parameter :: row_counts(*) = [11, 1, 4, 5, 3, 8, 7]
     ! Nine superblocks and more than 56 tokens make the kernels split the tile.
     integer(int8), allocatable :: q4(:), q5(:), q6(:), a(:, :)
     integer(int16), allocatable :: wide(:, :)
     integer(int32) :: sums(16 * blocks, count), wide_sums(16 * blocks, count)
     real(real32) :: scale(blocks, count), wide_scale(blocks, count), y(rows, count), ref(rows), values(n)
-    integer :: b, i, t, nb, idx, order
+    integer :: b, i, t, nb, nr, idx, order
     integer(int64) :: off4, off5, off6
     logical :: le
 
@@ -222,24 +224,25 @@ contains
       q6(193:208) = int(-128,int8)
       do idx = 1, size(widths)
         nb = widths(idx)
-        call ft_matmul_q4_k_dc(y, q4, n, rows, le, scale, wide, sums, nb)
+        nr = row_counts(1 + mod(idx + order, size(row_counts)))
+        call ft_matmul_q4_k_dc(y(1:nr, :), q4, n, nr, le, scale, wide, sums, nb)
         do t = 1, nb
-          call ft_matvec_q4_k_opt(ref, q4, n, rows, le, scale(:,t), a(:,t), sums(:,t))
-          call assert_bits_eq(ref, y(:,t), "Q4_K batched tile mismatch")
-          call ft_matvec_q4_k_dc(ref, q4, n, rows, le, scale(:,t), a(:,t), sums(:,t))
-          call assert_bits_eq(ref, y(:,t), "Q4_K row mismatch")
+          call ft_matvec_q4_k_opt(ref(1:nr), q4, n, nr, le, scale(:,t), a(:,t), sums(:,t))
+          call assert_bits_eq(ref(1:nr), y(1:nr,t), "Q4_K batched tile mismatch")
+          call ft_matvec_q4_k_dc(ref(1:nr), q4, n, nr, le, scale(:,t), a(:,t), sums(:,t))
+          call assert_bits_eq(ref(1:nr), y(1:nr,t), "Q4_K row mismatch")
         end do
-        call ft_matmul_q5_k_dc(y, q5, n, rows, le, scale, wide, sums, nb)
+        call ft_matmul_q5_k_dc(y(1:nr, :), q5, n, nr, le, scale, wide, sums, nb)
         do t = 1, nb
-          call ft_matvec_q5_k_opt(ref, q5, n, rows, le, scale(:,t), a(:,t), sums(:,t))
-          call assert_bits_eq(ref, y(:,t), "Q5_K batched tile mismatch")
+          call ft_matvec_q5_k_opt(ref(1:nr), q5, n, nr, le, scale(:,t), a(:,t), sums(:,t))
+          call assert_bits_eq(ref(1:nr), y(1:nr,t), "Q5_K batched tile mismatch")
         end do
-        call ft_matmul_q6_k_dc(y, q6, n, rows, le, scale, wide, nb)
+        call ft_matmul_q6_k_dc(y(1:nr, :), q6, n, nr, le, scale, wide, nb)
         do t = 1, nb
-          call ft_matvec_q6_k_opt(ref, q6, n, rows, le, scale(:,t), a(:,t))
-          call assert_bits_eq(ref, y(:,t), "Q6_K batched tile mismatch")
-          call ft_matvec_q6_k_dc(ref, q6, n, rows, le, scale(:,t), a(:,t))
-          call assert_bits_eq(ref, y(:,t), "Q6_K row mismatch")
+          call ft_matvec_q6_k_opt(ref(1:nr), q6, n, nr, le, scale(:,t), a(:,t))
+          call assert_bits_eq(ref(1:nr), y(1:nr,t), "Q6_K batched tile mismatch")
+          call ft_matvec_q6_k_dc(ref(1:nr), q6, n, nr, le, scale(:,t), a(:,t))
+          call assert_bits_eq(ref(1:nr), y(1:nr,t), "Q6_K row mismatch")
         end do
       end do
     end do
