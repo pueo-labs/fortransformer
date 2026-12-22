@@ -401,6 +401,10 @@ contains
     model%hp%yarn_beta_slow = 1.0_real32
     model%hp%yarn_attn_factor = 1.0_real32
     call ft_gguf_get_string(shards(1), arch // ".rope.scaling.type", scale_type, found)
+    if (found .and. scale_type /= "none" .and. scale_type /= "linear" .and. scale_type /= "yarn") then
+      status = ft_status_err(FT_ERR_UNSUPPORTED, "unsupported rope.scaling.type: " // ft_display_text(scale_type, .true.))
+      goto 900
+    end if
     if (found .and. scale_type == "yarn") then
       call ft_gguf_get_real64(shards(1), arch // ".rope.scaling.factor", r_scale, found)
       if (found .and. ieee_is_finite(r_scale) .and. r_scale > 1.0_real64 .and. &
@@ -416,9 +420,6 @@ contains
           r_scale <= 100.0_real64) then
         model%hp%yarn_attn_factor = real(r_scale, real32)
       end if
-    else if (found .and. scale_type == "longrope") then
-      status = ft_status_err(FT_ERR_UNSUPPORTED, "longrope position scaling is not supported")
-      goto 900
     else if (found .and. scale_type == "linear") then
       call ft_gguf_get_real64(shards(1), arch // ".rope.scaling.factor", r_scale, found)
       if (found .and. ieee_is_finite(r_scale) .and. r_scale > 0.0_real64) then

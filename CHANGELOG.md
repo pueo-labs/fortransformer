@@ -1,5 +1,15 @@
 # Release notes
 
+## Unreleased
+
+Some supported models gave wrong results without a warning. If you use one of these, please upgrade.
+
+- **Llama 3.1, 3.2 and 3.3.** The file's `rope_freqs.weight` was ignored, so positions were rotated wrongly and more so in long prompts. The begin token was also left out of plain prompts when the file does not mention it. Chat prompts always had it.
+- **SmolLM3, OLMo-2 and the DeepSeek-R1 Qwen distills.** Text was split with the wrong tokenizer rule, so many words and most numbers became the wrong tokens. MiniCPM5 files had the same fault.
+- **Qwen3 embeddings.** `embed` now adds the end token the file asks for and uses the file's own pooling unless you pass `--pooling`. Make stored vectors again.
+- Refuse a model with a tensor, a tokenizer rule or a position scaling that this engine does not know. It used to load and run with that part missing. See [what a model must not contain](docs/gguf.md#what-the-model-loader-refuses).
+- KV state saved by 1.6.0 or earlier for a model with `rope_freqs.weight` no longer loads, because its positions are wrong.
+
 ## 1.6.0
 
 - Run [expert models larger than memory](docs/expert-cache.md) with `--expert-cache MIB`. Experts are read from the file when needed, and every logit keeps the same bits at any budget.

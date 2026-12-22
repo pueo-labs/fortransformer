@@ -15,6 +15,7 @@ program test_model_rules
   call rope_table()
   call rope_file()
   call unknown_tensor()
+  call unknown_scaling()
   call split_rules()
   call unknown_rule()
   call begin_and_end()
@@ -199,6 +200,20 @@ contains
     call ft_workspace_free(ws)
     call ft_kv_cache_free(kv)
   end subroutine logits_of
+
+  !> Turn the unused general.name entry into a scaling type.
+  subroutine unknown_scaling()
+    type(ft_model_t), allocatable :: model
+    character(len=:), allocatable :: old, new
+
+    allocate (model)
+    call ft_gen_synthetic_qwen2_gguf(path, 1, 32, 4, 2, 64, 32, .true., st)
+    old = i64(12_int64) // "general.name" // i32(8) // i64(29_int64) // "fortransformer-mini-qwen2-f32"
+    new = i64(23_int64) // "qwen2.rope.scaling.type" // i32(8) // i64(18_int64) // "longrope__________"
+    call patch(old, new)
+    call ft_model_load(path, model, st)
+    call check(st%code == FT_ERR_UNSUPPORTED, "an unknown position scaling is refused")
+  end subroutine unknown_scaling
 
   subroutine unknown_tensor()
     type(ft_model_t), allocatable :: model
