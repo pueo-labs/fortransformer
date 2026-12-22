@@ -1,5 +1,5 @@
 !> Wave 12 Reproducibility Contract: Engine-owned portable transcendental kernels
-!> in 100% standard Fortran 2018 (zero libm exp calls).
+!> in 100% standard Fortran 2018 (zero math library calls).
 !>
 !> Motivation (ROADMAP Wave 12, docs/math/01-numbers.md Section 1.6):
 !>   Standard libm expf() differs by 0.5-1 ulp across glibc, musl, macOS libSystem,
@@ -8,6 +8,10 @@
 !>   ft_exp_portable achieves <= 1 ulp accuracy across the entire finite binary32
 !>   domain (normal and subnormal) while producing BIT-IDENTICAL results across
 !>   compilers, operating systems, libm versions, and thread counts.
+!>   ft_ln_portable, ft_pow_portable and ft_sincos_portable do the same for the
+!>   rotary position table. They work in binary64 and are meant to be rounded
+!>   once to binary32. All of this needs a build without fused multiply-add
+!>   contraction (-ffp-contract=off).
 module ft_math_portable
   use ft_kinds, only: int32, real32, real64
   implicit none
@@ -15,6 +19,7 @@ module ft_math_portable
 
   public :: ft_exp_portable, ft_silu_portable, ft_swiglu_portable
   public :: ft_softmax_portable, ft_attention_gqa_portable
+  public :: ft_ln_portable, ft_pow_portable, ft_sincos_portable
 
   integer(int32), parameter :: F32_POS_INF_BITS = 2139095040_int32 ! 0x7f800000
   integer(int32), parameter :: F32_FRAC_MASK    =    8388607_int32 ! 0x007fffff
@@ -36,7 +41,85 @@ module ft_math_portable
   real(real32), parameter :: EXP_HI_F32 =  88.722839_real32
   real(real32), parameter :: EXP_LO_F32 = -103.972084_real32
 
+  ! pi/2 split so that n * PIO2_HI is exact for abs(n) < 2**20 (33-bit head).
+  real(real64), parameter :: TWO_OVER_PI = 0.63661977236758134308_real64
+  real(real64), parameter :: PIO2_HI = 1.57079632673412561417_real64
+  real(real64), parameter :: PIO2_LO = 6.07710050650619224932e-11_real64
+
 contains
+
+  !> Natural logarithm of a positive finite x. With x = m * 2**e and m near 1,
+  !> ln(m) = 2 * (s + s**3/3 + ...) for s = (m-1)/(m+1), abs(s) < 0.1716.
+  pure real(real64) function ft_ln_portable(x) result(y)
+    real(real64), intent(in) :: x
+    real(real64) :: m, s, z, p
+    integer :: e, k
+
+    m = fraction(x)
+    e = exponent(x)
+    if (m < 0.70710678118654752440_real64) then
+      m = m + m
+      e = e - 1
+    end if
+    s = (m - 1.0_real64) / (m + 1.0_real64)
+    z = s * s
+    p = 0.0_real64
+    do k = 23, 3, -2
+      p = z * (p + 1.0_real64 / real(k, real64))
+    end do
+    y = real(e, real64) * LN2_HI_64 + (2.0_real64 * (s + s * p) + real(e, real64) * LN2_LO_64)
+  end function ft_ln_portable
+
+  !> base**power for a positive finite base, as exp(power * ln(base)).
+  pure real(real64) function ft_pow_portable(base, power) result(y)
+    real(real64), intent(in) :: base, power
+    real(real64) :: x, n, r, p
+    integer :: k
+
+    x = power * ft_ln_portable(base)
+    n = anint(min(1000.0_real64, max(-1000.0_real64, x * INV_LN2_64)))
+    r = (x - n * LN2_HI_64) - n * LN2_LO_64
+    p = 1.0_real64
+    do k = 13, 1, -1
+      p = 1.0_real64 + r * p / real(k, real64)
+    end do
+    y = scale(p, int(n))
+  end function ft_pow_portable
+
+  !> Sine and cosine of x in radians. Accurate for abs(x) below 1.6 million,
+  !> which covers every supported position, and repeatable beyond that.
+  pure subroutine ft_sincos_portable(x, sn, cs)
+    real(real64), intent(in) :: x
+    real(real64), intent(out) :: sn, cs
+    real(real64) :: n, r, z, s, c
+    integer :: k
+
+    n = anint(x * TWO_OVER_PI)
+    r = (x - n * PIO2_HI) - n * PIO2_LO
+    z = r * r
+    ! Taylor series in nested form, ending at r**17 and r**16 for abs(r) <= pi/4.
+    s = 1.0_real64
+    c = 1.0_real64
+    do k = 16, 2, -2
+      s = 1.0_real64 - z * s / real(k * (k + 1), real64)
+      c = 1.0_real64 - z * c / real(k * (k - 1), real64)
+    end do
+    s = r * s
+    select case (int(modulo(n, 4.0_real64)))
+    case (0)
+      sn = s
+      cs = c
+    case (1)
+      sn = c
+      cs = -s
+    case (2)
+      sn = -s
+      cs = -c
+    case default
+      sn = -c
+      cs = s
+    end select
+  end subroutine ft_sincos_portable
 
   !> Engine-owned portable binary32 exp(x) with <= 1 ulp error and zero libm calls.
   !> Uses pure IEEE-754 bit patterns for NaN/+Inf so GPU offload never touches

@@ -47,16 +47,18 @@ module ft_forward
                             ft_rmsnorm_quant_q8_0, ft_rmsnorm_quant_q8_k, &
                             ft_rope_kv_store_f32, ft_rope_kv_store_f16
   use ft_math_portable, only: ft_exp_portable, ft_swiglu_portable, ft_attention_gqa_portable
-  use ft_kv_cache, only: FT_KV_F16, FT_KV_Q8_0, ft_kv_cache_t, ft_kv_cache_store
-  use ft_model, only: ft_hparams_t, ft_layer_t, ft_model_t, ft_weight_2d_t, ft_workspace_t
+  use ft_kv_cache, only: ft_kv_cache_init, FT_KV_F16, FT_KV_Q8_0, ft_kv_cache_t, ft_kv_cache_store
+  use ft_model, only: ft_workspace_init, ft_hparams_t, ft_layer_t, ft_model_t, ft_weight_2d_t, ft_workspace_t
   use ft_tokenizer, only: ft_detok_stream_t, ft_detok_stream_init, ft_detok_stream_push, &
                           ft_detok_stream_flush, ft_tokenizer_is_eog
-  use ft_rng, only: ft_rng_t
+  use ft_rng, only: ft_rng_t, ft_rng_seed
+  use ft_receipt, only: ft_receipt_t, ft_receipt_begin, ft_receipt_add
   use ft_sampler, only: ft_sampler_params_t, ft_sample_next_token
   implicit none
   private
 
   public :: ft_token_trace_t, ft_gen_stats_t, ft_token_cb_iface
+  public :: ft_receipt_replay
   public :: ft_forward_token_ref, ft_forward_batch_logits, &
             ft_project_hidden_to_logits, ft_prefill_ref, ft_prefill_features, &
             ft_generate_greedy_ref, ft_generate_sampled_ref, ft_print_token_trace
@@ -213,10 +215,10 @@ contains
                                   model%hp%rope_freq_base, model%hp%yarn_scale, &
                                   max(1, model%hp%yarn_orig_ctx), &
                                   model%hp%yarn_beta_fast, model%hp%yarn_beta_slow, &
-                                  model%hp%yarn_attn_factor)
+                                  model%hp%yarn_attn_factor, do_det)
     else
       call ft_rope_table_ref(ws%rope_cs, ws%rope_sn, pos0, model%hp%n_rot, &
-                             model%hp%rope_freq_base, model%hp%rope_freq_scale)
+                             model%hp%rope_freq_base, model%hp%rope_freq_scale, do_det)
     end if
 
     do l = 1, model%hp%n_layers
@@ -839,10 +841,10 @@ contains
                                       model%hp%rope_freq_base, model%hp%yarn_scale, &
                                       max(1, model%hp%yarn_orig_ctx), &
                                       model%hp%yarn_beta_fast, model%hp%yarn_beta_slow, &
-                                      model%hp%yarn_attn_factor)
+                                      model%hp%yarn_attn_factor, do_det)
         else
           call ft_rope_table_ref(cs_blk(:, t), sn_blk(:, t), pos0, n_rot, &
-                                 model%hp%rope_freq_base, model%hp%rope_freq_scale)
+                                 model%hp%rope_freq_base, model%hp%rope_freq_scale, do_det)
         end if
       end do
       if (do_trace .and. is_last_chunk) then
@@ -1268,7 +1270,7 @@ contains
   subroutine ft_generate_sampled_ref(model, kv, ws, prompt_ids, max_new_tokens, &
                                      sampler, rng, gen_ids, status, stop_on_eos, &
                                      dump_unit, first_trace, use_opt, use_par, deterministic, &
-                                     start_pos0, stop_str, on_token, gen_stats)
+                                     start_pos0, stop_str, on_token, gen_stats, receipt)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
@@ -1285,6 +1287,7 @@ contains
     character(len=*), intent(in), optional :: stop_str
     procedure(ft_token_cb_iface), optional :: on_token
     type(ft_gen_stats_t), intent(out), optional :: gen_stats
+    type(ft_receipt_t), intent(inout), optional :: receipt
     logical :: do_eos, do_stop, cancel_gen, is_eog
     integer :: n_prompt, p0, step, produced, pos0, hist_len, slen
     integer(int32) :: next_id
@@ -1364,6 +1367,7 @@ contains
         deallocate (buf, history)
         return
       end if
+      if (present(receipt)) call ft_receipt_add(receipt, ws%logits(:model%hp%n_vocab), next_id)
       if (step == 1) call system_clock(count=t_first)
       produced = produced + 1
       buf(produced) = next_id
@@ -1431,6 +1435,51 @@ contains
     deallocate (buf, history)
     status = ft_status_ok()
   end subroutine ft_generate_sampled_ref
+
+  !> Repeat a recorded run from an empty cache for the same number of steps.
+  !> The caller checks the model digest first. Path settings can be replaced to
+  !> see whether another path gives the same bits.
+  subroutine ft_receipt_replay(model, recorded, repeated, status, use_opt, use_par, deterministic)
+    type(ft_model_t), intent(in) :: model
+    type(ft_receipt_t), intent(in) :: recorded
+    type(ft_receipt_t), intent(out) :: repeated
+    type(ft_status_t), intent(out) :: status
+    logical, intent(in), optional :: use_opt, use_par, deterministic
+    type(ft_kv_cache_t) :: kv
+    type(ft_workspace_t) :: ws
+    type(ft_rng_t) :: rng
+    integer(int32), allocatable :: ids(:)
+    integer(int64) :: n_pos
+    logical :: do_opt, do_par, do_det
+
+    if (.not. model%loaded .or. .not. allocated(recorded%prompt) .or. recorded%n_steps < 1) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "replay needs a loaded model and a complete receipt")
+      return
+    end if
+    n_pos = size(recorded%prompt, kind=int64) + recorded%n_steps
+    if (n_pos > int(model%hp%n_ctx, int64)) then
+      status = ft_status_err(FT_ERR_LIMIT, "the recorded run is longer than the model context")
+      return
+    end if
+    do_opt = recorded%use_opt
+    do_par = recorded%use_par
+    do_det = recorded%deterministic
+    if (present(use_opt)) do_opt = use_opt
+    if (present(use_par)) do_par = use_par
+    if (present(deterministic)) do_det = deterministic
+    call ft_receipt_begin(repeated, recorded%model_sha256, recorded%prompt, recorded%n_steps, recorded%seed, &
+                          recorded%sampler, recorded%kv_type, do_opt, do_par, do_det, status)
+    if (.not. ft_is_ok(status)) return
+    call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, int(n_pos), &
+                          status, recorded%kv_type)
+    if (.not. ft_is_ok(status)) return
+    call ft_workspace_init(ws, model%hp, status, int(n_pos))
+    if (.not. ft_is_ok(status)) return
+    call ft_rng_seed(rng, recorded%seed)
+    call ft_generate_sampled_ref(model, kv, ws, recorded%prompt, recorded%n_steps, recorded%sampler, rng, ids, &
+                                 status, stop_on_eos=.false., use_opt=do_opt, use_par=do_par, &
+                                 deterministic=do_det, receipt=repeated)
+  end subroutine ft_receipt_replay
 
   !> Print an 80-column one-token verification summary (Issue #8).
   subroutine ft_print_token_trace(trace, unit, tok1_piece, tok2_piece)

@@ -61,6 +61,9 @@ program main
                             ft_workspace_init, ft_workspace_free, &
                             ft_forward_token_ref, ft_prefill_ref, &
                             ft_generate_sampled_ref, ft_print_token_trace, &
+                            ft_receipt_t, ft_receipt_diff_t, ft_receipt_begin, ft_receipt_read, &
+                            ft_receipt_write, ft_receipt_compare, ft_receipt_replay, &
+                            FT_RECEIPT_SAME_BITS, FT_RECEIPT_SAME_TOKENS, &
                             ft_sha256_file, ft_sha512_file, ft_sha3_512_file, &
                             FT_SLH_PK_BYTES, FT_SLH_SK_BYTES, FT_SLH_SIG_BYTES, &
                             ft_slh_keygen_from_passphrase, ft_slh_sign_file, ft_slh_verify_file, &
@@ -95,13 +98,14 @@ program main
   integer :: n_args
   logical :: cli_no_color, cli_color
   character(len=:), allocatable :: cmd, arg2, suggestion
-  character(len=12), parameter :: KNOWN_CMDS(24) = [ &
+  character(len=12), parameter :: KNOWN_CMDS(25) = [ &
     "ask         ", "chat        ", "run         ", "info        ", &
     "models      ", "tokenize    ", "bench       ", "ppl         ", &
     "probs       ", "embed       ", "diff        ", "attn        ", &
     "imatrix     ", "agent       ", "team        ", "pi          ", &
     "graph       ", "eval        ", "mcp         ", "a2a         ", &
-    "sign        ", "verify      ", "doctor      ", "lava        " ]
+    "sign        ", "verify      ", "doctor      ", "lava        ", &
+    "replay      " ]
 
   n_args = command_argument_count()
   cli_no_color = has_no_color_flag(n_args)
@@ -187,6 +191,8 @@ program main
         call run_sign_cmd(n_args)
       case ("verify")
         call run_verify_cmd(n_args)
+      case ("replay")
+        call run_replay_cmd(n_args)
       case ("doctor")
         if (n_args > 1) call fail_usage("doctor takes no arguments", "doctor")
         call ft_print_doctor_report(output_unit)
@@ -660,9 +666,11 @@ contains
     integer(int32) :: kv_mode
     integer(int64) :: seed
     logical :: add_bos, show_trace, dump_ops, use_opt, use_par, plain_mode, has_sys, det_mode
+    logical :: receipt_exists
     logical :: use_chat, no_think, stream_mode, do_sha, has_save_kv, has_load_kv
     character(len=:), allocatable :: a, val_s, model_path, prompt_text, sys_msg
     character(len=:), allocatable :: p1, p2, detok_gen, detok_all, stop_seq
+    character(len=:), allocatable :: receipt_path
     character(len=:), allocatable :: save_kv_path, load_kv_path, kv_dir_path, draft_path
     character(len=:), allocatable :: choices_csv, constrained_json, bias_csv
     character(len=64) :: model_sha
@@ -678,6 +686,7 @@ contains
     type(ft_spec_stats_t) :: sstats
     type(ft_sampler_params_t) :: sp
     type(ft_rng_t) :: rng
+    type(ft_receipt_t), allocatable :: receipt ! absent argument while unallocated
     type(ft_chat_msg_t), allocatable :: msgs(:)
     type(ft_status_t) :: st
     integer(int32), allocatable :: prompt_ids(:), gen_ids(:), all_ids(:), loaded_ids(:), delta_ids(:)
@@ -937,6 +946,10 @@ contains
         call get_arg_alloc(idx + 1, save_kv_path)
         has_save_kv = .true.
         idx = idx + 2
+      else if (a == "--receipt") then
+        if (idx + 1 > total_args) call print_usage_and_fail()
+        call get_arg_alloc(idx + 1, receipt_path)
+        idx = idx + 2
       else if (a == "--load-kv") then
         if (idx + 1 > total_args) call print_usage_and_fail()
         call get_arg_alloc(idx + 1, load_kv_path)
@@ -991,13 +1004,26 @@ contains
       end if
     end if
 
+    if (allocated(receipt_path)) then
+      if (has_draft .or. has_lookup .or. has_choices .or. json_obj_mode .or. nml_mode .or. dump_ops .or. &
+          has_load_kv .or. has_kv_dir .or. yarn_scale_override > 0.0_real32 .or. yarn_orig_override > 0) then
+        call fail_usage("--receipt records plain generation from an empty cache only", "run")
+      end if
+      if (max_new < 1) call fail_usage("--receipt needs at least one token", "run")
+      inquire (file=receipt_path, exist=receipt_exists)
+      if (receipt_exists) call fail_usage("the receipt file already exists", "run")
+    end if
+
     call ft_model_load(model_path, model, st)
     if (.not. ft_is_ok(st)) call fail_status(st)
+    if (allocated(receipt_path) .and. model%hp%n_shards > 1) then
+      call fail_usage("--receipt needs a single-file model", "run")
+    end if
     if (yarn_scale_override > 1.0_real32) model%hp%yarn_scale = yarn_scale_override
     if (yarn_orig_override > 0) model%hp%yarn_orig_ctx = yarn_orig_override
 
     model_sha = repeat("0", 64)
-    if (do_sha .or. has_save_kv .or. has_load_kv .or. has_kv_dir) then
+    if (do_sha .or. allocated(receipt_path) .or. has_save_kv .or. has_load_kv .or. has_kv_dir) then
       call ft_sha256_file(model_path, model_sha, st)
       if (.not. ft_is_ok(st)) call fail_status(st)
     end if
@@ -1066,6 +1092,12 @@ contains
     delta_ids = prompt_ids(start_p0 + 1:)
 
     call ft_rng_seed(rng, seed)
+    if (allocated(receipt_path)) then
+      allocate (receipt)
+      call ft_receipt_begin(receipt, model_sha, prompt_ids, max_new, seed, sp, kv_mode, &
+                            use_opt, use_par, det_mode, st)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+    end if
     if (.not. plain_mode .and. .not. dump_ops .and. .not. json_mode) then
       write (output_unit, '(a)') "=============================================================================="
       if (use_par) then
@@ -1192,16 +1224,22 @@ contains
       call ft_generate_sampled_ref(model, kv, ws, delta_ids, max_new, sp, rng, gen_ids, st, &
                                    first_trace=trace, use_opt=use_opt, use_par=use_par, &
                                    deterministic=det_mode, start_pos0=start_p0, &
-                                   stop_str=stop_seq, on_token=stream_stdout_cb, gen_stats=gstats)
+                                   stop_str=stop_seq, on_token=stream_stdout_cb, gen_stats=gstats, &
+                                   receipt=receipt)
     else
       call ft_generate_sampled_ref(model, kv, ws, delta_ids, max_new, sp, rng, gen_ids, st, &
                                    first_trace=trace, use_opt=use_opt, use_par=use_par, &
                                    deterministic=det_mode, start_pos0=start_p0, &
-                                   stop_str=stop_seq, gen_stats=gstats)
+                                   stop_str=stop_seq, gen_stats=gstats, receipt=receipt)
     end if
     if (.not. ft_is_ok(st)) then
       call ft_workspace_free(ws); call ft_kv_cache_free(kv)
       call ft_model_free(model); call fail_status(st)
+    end if
+
+    if (allocated(receipt)) then
+      call ft_receipt_write(receipt_path, receipt, st)
+      if (.not. ft_is_ok(st)) call fail_status(st)
     end if
 
     if (has_kv_dir .and. size(prompt_ids) > 1 .and. kv%n_used >= size(prompt_ids) - 1) then
@@ -4109,6 +4147,107 @@ contains
     end if
   end subroutine run_verify_cmd
 
+  !> Repeat a recorded run. Stops with 0 for the same bits, 3 for different logits
+  !> with the same tokens and 4 for different tokens.
+  subroutine run_replay_cmd(total_args)
+    integer, intent(in) :: total_args
+    integer :: idx, path_mode
+    logical :: force_det
+    character(len=:), allocatable :: a, model_path, receipt_path
+    type(ft_receipt_t), allocatable :: old, new
+    type(ft_status_t) :: st
+
+    path_mode = -1
+    force_det = .false.
+    idx = 2
+    do while (idx <= total_args)
+      call get_arg_alloc(idx, a)
+      select case (a)
+      case ("--ref")
+        path_mode = 0
+      case ("--opt")
+        path_mode = 1
+      case ("--par")
+        path_mode = 2
+      case ("--deterministic")
+        force_det = .true.
+      case default
+        call reject_unknown_opt(a, "replay")
+        exit
+      end select
+      idx = idx + 1
+    end do
+    if (idx + 1 /= total_args) call fail_usage("replay expects <model.gguf> <receipt>", "replay")
+    call get_arg_alloc(idx, model_path)
+    call get_arg_alloc(idx + 1, receipt_path)
+
+    allocate (old, new)
+    call ft_receipt_read(receipt_path, old, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    call replay_model(model_path, old, new, path_mode, force_det)
+    call replay_report(old, new)
+  end subroutine run_replay_cmd
+
+  subroutine replay_model(model_path, old, new, path_mode, force_det)
+    character(len=*), intent(in) :: model_path
+    type(ft_receipt_t), intent(in) :: old
+    type(ft_receipt_t), intent(out) :: new
+    integer, intent(in) :: path_mode
+    logical, intent(in) :: force_det
+    character(len=64) :: sha
+    logical :: do_opt, do_par
+    type(ft_model_t), allocatable :: model
+    type(ft_status_t) :: st
+
+    call ft_sha256_file(model_path, sha, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    if (sha /= old%model_sha256) then
+      write (error_unit, '(a)') "error: this is not the recorded model"
+      write (error_unit, '(a,a)') "  recorded  ", old%model_sha256
+      write (error_unit, '(a,a)') "  given     ", sha
+      stop 1
+    end if
+    allocate (model)
+    call ft_model_load(model_path, model, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    do_opt = merge(old%use_opt, path_mode == 1, path_mode < 0)
+    do_par = merge(old%use_par, path_mode == 2, path_mode < 0)
+    call ft_receipt_replay(model, old, new, st, do_opt, do_par, old%deterministic .or. force_det)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    call ft_model_free(model)
+  end subroutine replay_model
+
+  subroutine replay_report(old, new)
+    type(ft_receipt_t), intent(in) :: old, new
+    type(ft_receipt_diff_t) :: d
+
+    call ft_receipt_compare(old, new, d)
+    write (output_unit, '(a,a)') "recorded with  ", old%compiler
+    write (output_unit, '(a,a)') "replayed with  ", new%compiler
+    if (d%outcome == FT_RECEIPT_SAME_BITS) then
+      write (output_unit, '(a,i0,a)') "same bits      all ", d%compared, " steps match"
+    else if (d%outcome == FT_RECEIPT_SAME_TOKENS) then
+      write (output_unit, '(a,i0,a)') "same tokens    all ", d%compared, " tokens match, logits differ"
+      write (output_unit, '(a,i0,a,i0,a)') "logits         first differ at step ", d%bits_step, ", equal at ", &
+        d%same_digests, " steps"
+    else
+      write (output_unit, '(a,i0)') "different      first different token at step ", d%token_step
+      if (d%token_step <= min(old%n_steps, new%n_steps)) then
+        associate (x => old%steps(d%token_step), y => new%steps(d%token_step))
+          write (output_unit, '(a,i0,a,es10.3)') "recorded       token ", x%token, ", logit margin ", x%top1 - x%top2
+          write (output_unit, '(a,i0,a,es10.3)') "replayed       token ", y%token, ", logit margin ", y%top1 - y%top2
+          if (x%digest == y%digest) then
+            write (output_unit, '(a)') "logits         equal at this step, so sampling differs"
+          end if
+        end associate
+      end if
+      if (d%bits_step > 0) write (output_unit, '(a,i0)') "logits         first differ at step ", d%bits_step
+    end if
+    flush (output_unit)
+    if (d%outcome == FT_RECEIPT_SAME_TOKENS) stop 3
+    if (d%outcome /= FT_RECEIPT_SAME_BITS) stop 4
+  end subroutine replay_report
+
   subroutine parse_logit_bias_csv(csv, ids_out, vals_out, ios)
     character(len=*), intent(in) :: csv
     integer(int32), allocatable, intent(out) :: ids_out(:)
@@ -4332,7 +4471,9 @@ contains
     print '(a)', "                     [--draft M] [--lookup] [--choices A,B,C] [--json-object] [--namelist]"
     print '(a)', "                     [--chat auto|chatml|llama3] [--system MSG] [--no-think] [--stop S]"
     print '(a)', "                     [--save-kv NEW_FILE] [--load-kv F] [--kv-dir DIR] [--kv-f16|--kv-q8]"
-    print '(a)', "                     [--opt|--par] [--deterministic] [--stream] [--plain|--json] <model.gguf> <prompt>"
+    print '(a)', "                     [--opt|--par] [--deterministic] [--stream] [--plain|--json]"
+    print '(a)', "                     [--receipt NEW_FILE] <model.gguf> <prompt>"
+    print '(a)', "  fortransformer replay [--ref|--opt|--par] [--deterministic] <model.gguf> <receipt>"
     print '(a)', "  fortransformer tokenize [--bos|--no-bos] [--special] [--ids|--count|--file|--decode|--vocab] <model.gguf> <arg>"
     print '(a)', ""
     print '(a)', ft_ui_bold("Inspect & Post-Quantum Provenance:", cli_color)
@@ -4443,6 +4584,11 @@ contains
       print '(a)', ft_ui_bold("Usage:", cli_color) // &
         " fortransformer verify <file> <sig.ftsig> <expected_pk_hex>"
       print '(a)', "   or: fortransformer verify --trust-embedded-key <file> <sig.ftsig>"
+    case ("replay")
+      print '(a)', ft_ui_bold("Usage:", cli_color) // &
+        " fortransformer replay [--ref|--opt|--par] [--deterministic] <model.gguf> <receipt>"
+      print '(a)', "  Repeats a run saved by 'run --receipt' and reports the first difference."
+      print '(a)', "  Exit status: 0 same bits, 3 same tokens, 4 different tokens, 1 or 2 on an error."
     case ("doctor")
       print '(a)', ft_ui_bold("Usage:", cli_color) // " fortransformer doctor"
     case default

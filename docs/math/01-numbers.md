@@ -186,6 +186,8 @@ ggml states "the maximum error is 1.45358 plus 0.5 ulps" for its vector `expf` (
 
 An engine-owned `exp` (Wave 12, for cross-compiler determinism) uses the reduction above with a degree-5 minimax or degree-7 Taylor polynomial in a parenthesized Horner order; it is accepted only with a measured maximum error over all binary32 inputs published next to the table above.
 
+**Sine, cosine, logarithm and power.** Deterministic mode builds the rotary table with Fortran versions in binary64 and rounds once to binary32. Sine and cosine subtract $`n\pi/2`$ in two parts, where the first product is exact for $`\lvert n\rvert < 2^{20}`$, then use Taylor series on $`\lvert r\rvert \le \pi/4`$. The logarithm uses the series in $`s = (m-1)/(m+1)`$ and the power is $`e^{y\ln x}`$. Over 200,001 points each, the largest differences from the Windows math library were $`1.1\times10^{-16}`$ for sine and cosine, $`2.2\times10^{-16}`$ relative for the logarithm and $`2.2\times10^{-15}`$ relative for the power. [`test_repro.f90`](../../test/test_repro.f90) repeats this and pins the resulting bits.
+
 ## 1.7 Division, square root and reciprocal square root
 
 Division and square root are correctly rounded, so `1.0_real32 / sqrt(v)` is two roundings and matches llama.cpp's `1.0f/sqrtf(v)` bit for bit. A hardware reciprocal-square-root estimate is not used on any path that claims T0.

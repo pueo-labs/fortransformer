@@ -14,6 +14,7 @@ module ft_kernels_ref
   use, intrinsic :: ieee_arithmetic, only: ieee_is_nan
   use ft_kinds, only: int8, int16, int32, int64, real32, real64
   use ft_f16, only: ft_f16_bits_to_f32_fast
+  use ft_math_portable, only: ft_ln_portable, ft_pow_portable, ft_sincos_portable
   implicit none
   private
 
@@ -225,23 +226,39 @@ contains
   !> K8: Build single-position RoPE cos/sin table using llama.cpp's exact iterative
   !> multiplication theta *= theta_scale (ops.cpp:6335-6352, :6503).
   !> pos0 is 0-based position; cs and sn have length >= n_rot / 2.
-  pure subroutine ft_rope_table_ref(cs, sn, pos0, n_rot, freq_base, freq_scale)
+  !> With portable=.true. the power, sine and cosine do not use the math library.
+  pure subroutine ft_rope_table_ref(cs, sn, pos0, n_rot, freq_base, freq_scale, portable)
     real(real32), contiguous, intent(out) :: cs(:), sn(:)
     integer, intent(in) :: pos0, n_rot
     real(real32), intent(in) :: freq_base
     real(real32), intent(in), optional :: freq_scale
+    logical, intent(in), optional :: portable
     real(real32) :: theta, theta_scale, fs
+    real(real64) :: s64, c64
+    logical :: own
     integer :: k, n_pairs
 
     if (n_rot < 2) return
     fs = 1.0_real32
     if (present(freq_scale)) fs = freq_scale
+    own = .false.
+    if (present(portable)) own = portable
     n_pairs = n_rot / 2
-    theta_scale = freq_base ** (-2.0_real32 / real(n_rot, real32))
+    if (own) then
+      theta_scale = real(ft_pow_portable(real(freq_base, real64), real(-2.0_real32 / real(n_rot, real32), real64)), real32)
+    else
+      theta_scale = freq_base ** (-2.0_real32 / real(n_rot, real32))
+    end if
     theta = real(pos0, real32) * fs
     do k = 1, n_pairs
-      cs(k) = cos(theta)
-      sn(k) = sin(theta)
+      if (own) then
+        call ft_sincos_portable(real(theta, real64), s64, c64)
+        cs(k) = real(c64, real32)
+        sn(k) = real(s64, real32)
+      else
+        cs(k) = cos(theta)
+        sn(k) = sin(theta)
+      end if
       theta = theta * theta_scale
     end do
   end subroutine ft_rope_table_ref
@@ -250,17 +267,21 @@ contains
   !> (Peng et al. 2023 / llama.cpp YaRN wavelength ramp + attention mscale).
   !> For yarn_scale <= 1.0, reduces smoothly to standard RoPE frequencies with mscale=1.
   pure subroutine ft_rope_table_yarn_ref(cs, sn, pos0, n_rot, freq_base, yarn_scale, &
-                                         orig_ctx, beta_fast, beta_slow, attn_factor)
+                                         orig_ctx, beta_fast, beta_slow, attn_factor, portable)
     real(real32), contiguous, intent(out) :: cs(:), sn(:)
     integer, intent(in) :: pos0, n_rot, orig_ctx
     real(real32), intent(in) :: freq_base, yarn_scale
     real(real32), intent(in), optional :: beta_fast, beta_slow, attn_factor
+    logical, intent(in), optional :: portable
     real(real64), parameter :: TWO_PI = 6.283185307179586476925286766559_real64
     real(real64) :: sc, bf, bs, af, inv_f, ramp, low_dim, high_dim, denom
-    real(real64) :: eff_inv_f, theta, mscale, log_fb
+    real(real64) :: eff_inv_f, theta, mscale, log_fb, s64, c64
     integer :: k, n_pairs, octx
+    logical :: own
 
     if (n_rot < 2) return
+    own = .false.
+    if (present(portable)) own = portable
     sc = max(1.0_real64, real(yarn_scale, real64))
     octx = max(1, orig_ctx)
     bf = 32.0_real64
@@ -272,7 +293,7 @@ contains
     if (bf <= bs) bf = bs + 1.0_real64
 
     if (sc > 1.0_real64) then
-      mscale = (0.1_real64 * log(sc) + 1.0_real64) * af
+      mscale = (0.1_real64 * ln(sc) + 1.0_real64) * af
     else
       mscale = af
     end if
@@ -280,15 +301,19 @@ contains
     n_pairs = n_rot / 2
     ! Peng et al. (2023) Eq. (18)-(21) / llama.cpp ggml_rope_yarn_corr_dims:
     ! linear ramp in dimension index k-1 between low=floor(corr_dim(bf)) and high=ceil(corr_dim(bs)).
-    log_fb = 2.0_real64 * log(max(real(freq_base, real64), 1.0_real64 + 1.0e-12_real64))
-    low_dim = floor(real(n_rot, real64) * log(real(octx, real64) / (TWO_PI * bf)) / log_fb)
-    high_dim = ceiling(real(n_rot, real64) * log(real(octx, real64) / (TWO_PI * bs)) / log_fb)
+    log_fb = 2.0_real64 * ln(max(real(freq_base, real64), 1.0_real64 + 1.0e-12_real64))
+    low_dim = floor(real(n_rot, real64) * ln(real(octx, real64) / (TWO_PI * bf)) / log_fb)
+    high_dim = ceiling(real(n_rot, real64) * ln(real(octx, real64) / (TWO_PI * bs)) / log_fb)
     low_dim = max(0.0_real64, low_dim)
     high_dim = min(real(n_pairs - 1, real64), high_dim)
     denom = max(1.0_real64, high_dim - low_dim)
 
     do k = 1, n_pairs
-      inv_f = real(freq_base, real64) ** (-real(2 * (k - 1), real64) / real(n_rot, real64))
+      if (own) then
+        inv_f = ft_pow_portable(real(freq_base, real64), -real(2 * (k - 1), real64) / real(n_rot, real64))
+      else
+        inv_f = real(freq_base, real64) ** (-real(2 * (k - 1), real64) / real(n_rot, real64))
+      end if
       if (sc <= 1.0_real64) then
         eff_inv_f = inv_f
       else
@@ -296,9 +321,24 @@ contains
         eff_inv_f = (1.0_real64 - ramp) * (inv_f / sc) + ramp * inv_f
       end if
       theta = real(pos0, real64) * eff_inv_f
-      cs(k) = real(cos(theta) * mscale, real32)
-      sn(k) = real(sin(theta) * mscale, real32)
+      if (own) then
+        call ft_sincos_portable(theta, s64, c64)
+        cs(k) = real(c64 * mscale, real32)
+        sn(k) = real(s64 * mscale, real32)
+      else
+        cs(k) = real(cos(theta) * mscale, real32)
+        sn(k) = real(sin(theta) * mscale, real32)
+      end if
     end do
+  contains
+    pure real(real64) function ln(x)
+      real(real64), intent(in) :: x
+      if (own) then
+        ln = ft_ln_portable(x)
+      else
+        ln = log(x)
+      end if
+    end function ln
   end subroutine ft_rope_table_yarn_ref
 
   !> K8: Apply NORMAL-layout (adjacent-pair) RoPE in place to flat contiguous

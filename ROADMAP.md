@@ -47,17 +47,15 @@ Every wave from 3 onward is checked up the same ladder, in this order. Comparing
 
 ## Completed waves
 
-Waves 0 through 50 are recorded in the [development history](CHANGELOG.md#development-history).
+Waves 0 through 51 are recorded in the [development history](CHANGELOG.md#development-history).
 
 ## Next waves
 
 Each of these has a measurable goal and a reason to stop in its issue.
 
-1. **[Many decisions from one shared prompt](https://github.com/pueo-labs/fortransformer/issues/124).** Score an array of records in one call.
-2. **[Replayable receipts](https://github.com/pueo-labs/fortransformer/issues/126).** Let another person repeat a run and see the first difference.
-3. **[Schema-constrained output](https://github.com/pueo-labs/fortransformer/issues/127).** Guarantee the fields and types a program will read.
-4. **[Expert models larger than memory](https://github.com/pueo-labs/fortransformer/issues/125).** Read experts on demand within a fixed byte budget.
-5. **[LoRA adapters](https://github.com/pueo-labs/fortransformer/issues/128).** Apply a fine-tune without merging weights.
+1. **[Schema-constrained output](https://github.com/pueo-labs/fortransformer/issues/127).** Guarantee the fields and types a program will read.
+2. **[Expert models larger than memory](https://github.com/pueo-labs/fortransformer/issues/125).** Read experts on demand within a fixed byte budget.
+3. **[LoRA adapters](https://github.com/pueo-labs/fortransformer/issues/128).** Apply a fine-tune without merging weights.
 
 ## Open items
 
