@@ -81,7 +81,7 @@ module ft_model
     integer :: pooling = 0       ! GGUF pooling_type: 0 not given, 1 mean, 2 first token, 3 last token, 4 rank
     logical :: gated_attention = .false. ! attn_q also gives one gate per output value
     integer :: n_recurrent = 0           ! layers with linear attention instead of K and V rows
-    type(ft_delta_shape_t) :: delta      ! their sizes
+    type(ft_delta_shape_t) :: delta = ft_delta_shape_t() ! their sizes
   end type ft_hparams_t
 
   type :: ft_layer_t
