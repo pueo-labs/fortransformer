@@ -32,8 +32,16 @@ module ft_agent
             ft_context_set_memory, ft_context_get_memory, &
             ft_context_render_tokens, ft_context_meter, ft_cap_tool_output, &
             ft_agent_default_system_prompt, ft_parse_tool_call, &
-            ft_agent_exec_tool, ft_agent_run, ft_eval_run_suite, &
+            ft_agent_exec_tool, ft_agent_run, ft_eval_run_suite, ft_progress_iface, &
             ft_print_agent_report, ft_print_eval_suite_report
+
+  !> Called with one short line at each step of an agent or team.
+  abstract interface
+    subroutine ft_progress_iface(text)
+      implicit none
+      character(len=*), intent(in) :: text
+    end subroutine ft_progress_iface
+  end interface
 
   integer, parameter :: FT_AGENT_MAX_MEM   = 32
   integer, parameter :: FT_AGENT_MAX_STEPS = 16
@@ -1119,7 +1127,7 @@ contains
 
   subroutine ft_agent_run(model, kv, ws, ctx, user_goal, max_steps, max_step_tokens, &
                           sp, rng, res, status, chat_fmt, no_think, use_opt, use_par, &
-                          deterministic, on_token, allow_tools, allow_files)
+                          deterministic, on_token, allow_tools, allow_files, on_progress)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
@@ -1134,7 +1142,9 @@ contains
     logical, intent(in), optional :: no_think, use_opt, use_par, deterministic
     procedure(ft_token_cb_iface), optional :: on_token
     logical, optional, intent(in) :: allow_tools, allow_files
+    procedure(ft_progress_iface), optional :: on_progress
     logical :: tools_enabled
+    character(len=96) :: note
 
     integer :: fmt_eff, n_lim, step, n_prev, n_match, i, start_p0, n_kv_gen
     logical :: do_nt, do_opt, do_par, do_det, compacted, has_call, tool_ok
@@ -1196,6 +1206,11 @@ contains
       allocate (delta_ids(size(prompt_ids) - start_p0))
       delta_ids = prompt_ids(start_p0 + 1:)
 
+      if (present(on_progress)) then
+        write (note, '(a,i0,a,i0,a)') "step ", step, ": reading ", size(delta_ids), " tokens"
+        call on_progress(trim(note))
+      end if
+
       if (present(on_token)) then
         call ft_generate_sampled_ref(model, kv, ws, delta_ids, max_step_tokens, sp, rng, gen_ids, &
                                      status, use_opt=do_opt, use_par=do_par, deterministic=do_det, &
@@ -1244,6 +1259,10 @@ contains
         sbuf(step)%tool_output = tool_out
         res%n_tool_calls = res%n_tool_calls + 1
         if (tool_ok) res%n_tool_ok = res%n_tool_ok + 1
+        if (present(on_progress)) then
+          write (note, '(a,i0,a)') "step ", step, ": called "
+          call on_progress(trim(note) // " " // trim(tcall%name) // trim(merge("        ", ", failed", tool_ok)))
+        end if
 
         call ft_context_add_msg(ctx, "assistant", reply_text)
         tool_msg = '<tool_response>{"tool":"' // ft_json_escape(tcall%name) // &

@@ -450,7 +450,7 @@ contains
       if (rows(i)%n_reps >= 5) then
         pub_tag = "     "
       else
-        pub_tag = " [n5]"
+        pub_tag = "[n<5]"
       end if
       ! Keep the receipt width even on very fast, high-variance fixtures.
       write (rates, '(f8.1,a,f6.1)') rows(i)%mean_tok_s, "+-", rows(i)%stdev_tok_s

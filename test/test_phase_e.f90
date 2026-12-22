@@ -5,7 +5,22 @@
 !>     RFC 8259 JSON summary, and Markdown trace export)
 !>   - Model Context Protocol (MCP) stdio JSON-RPC 2.0 server lifecycle, tools,
 !>     resources, notifications, path-traversal blocking, and error codes
+module ft_test_phase_e_notes
+  implicit none
+  integer :: n_roles = 0, n_steps = 0
+contains
+  !> Count what a team reports. Some compilers need a module procedure here.
+  subroutine count_notes(text)
+    character(len=*), intent(in) :: text
+
+    if (index(text, "planner") == 1 .or. index(text, "executor, round 1") == 1 .or. &
+        index(text, "verifier, round 1") == 1) n_roles = n_roles + 1
+    if (index(text, "step 1: reading ") == 1) n_steps = n_steps + 1
+  end subroutine count_notes
+end module ft_test_phase_e_notes
+
 program test_phase_e
+  use ft_test_phase_e_notes, only: n_roles, n_steps, count_notes
   use, intrinsic :: iso_fortran_env, only: error_unit, output_unit
   use ft_kinds, only: int32, int64, real64
   use ft_status, only: ft_status_t, ft_is_ok
@@ -162,7 +177,9 @@ contains
 
     sp = ft_sampler_default()
     call ft_rng_seed(rng, 42_int64)
-    call ft_team_run(model, kv, ws, "Compute 2+2", 1, 2, 6, sp, rng, tres, st, use_par=.true.)
+    call ft_team_run(model, kv, ws, "Compute 2+2", 1, 2, 6, sp, rng, tres, st, use_par=.true., &
+                     on_progress=count_notes)
+    call assert_true(n_roles == 3 .and. n_steps == 3, "team reported each role and its first step")
     call assert_true(ft_is_ok(st), "end-to-end bot team run succeeded")
     call assert_true(tres%n_rounds == 1 .and. tres%board%n_entries >= 4, "team populated blackboard")
     js = ft_team_format_json(model%hp%name, "Compute 2+2", tres)

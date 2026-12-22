@@ -33,14 +33,15 @@ connections.
 
 ## Quickstart
 
-Download a pre-built binary from [GitHub Releases](https://github.com/pueo-labs/fortransformer/releases) (or check [packaging/README.md](packaging/README.md) for `fpm-registry`, `conda-forge`, and Homebrew recipes), or build from source with `gfortran 15+` / `flang 23+` and [fpm](https://fpm.fortran-lang.org/):
+1. **Get the program.** Take a `-threads` file from [GitHub Releases](https://github.com/pueo-labs/fortransformer/releases) ([which download to use](packaging/README.md#which-download-to-use)), or build it with `gfortran 15+` or `flang 23+` and [fpm](https://fpm.fortran-lang.org/). Always pass a profile, because the default build is a slow debugging build.
 
-```sh
-fpm build && fpm test && fpm run
-```
+   ```sh
+   fpm test && fpm install --profile release
+   ```
 
-Replace `model.gguf` with a local model path. Start with one question,
-then try an agent or open a [research session](docs/agent-sessions.md).
+2. **Get a model** in GGUF format. A good first one is [Qwen2.5-1.5B-Instruct Q4_K_M](https://huggingface.co/bartowski/Qwen2.5-1.5B-Instruct-GGUF/blob/main/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf) (1 GB, Apache 2.0). See the [supported architectures](docs/guide.md#1-what-fortransformer-computes-and-its-limits).
+
+3. **Ask.** Replace `model.gguf` with the path of your model.
 
 ```sh
 # 1. Chat, ask a question or call a local tool
@@ -58,13 +59,24 @@ fortransformer ask --choices "Paris,London,Berlin,Tokyo" --json "Capital of Fran
 fortransformer ask --json-object "Return name and release year of Fortran."
 fortransformer ask --schema fields.json --namelist "Fill in the run card."   # exact fields and types
 
-# 4. Inspect, benchmark, or post-quantum sign any local model
+# 4. Inspect, benchmark or sign a model, or use its numbers in a script
 fortransformer info model.gguf          # also auto-inspects model.safetensors
 fortransformer bench --compare model.gguf
+fortransformer embed --json model.gguf "first text" "second text"
 fortransformer sign --passphrase-stdin model.gguf model.ftsig
 ```
 
-Embed directly as a zero-dependency `fpm` library in any Fortran codebase (see [example/](example/) and [samples/](samples/maintenance_extract/README.md)):
+On Windows, in PowerShell:
+
+```powershell
+Rename-Item fortransformer-windows-x86_64-threads.exe fortransformer.exe
+$env:FORTRANSFORMER_MODEL = "C:\models\model.gguf"
+.\fortransformer.exe ask "Explain RMSNorm concisely."
+```
+
+`fortransformer <command> --help` lists every option. Options go before the model.
+
+Embed directly as a zero-dependency `fpm` library in any Fortran codebase (start from [chat_reply.f90](example/chat_reply.f90), or see [samples/](samples/maintenance_extract/README.md)):
 
 ```toml
 [dependencies]

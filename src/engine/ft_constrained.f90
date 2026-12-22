@@ -45,6 +45,9 @@ module ft_constrained
   integer, parameter :: NM_IN_SQUOTE     = 3
   integer, parameter :: NM_IN_DQUOTE     = 4
   integer, parameter :: NM_DONE          = 5
+  integer, parameter :: NM_NAME          = 6
+  integer, parameter :: NM_EQUALS        = 7
+  integer, parameter :: NM_MAX_SPACES    = 32 ! or a model can go on forever
 
   integer, parameter :: RULE_JSON = 1, RULE_NAMELIST = 2, RULE_SCHEMA = 3
 
@@ -65,6 +68,7 @@ module ft_constrained
   type :: ft_nml_fsm_t
     integer :: state = NM_EXPECT_AMP
     integer :: group_len = 0
+    integer :: spaces = 0              !! whitespace since the last other byte
     integer :: chars_seen = 0
     integer :: max_chars = 4096
   end type ft_nml_fsm_t
@@ -468,6 +472,7 @@ contains
 
     fsm%state = NM_EXPECT_AMP
     fsm%group_len = 0
+    fsm%spaces = 0
     fsm%chars_seen = 0
     fsm%max_chars = 4096
     if (present(max_chars)) fsm%max_chars = max(32, max_chars)
@@ -506,6 +511,10 @@ contains
       ch = piece(i:i)
       ic = iachar(ch)
       next_fsm%chars_seen = next_fsm%chars_seen + 1
+      if (next_fsm%state /= NM_IN_SQUOTE .and. next_fsm%state /= NM_IN_DQUOTE) then
+        next_fsm%spaces = merge(next_fsm%spaces + 1, 0, is_ws(ch))
+        if (next_fsm%spaces > NM_MAX_SPACES) return
+      end if
 
       select case (next_fsm%state)
       case (NM_EXPECT_AMP)
@@ -530,10 +539,39 @@ contains
           next_fsm%group_len = next_fsm%group_len + 1
           if (next_fsm%group_len > 63) return
         else if (is_ws(ch)) then
-          next_fsm%state = NM_BODY
+          next_fsm%state = NM_NAME
+          next_fsm%group_len = 0
         else if (ch == '/') then
           next_fsm%state = NM_DONE
         else
+          return
+        end if
+
+      ! The first thing in a group is a name and an equals sign, or its end.
+      case (NM_NAME)
+        if (next_fsm%group_len == 0) then
+          if (is_nml_alpha(ch)) then
+            next_fsm%group_len = 1
+          else if (ch == '/') then
+            next_fsm%state = NM_DONE
+          else if (.not. is_ws(ch)) then
+            return
+          end if
+        else if (ch == '=') then
+          next_fsm%state = NM_BODY
+        else if (is_ws(ch)) then
+          next_fsm%state = NM_EQUALS
+        else if (is_nml_ident(ch)) then
+          next_fsm%group_len = next_fsm%group_len + 1
+          if (next_fsm%group_len > 63) return
+        else if (scan(ch, "()%,:") == 0) then
+          return
+        end if
+
+      case (NM_EQUALS)
+        if (ch == '=') then
+          next_fsm%state = NM_BODY
+        else if (.not. is_ws(ch)) then
           return
         end if
 
@@ -604,8 +642,9 @@ contains
                          gen_ids, out_json, status, use_opt, use_par, deterministic, gen_stats)
   end subroutine ft_generate_json_constrained
 
-  !> Generate text shaped like &group ... /. Quotes, the group name and the
-  !> characters outside quotes are checked, but not that each name has a value.
+  !> Generate text shaped like &group name = ... /. Quotes, the group name, the
+  !> first name and the characters outside quotes are checked, but not that every
+  !> later name has a value.
   !> Use a schema when a program reads the result.
   subroutine ft_generate_namelist_constrained(model, kv, ws, prompt_ids, max_new_tokens, &
                                               sampler, rng, gen_ids, out_nml, status, &

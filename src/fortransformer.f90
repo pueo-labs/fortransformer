@@ -101,7 +101,7 @@ module fortransformer
                       ft_context_set_memory, ft_context_get_memory, &
                       ft_context_render_tokens, ft_context_meter, ft_cap_tool_output, &
                       ft_agent_default_system_prompt, ft_parse_tool_call, &
-                      ft_agent_exec_tool, ft_agent_run, ft_eval_run_suite, &
+                      ft_agent_exec_tool, ft_agent_run, ft_eval_run_suite, ft_progress_iface, &
                       ft_print_agent_report, ft_print_eval_suite_report
   use ft_decision, only: ft_decision_head_t, ft_decision_result_t, ft_decision_fit, &
                          ft_decision_predict, ft_decision_tokens
@@ -252,7 +252,7 @@ module fortransformer
             ft_context_set_memory, ft_context_get_memory, &
             ft_context_render_tokens, ft_context_meter, ft_cap_tool_output, &
             ft_agent_default_system_prompt, ft_parse_tool_call, &
-            ft_agent_exec_tool, ft_agent_run, ft_eval_run_suite, &
+            ft_agent_exec_tool, ft_agent_run, ft_eval_run_suite, ft_progress_iface, &
             ft_print_agent_report, ft_print_eval_suite_report
   public :: ft_decision_head_t, ft_decision_result_t, ft_decision_fit, ft_decision_predict, ft_decision_tokens
   public :: ft_choice_result_t, ft_json_fsm_t, ft_nml_fsm_t, &

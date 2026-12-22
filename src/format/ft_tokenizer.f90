@@ -715,13 +715,15 @@ contains
   end subroutine preprocess_spm
 
   !> Detokenize a sequence of 0-based token IDs into raw output bytes.
-  subroutine ft_tokenizer_detokenize(tok, token_ids, text, status, include_special)
+  !> SentencePiece models start a text with a space that is not part of it. Set
+  !> continuation when the tokens follow other text, to keep that space.
+  subroutine ft_tokenizer_detokenize(tok, token_ids, text, status, include_special, continuation)
     type(ft_tokenizer_t), intent(in) :: tok
     integer(int32), intent(in) :: token_ids(:)
     character(len=:), allocatable, intent(out) :: text
     type(ft_status_t), intent(out) :: status
-    logical, intent(in), optional :: include_special
-    logical :: inc_spec
+    logical, intent(in), optional :: include_special, continuation
+    logical :: inc_spec, strip
     type(ft_detok_stream_t) :: ds
     character(len=:), allocatable :: piece, tail
     integer :: i
@@ -735,7 +737,9 @@ contains
     inc_spec = .false.
     if (present(include_special)) inc_spec = include_special
 
-    call ft_detok_stream_init(ds, tok%add_space_prefix)
+    strip = tok%add_space_prefix
+    if (present(continuation)) strip = strip .and. .not. continuation
+    call ft_detok_stream_init(ds, strip)
     do i = 1, size(token_ids)
       call ft_detok_stream_push(tok, ds, token_ids(i), piece, status, inc_spec)
       if (.not. ft_is_ok(status)) return

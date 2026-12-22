@@ -264,6 +264,21 @@ contains
     call ft_nml_fsm_can_accept(fsm, "bad", ok, nxt)
     if (ok) error stop "namelist FSM accepted text before '&'"
 
+    ! A group starts with a name and an equals sign, or ends.
+    call ft_nml_fsm_init(fsm)
+    call ft_nml_fsm_can_accept(fsm, "&run Release Year: 1957", ok, nxt)
+    if (ok) error stop "namelist FSM accepted words without a value"
+    call ft_nml_fsm_can_accept(fsm, "&run = 3", ok, nxt)
+    if (ok) error stop "namelist FSM accepted a value without a name"
+    call ft_nml_fsm_can_accept(fsm, "&run a%b(1,2) = 3 /", ok, nxt)
+    if (.not. ok .or. .not. ft_nml_fsm_is_done(nxt)) error stop "namelist FSM rejected an array element"
+    call ft_nml_fsm_can_accept(fsm, "&run /", ok, nxt)
+    if (.not. ok .or. .not. ft_nml_fsm_is_done(nxt)) error stop "namelist FSM rejected an empty group"
+
+    call ft_nml_fsm_can_accept(fsm, "&run view" // repeat(" ", 40), ok, nxt)
+    if (ok) error stop "namelist FSM accepted endless spaces"
+    call ft_nml_fsm_can_accept(fsm, "&run a = '" // repeat(" ", 40) // "' /", ok, nxt)
+    if (.not. ok) error stop "namelist FSM rejected spaces in a string"
     call ft_nml_fsm_step(fsm, "&solver ", ok)
     if (.not. ok .or. ft_nml_fsm_is_done(fsm)) error stop "namelist FSM rejected &solver"
     call ft_nml_fsm_step(fsm, "dt = 1.0e-3, method = 'rk4', adaptive = .true. ", ok)

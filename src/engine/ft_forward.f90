@@ -1197,8 +1197,7 @@ contains
       return
     end if
     if (p0 < 0 .or. int(p0, int64) + int(n_prompt, int64) + int(max_new_tokens, int64) > int(kv%n_ctx, int64)) then
-      status = ft_status_err(FT_ERR_LIMIT, &
-        "prompt_len + max_new_tokens exceeds active context_length")
+      status = no_room(int(p0, int64) + int(n_prompt, int64), max_new_tokens, kv%n_ctx)
       return
     end if
 
@@ -1364,8 +1363,7 @@ contains
       end if
     end if
     if (p0 < 0 .or. int(p0, int64) + int(n_prompt, int64) + int(max_new_tokens, int64) > int(kv%n_ctx, int64)) then
-      status = ft_status_err(FT_ERR_LIMIT, &
-        "prompt_len + max_new_tokens exceeds active context_length")
+      status = no_room(int(p0, int64) + int(n_prompt, int64), max_new_tokens, kv%n_ctx)
       return
     end if
 
@@ -2244,5 +2242,16 @@ contains
     end do
     write (unit, '(a)') "]"
   end subroutine dump_op
+
+  !> An error that says how many tokens were asked for.
+  pure function no_room(n_prompt, n_new, n_ctx) result(status)
+    integer(int64), intent(in) :: n_prompt
+    integer, intent(in) :: n_new, n_ctx
+    type(ft_status_t) :: status
+    character(len=128) :: line
+
+    write (line, '(i0,a,i0,a,i0)') n_prompt, " prompt and ", n_new, " new tokens exceed the context of ", n_ctx
+    status = ft_status_err(FT_ERR_LIMIT, trim(line))
+  end function no_room
 
 end module ft_forward
