@@ -7,7 +7,8 @@ Everyday use is faster and clearer.
 - Run [Qwen3.5 text models](docs/guide.md#linear-attention-models), which use linear attention in three of four layers.
 - Open a chat reply as the file's own template does, with or without a block to think in.
 - `chat` leaves the reasoning of earlier replies out of the next prompt, as the models' templates do. `/save` still writes it.
-- `agent` no longer runs a tool call that appears inside a finished `<think>` block.
+- `agent` no longer runs a tool call that a model writes inside a `<think>` block. It lets the model finish the thought first.
+- Load `Q3_K`, `IQ4_XS`, `IQ4_NL` and `Q5_1` weights, so `Q3_K_S`, `Q3_K_M`, `Q3_K_L` and `IQ4_XS` files now run. They [save memory, not time](docs/inference-comparison.md#small-weight-types).
 - Load tensors whose shape ends in ones, such as `[1024, 2048, 1, 1]`.
 - Every command now uses the parallel path by default. Only `ask` and `chat` did, and the `agent` line of the quickstart took minutes. Choose with `--par`, `--opt` or `--ref`, which every model command now accepts. `run --receipt` keeps the reference path unless you choose one.
 - `embed --json` prints every value and `probs --json` the distribution, with `--logit-lens` too.
@@ -543,6 +544,13 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - Decode Q4_K coefficients once, group experts per tile and share cache rows between query heads. Bits stay the same.
 - Plan session memory and return a status when an allocation fails.
 - Test with threaded Flang and with address and undefined behavior checks on every change. Compile for NVIDIA GPUs when source files change.
+
+## Wave 61. Small weight types
+
+- [x] Read `Q3_K`, `IQ4_XS`, `IQ4_NL` and `Q5_1` on the reference, single-core, parallel and batched paths (#145)
+- [x] Match the C code of llama.cpp bit for bit on random bytes, in both byte orders, as an offline test
+- [x] Replace the table lookup of IQ4 codes with selections that compilers can vectorize, four times as fast
+- [x] Compare three published files with llama.cpp
 
 ## Wave 60. Tools that check the tools
 

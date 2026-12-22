@@ -148,7 +148,7 @@ To satisfy Issue [#12](https://github.com/pueo-labs/fortransformer/issues/12) (a
   - `ft_sci_signal_stats`, `ft_sci_integrate*`, `ft_sci_solve*`, `ft_sci_fft*`, `ft_sci_convert_units` / `ft_sci_units_str`, `ft_deltanet_*` / `ft_conv1d_causal_step`, and `ft_ui_*` (`NO_COLOR` styling, ASCII meter, Levenshtein command suggestions, env model resolution).
 - **Tokenization and chat formatting:**
   - `ft_tokenizer_load_gguf`, `ft_tokenizer_free`, `ft_tokenizer_encode`, `ft_tokenizer_detokenize`, `ft_tokenizer_is_eog`, `ft_detok_stream_init`/`push`/`flush`.
-  - `ft_chat_detect_template`, `ft_chat_format_tokens` (`FT_CHAT_AUTO`, `FT_CHAT_CHATML`, `FT_CHAT_LLAMA3`).
+  - `ft_chat_detect_template`, `ft_chat_format_tokens` (`FT_CHAT_AUTO`, `FT_CHAT_CHATML`, `FT_CHAT_LLAMA3`), `ft_chat_opens_reasoning`, `ft_chat_drop_reasoning`, and `ft_chat_find_call` for the first tool call outside a thought.
 - **Execution, sampling, speculative, and constrained decoding:**
   - `ft_forward_token_ref`, `ft_forward_batch_logits`, `ft_prefill_ref`, `ft_generate_greedy_ref`, `ft_generate_sampled_ref` (with `on_token` callback supporting cancellation and `ft_gen_stats_t` telemetry).
   - `ft_rng_seed` (`xoshiro128**`), `ft_sampler_params_t`, `ft_sampler_default`, `ft_sample_next_token` (DRY, XTC, Top-N-Sigma, Typical-P, Mirostat v2, logit bias, top-k/min-p/top-p, Gumbel-max).

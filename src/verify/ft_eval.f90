@@ -867,7 +867,8 @@ contains
     write (u, '(a,f7.2,a,f7.2,a)') "  STREAM probe   copy=", sr%copy_gb_s, " GB/s   triad=", sr%triad_gb_s, " GB/s"
     write (u, '(a,l1,a)') "  F16 LUT        ready=", ft_f16_lut_ready, " (65,536 binary16 entries)"
     write (u, '(a)') "  architectures  llama, qwen2, qwen3 (QK-Norm), qwen35, smollm3 (NoPE), olmo2, olmoe, qwen3moe, deltanet"
-    write (u, '(a)') "  quant_formats  F32, F16, BF16, Q8_0, Q4_0, Q5_0, Q4_K, Q5_K, Q6_K; KV: F32, F16, Q8_0; Safetensors"
+    write (u, '(a)') "  quant_formats  F32, F16, BF16, Q8_0, Q4_0, Q5_0, Q5_1, Q3_K to Q6_K, IQ4_XS, IQ4_NL; " // &
+      "KV: F32, F16, Q8_0; Safetensors"
     write (u, '(a)') "  language_rule  Fortran 2018 only (0 C, 0 OpenMP pragmas, 0 dependencies, 0 network)"
     write (u, '(a)') repeat("=", 78)
   end subroutine ft_print_doctor_report

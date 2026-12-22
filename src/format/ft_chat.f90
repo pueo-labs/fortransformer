@@ -12,7 +12,7 @@ module ft_chat
 
   public :: FT_CHAT_AUTO, FT_CHAT_CHATML, FT_CHAT_LLAMA3
   public :: ft_chat_msg_t, ft_chat_detect_template, ft_chat_format_tokens
-  public :: ft_chat_opens_reasoning, ft_chat_drop_reasoning
+  public :: ft_chat_opens_reasoning, ft_chat_drop_reasoning, ft_chat_find_call
 
   integer(int32), parameter :: FT_CHAT_AUTO   = 0_int32
   integer(int32), parameter :: FT_CHAT_CHATML = 1_int32
@@ -85,7 +85,8 @@ contains
   end function ft_chat_opens_reasoning
 
   !> The answer in a reply that begins with a <think> block, which chat
-  !> templates leave out of earlier turns. Empty when the block never ends.
+  !> templates leave out of earlier turns. Like those templates, it takes what
+  !> follows the last </think>. Empty when the block never ends.
   pure function ft_chat_drop_reasoning(reply) result(answer)
     character(len=*), intent(in) :: reply
     character(len=:), allocatable :: answer
@@ -97,12 +98,38 @@ contains
     if (first == 0) return
     if (index(reply(first:), "<think>") /= 1) return
     answer = ""
-    last = index(reply, "</think>")
+    last = index(reply, "</think>", back=.true.)
     if (last == 0) return
     last = last + len("</think>")
     first = verify(reply(last:), BLANK)
     if (first > 0) answer = reply(last + first - 1:)
   end function ft_chat_drop_reasoning
+
+  !> Find the first <tool_call> that is not part of a thought. first is the
+  !> position after its tag, or 0. last is the position before </tool_call>, or
+  !> 0 while the call has no end. Think tags inside the call are its own text.
+  pure subroutine ft_chat_find_call(text, first, last)
+    character(len=*), intent(in) :: text
+    integer, intent(out) :: first, last
+    integer :: p, call_at, think_at, closed
+
+    first = 0
+    last = 0
+    p = 1
+    do
+      call_at = index(text(p:), "<tool_call>")
+      if (call_at == 0) return
+      think_at = index(text(p:), "<think>")
+      if (think_at == 0 .or. think_at > call_at) exit
+      p = p + think_at - 1
+      closed = index(text(p:), "</think>")
+      if (closed == 0) return
+      p = p + closed - 1 + len("</think>")
+    end do
+    first = p + call_at - 1 + len("<tool_call>")
+    closed = index(text(first:), "</tool_call>")
+    if (closed > 0) last = first + closed - 2
+  end subroutine ft_chat_find_call
 
   !> Assemble exact prompt token IDs for single-turn or multi-turn chat inputs.
   subroutine ft_chat_format_tokens(tok, template_id, messages, add_gen_prompt, ids, status, no_think)

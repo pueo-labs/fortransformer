@@ -17,7 +17,8 @@ program test_rng_sampler
   use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_init, ft_kv_cache_reset, ft_kv_cache_free
   use ft_model, only: ft_model_t, ft_workspace_t, ft_model_load, ft_model_free, &
                       ft_workspace_init, ft_workspace_free
-  use ft_forward, only: ft_generate_sampled_ref
+  use ft_forward, only: ft_generate_sampled_ref, ft_gen_stats_t
+  use ft_tokenizer, only: ft_tokenizer_token_bytes
   use ft_fixture_gen, only: ft_gen_synthetic_llama_f32_gguf
   implicit none
 
@@ -215,9 +216,55 @@ contains
     call ft_kv_cache_reset(kv)
     call ft_generate_sampled_ref(m, kv, ws, prompt, 8, sp, rng2, g3, st, stop_on_eos=.false., use_par=.true.)
     if (any(g2 /= g3)) error stop "FAIL: seeded Gumbel-max generation not reproducible"
+    call stop_in_thought(m, kv, ws, prompt)
 
     call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(m)
     call remove_if_exists(P_MOD)
   end subroutine test_seeded_end_to_end_reproducibility
+
+  !> A stop text that is written inside a thought must not end the reply, and
+  !> passing over it must not change the tokens that follow.
+  subroutine stop_in_thought(m, kv, ws, prompt)
+    type(ft_model_t), intent(in) :: m
+    type(ft_kv_cache_t), intent(inout) :: kv
+    type(ft_workspace_t), intent(inout) :: ws
+    integer(int32), intent(in) :: prompt(:)
+    character(len=40), parameter :: before(6) = [character(len=40) :: "", "<think>", "<tool_call>", &
+      "<think><tool_call></tool_call>", "<think>a</think><tool_call></tool_call>", "plain"]
+    type(ft_sampler_params_t) :: sp
+    type(ft_status_t) :: st
+    type(ft_gen_stats_t) :: stats
+    type(ft_rng_t) :: rng
+    integer(int32), allocatable :: whole(:), ids(:)
+    character(len=:), allocatable :: piece
+    integer :: i
+
+    sp = ft_sampler_default()
+    sp%temperature = 0.8_real32
+    call ft_rng_seed(rng, 5_int64)
+    call ft_kv_cache_reset(kv)
+    call ft_generate_sampled_ref(m, kv, ws, prompt, 12, sp, rng, whole, st, stop_on_eos=.false.)
+    if (.not. ft_is_ok(st) .or. size(whole) /= 12) error stop "FAIL: a run without a stop text"
+    do i = 1, size(whole)
+      call ft_tokenizer_token_bytes(m%tok, whole(i), piece, st)
+      if (len_trim(piece) > 0) exit
+    end do
+    if (i > 6) error stop "FAIL: no early token with text"
+    do i = 1, size(before)
+      call ft_rng_seed(rng, 5_int64)
+      call ft_kv_cache_reset(kv)
+      if (before(i) == "plain") then
+        call ft_generate_sampled_ref(m, kv, ws, prompt, 12, sp, rng, ids, st, stop_on_eos=.false., &
+                                     stop_str=trim(piece), gen_stats=stats)
+      else
+        call ft_generate_sampled_ref(m, kv, ws, prompt, 12, sp, rng, ids, st, stop_on_eos=.false., &
+                                     stop_str=trim(piece), gen_stats=stats, call_after=trim(before(i)))
+      end if
+      if (.not. ft_is_ok(st)) error stop "FAIL: a run with a stop text"
+      if (stats%stopped_by_seq .neqv. (i >= 5)) error stop "FAIL: a stop text inside or outside a thought"
+      if (.not. stats%stopped_by_seq .and. size(ids) /= 12) error stop "FAIL: a passed stop text cut the reply"
+      if (any(ids /= whole(:size(ids)))) error stop "FAIL: a passed stop text changed the reply"
+    end do
+  end subroutine stop_in_thought
 
 end program test_rng_sampler

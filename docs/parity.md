@@ -215,6 +215,23 @@ llama.cpp is still much faster on these machines. In tokens per second, for a pr
 
 Each row ran on one machine, but different rows may have run on different processors. Our build did not yet have the faster prompt kernels of Wave 57.
 
+### Small weight types against `llama.cpp` (22 December 2026)
+
+The decoders and the dot products of `Q3_K`, `IQ4_XS` and `IQ4_NL` give the same bits as the generic C code of `b13043`,
+compiled alone and run on the same random bytes. `Q5_1` decodes to the same bits. Its products differ in one rounding,
+because `llama.cpp` keeps a second activation factor in 16 bits. The test needs no model and runs in CI
+(`test/test_lowbit.f90`).
+
+Whole files, 8 short prompts each, against a local `llama-server` with AVX2 kernels (commit `22089e2be`). The difference
+is the largest in log probability among its 10 likeliest tokens.
+
+| Model | Weight types | Same likeliest token | Largest difference |
+|---|---|---:|---:|
+| Llama-3.2-1B-Instruct IQ4_XS | `IQ4_XS` | 8 of 8 | 0.60 |
+| Llama-3.2-1B-Instruct Q3_K_L | `Q3_K`, `Q5_K` | 8 of 8 | 0.56 |
+| Qwen2.5-0.5B-Instruct IQ4_XS | `IQ4_NL`, `Q5_1` | 8 of 8 | 0.60 |
+| Qwen2.5-1.5B-Instruct Q4_K_M, for comparison | `Q4_K`, `Q6_K` | 8 of 8 | 0.83 |
+
 ### `stories260K.gguf` per-op numerical check vs `llama-eval-callback` R2
 
 Prompt `"Once upon a time"` (`5` tokens, `P=0..4`):

@@ -14,6 +14,7 @@ module ft_model
                      GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16, &
                      GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q5_0, &
                      GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, &
+                     GGML_TYPE_Q3_K, GGML_TYPE_IQ4_XS, GGML_TYPE_IQ4_NL, GGML_TYPE_Q5_1, &
                      ft_ggml_type_name, ft_gguf_inspect, ft_gguf_free, &
                      ft_gguf_inspect_split, ft_gguf_split_free, &
                      ft_gguf_get_string, ft_gguf_get_int64, ft_gguf_get_real64, &
@@ -24,6 +25,7 @@ module ft_model
   use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES, &
                           FT_QK5_0, FT_Q5_0_BYTES
   use ft_kquants_ref, only: FT_QK_K, FT_Q4_K_BYTES, FT_Q5_K_BYTES, FT_Q6_K_BYTES
+  use ft_lowbit_ref, only: FT_Q3_K_BYTES, FT_IQ4_XS_BYTES, FT_IQ4_NL_BYTES, FT_Q5_1_BYTES
   use ft_experts, only: ft_weight_2d_t, ft_expert_part_t, ft_expert_store_t, ft_expert_cache_t, &
                         ft_expert_store_file, ft_expert_store_reset, ft_expert_cache_free
   use ft_deltanet, only: ft_delta_shape_t, ft_delta_work_t, ft_delta_work_init, ft_delta_work_bytes
@@ -1503,7 +1505,7 @@ contains
         return
       end if
       call ft_gguf_read_tensor_bytes_stream(info, stream, tidx, w%raw, status)
-    case (GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q5_0)
+    case (GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q5_0, GGML_TYPE_IQ4_NL, GGML_TYPE_Q5_1)
       if (mod(n0, FT_QK8_0) /= 0) then
         status = ft_status_err(FT_ERR_FORMAT, &
           "quantized tensor inner dim is not a multiple of 32: " // name)
@@ -1514,6 +1516,10 @@ contains
         blk_bytes = int(FT_Q8_0_BYTES, int64)
       case (GGML_TYPE_Q5_0)
         blk_bytes = int(FT_Q5_0_BYTES, int64)
+      case (GGML_TYPE_IQ4_NL)
+        blk_bytes = int(FT_IQ4_NL_BYTES, int64)
+      case (GGML_TYPE_Q5_1)
+        blk_bytes = int(FT_Q5_1_BYTES, int64)
       case default
         blk_bytes = int(FT_Q4_0_BYTES, int64)
       end select
@@ -1523,7 +1529,7 @@ contains
         return
       end if
       call ft_gguf_read_tensor_bytes_stream(info, stream, tidx, w%raw, status)
-    case (GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K)
+    case (GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_Q3_K, GGML_TYPE_IQ4_XS)
       if (mod(n0, FT_QK_K) /= 0) then
         status = ft_status_err(FT_ERR_FORMAT, &
           "K-quant tensor inner dim is not a multiple of 256: " // name)
@@ -1534,6 +1540,10 @@ contains
         blk_bytes = int(FT_Q4_K_BYTES, int64)
       case (GGML_TYPE_Q5_K)
         blk_bytes = int(FT_Q5_K_BYTES, int64)
+      case (GGML_TYPE_Q3_K)
+        blk_bytes = int(FT_Q3_K_BYTES, int64)
+      case (GGML_TYPE_IQ4_XS)
+        blk_bytes = int(FT_IQ4_XS_BYTES, int64)
       case default
         blk_bytes = int(FT_Q6_K_BYTES, int64)
       end select
@@ -1580,7 +1590,7 @@ contains
       slice_bytes = 4_int64 * int(n0, int64) * int(n1, int64)
     case (GGML_TYPE_F16, GGML_TYPE_BF16)
       slice_bytes = 2_int64 * int(n0, int64) * int(n1, int64)
-    case (GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q5_0)
+    case (GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q5_0, GGML_TYPE_IQ4_NL, GGML_TYPE_Q5_1)
       if (mod(n0, FT_QK8_0) /= 0) then
         status = ft_status_err(FT_ERR_FORMAT, "MoE quantized tensor inner dim not multiple of 32: " // name)
         return
@@ -1590,11 +1600,15 @@ contains
         blk_bytes = int(FT_Q8_0_BYTES, int64)
       case (GGML_TYPE_Q5_0)
         blk_bytes = int(FT_Q5_0_BYTES, int64)
+      case (GGML_TYPE_IQ4_NL)
+        blk_bytes = int(FT_IQ4_NL_BYTES, int64)
+      case (GGML_TYPE_Q5_1)
+        blk_bytes = int(FT_Q5_1_BYTES, int64)
       case default
         blk_bytes = int(FT_Q4_0_BYTES, int64)
       end select
       slice_bytes = int(n0 / FT_QK5_0, int64) * blk_bytes * int(n1, int64)
-    case (GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K)
+    case (GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_Q3_K, GGML_TYPE_IQ4_XS)
       if (mod(n0, FT_QK_K) /= 0) then
         status = ft_status_err(FT_ERR_FORMAT, "MoE K-quant tensor inner dim not multiple of 256: " // name)
         return
@@ -1604,6 +1618,10 @@ contains
         blk_bytes = int(FT_Q4_K_BYTES, int64)
       case (GGML_TYPE_Q5_K)
         blk_bytes = int(FT_Q5_K_BYTES, int64)
+      case (GGML_TYPE_Q3_K)
+        blk_bytes = int(FT_Q3_K_BYTES, int64)
+      case (GGML_TYPE_IQ4_XS)
+        blk_bytes = int(FT_IQ4_XS_BYTES, int64)
       case default
         blk_bytes = int(FT_Q6_K_BYTES, int64)
       end select

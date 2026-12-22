@@ -9,7 +9,7 @@ program test_lora
                             ft_gen_synthetic_llama_quant_gguf, ft_gen_synthetic_qwen2_gguf, &
                             ft_gen_synthetic_moe_gguf, ft_fixture_truncate_file
   use ft_gguf, only: GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, &
-                     GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K
+                     GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_Q3_K, GGML_TYPE_IQ4_NL
   implicit none
   character(len=*), parameter :: base = "test_lora_base.tmp.gguf", adapter = "test_lora_adapter.tmp.gguf"
   character(len=*), parameter :: cut = "test_lora_cut.tmp.gguf"
@@ -19,8 +19,9 @@ program test_lora
   type(ft_model_t), allocatable :: subject !! the model refusals are tried on
   character(len=40) :: names(64)           !! the adapter being listed
   integer :: dims(2, 64), m
-  integer(int32), parameter :: gtypes(7) = [GGML_TYPE_F16, GGML_TYPE_BF16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, &
-                                            GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K]
+  integer(int32), parameter :: gtypes(9) = [GGML_TYPE_F16, GGML_TYPE_BF16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, &
+                                            GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, &
+                                            GGML_TYPE_Q3_K, GGML_TYPE_IQ4_NL]
 
   call like_merged("llama", 8, GGML_TYPE_F32, .true.)
   call like_merged("llama", 1, GGML_TYPE_F16, .false.)

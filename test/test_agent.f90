@@ -103,6 +103,15 @@ contains
     if (.not. found .or. tc%name /= "token_count") error stop "FAIL: a call in a thought was taken"
     call ft_parse_tool_call('<think>Maybe <tool_call>{"name":"env_info"}</tool_call></think>42', tc, found)
     if (found) error stop "FAIL: a call that was only a thought was taken"
+    call ft_parse_tool_call('<think>I could send <tool_call>{"name":"env_info"}</tool_call>', tc, found)
+    if (found) error stop "FAIL: a call in an unfinished thought was taken"
+    call ft_parse_tool_call('<think>a</think><think>b <tool_call>{"name":"env_info"}</tool_call></think>42', tc, found)
+    if (found) error stop "FAIL: a call in a second thought was taken"
+    call ft_parse_tool_call('<tool_call>{"name":"token_count","text":"a <think>b</think> c"}</tool_call>', tc, found)
+    if (.not. found) error stop "FAIL: think tags in an argument hid the call"
+    if (tc%arg_text /= "a <think>b</think> c") error stop "FAIL: think tags in an argument changed it"
+    call ft_parse_tool_call('<think>b</think><tool_call>{"name":"token_count","text":"</think>"}', tc, found)
+    if (.not. found .or. tc%arg_text /= "</think>") error stop "FAIL: a call without an end after a thought"
 
     call ft_parse_tool_call( &
       '<tool_call>{"name":"read_file","arguments":{"path":"../secret.txt"}}</tool_call>', tc, found)

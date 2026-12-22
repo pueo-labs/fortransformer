@@ -19,12 +19,13 @@ module ft_kernels_par
   use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, FT_QK4_0, FT_Q4_0_BYTES, &
                           FT_QK5_0, FT_Q5_0_BYTES
   use ft_kquants_ref, only: FT_QK_K, FT_Q4_K_BYTES, FT_Q5_K_BYTES, FT_Q6_K_BYTES, ft_quantize_q8_k_block
+  use ft_lowbit_ref, only: FT_Q3_K_BYTES, FT_IQ4_XS_BYTES, FT_QK4_NL, FT_IQ4_NL_BYTES, FT_Q5_1_BYTES
   use, intrinsic :: iso_fortran_env, only: compiler_options
   implicit none
   private
 
   public :: FT_QT_F16, FT_QT_BF16, FT_QT_Q8_0, FT_QT_Q4_0, FT_QT_Q5_0, &
-            FT_QT_Q4_K, FT_QT_Q5_K, FT_QT_Q6_K, FT_PREFILL_TBLK
+            FT_QT_Q4_K, FT_QT_Q5_K, FT_QT_Q6_K, FT_QT_Q3_K, FT_QT_IQ4_XS, FT_QT_IQ4_NL, FT_QT_Q5_1, FT_PREFILL_TBLK
   public :: ft_f16_bits_to_f32_dc
   public :: ft_matvec_f32_dc, ft_matvec_qkv_f32_dc, ft_matvec_gate_up_f32_dc
   public :: ft_matvec_qkv_q_dc, ft_matvec_gate_up_q_dc
@@ -33,6 +34,7 @@ module ft_kernels_par
   public :: ft_matvec_q4_k_dc, ft_matvec_q5_k_dc, ft_matvec_q6_k_dc
   public :: ft_matmul_f32_dc, ft_matmul_f16_dc, ft_matmul_bf16_dc
   public :: ft_lora_add_dc
+  public :: ft_matvec_lowbit, ft_matmul_lowbit_dc, ft_matmul_smallblock_dc
   public :: ft_matmul_q8_0_dc, ft_matmul_q4_0_dc, ft_matmul_q5_0_dc
   public :: ft_matmul_q4_k_dc, ft_matmul_q5_k_dc, ft_matmul_q6_k_dc, ft_quantize_q8_k_wide
   public :: ft_attention_gqa_f32_dc, ft_attention_gqa_f16kv_dc, &
@@ -52,7 +54,12 @@ module ft_kernels_par
   integer, parameter :: FT_QT_Q4_K = 6
   integer, parameter :: FT_QT_Q5_K = 7
   integer, parameter :: FT_QT_Q6_K = 8
+  integer, parameter :: FT_QT_Q3_K = 9
+  integer, parameter :: FT_QT_IQ4_XS = 10
+  integer, parameter :: FT_QT_IQ4_NL = 11
+  integer, parameter :: FT_QT_Q5_1 = 12
   integer, parameter :: FT_PREFILL_TBLK = 64
+  integer(int8), parameter :: TOP_BIT = -huge(1_int8) - 1_int8
   integer, parameter :: ROW_BLOCK = 4 !! output rows that share one pass over the activations
   ! LLVM fills a whole register with 16-bit products only under this option, and
   ! then one running sum is fastest. Without it, or on Arm, four sums are. The
@@ -1825,8 +1832,251 @@ contains
         sumf = sumf + (d_w * d_a) * real(aux, real32)
       end do
       res = sumf
+
+    case (FT_QT_Q3_K, FT_QT_IQ4_XS)
+      res = lowbit_row_dot(qtype, w_raw, j, n_in, is_le, act_qk_sc, act_qk_q)
+
+    case (FT_QT_IQ4_NL, FT_QT_Q5_1)
+      res = lowbit_row_dot(qtype, w_raw, j, n_in, is_le, act_q8_sc, act_q8_q)
     end select
   end function row_dot_quant_any
+
+  !> One row of a Q3_K, IQ4_XS, IQ4_NL or Q5_1 matrix times the activations, which
+  !> are Q8_K for the first two and Q8_0 for the others.
+  pure real(real32) function lowbit_row_dot(qtype, w_raw, j, n_in, is_le, act_sc, act_q) result(res)
+    integer, intent(in) :: qtype, j, n_in
+    integer(int8), contiguous, intent(in) :: w_raw(:), act_q(:)
+    logical, intent(in) :: is_le
+    real(real32), contiguous, intent(in) :: act_sc(:)
+    integer(int16) :: coeff(FT_QK_K), val(FT_QK4_NL)
+    integer(int32) :: s, total
+    integer(int64) :: off
+    real(real32) :: d_w, m_w
+    integer :: b
+
+    res = 0.0_real32
+    if (qtype == FT_QT_IQ4_NL .or. qtype == FT_QT_Q5_1) then
+      off = int(j - 1, int64) * int(n_in / FT_QK4_NL, int64) * lowbit_bytes(qtype) + 1_int64
+      do b = 0, n_in / FT_QK4_NL - 1
+        call small_unpack(qtype, w_raw, off, is_le, d_w, m_w, val)
+        call small_dot(val, act_q(b * FT_QK4_NL + 1:(b + 1) * FT_QK4_NL), s, total)
+        res = res + small_term(qtype, d_w, m_w, act_sc(b + 1), s, total)
+        off = off + lowbit_bytes(qtype)
+      end do
+      return
+    end if
+
+    off = int(j - 1, int64) * int(n_in / FT_QK_K, int64) * lowbit_bytes(qtype) + 1_int64
+    do b = 0, n_in / FT_QK_K - 1
+      call lowbit_unpack(qtype, w_raw, off, is_le, d_w, coeff)
+      s = block_dot(coeff, act_q(b * FT_QK_K + 1:(b + 1) * FT_QK_K))
+      res = res + (d_w * act_sc(b + 1)) * real(s, real32)
+      off = off + lowbit_bytes(qtype)
+    end do
+  end function lowbit_row_dot
+
+  !> Bytes of one block.
+  pure integer(int64) function lowbit_bytes(qtype) result(n)
+    integer, intent(in) :: qtype
+
+    select case (qtype)
+    case (FT_QT_Q3_K); n = int(FT_Q3_K_BYTES, int64)
+    case (FT_QT_IQ4_XS); n = int(FT_IQ4_XS_BYTES, int64)
+    case (FT_QT_IQ4_NL); n = int(FT_IQ4_NL_BYTES, int64)
+    case default; n = int(FT_Q5_1_BYTES, int64)
+    end select
+  end function lowbit_bytes
+
+  !> Factor, offset and 32 values of the IQ4_NL or Q5_1 block at byte off.
+  pure subroutine small_unpack(qtype, w_raw, off, is_le, d_w, m_w, val)
+    integer, intent(in) :: qtype
+    integer(int8), contiguous, intent(in) :: w_raw(:)
+    integer(int64), intent(in) :: off
+    logical, intent(in) :: is_le
+    real(real32), intent(out) :: d_w, m_w
+    integer(int16), intent(out) :: val(FT_QK4_NL)
+    integer(int64) :: high
+    integer(int16) :: code
+    integer :: l
+
+    d_w = f16_decode_bytes_dc(w_raw, off, is_le)
+    m_w = 0.0_real32
+    if (qtype == FT_QT_IQ4_NL) then
+      do l = 1, 16
+        val(l) = iq4_value(w_raw(off + 1_int64 + int(l, int64)), 1_int8, 2_int8, 4_int8, 8_int8)
+        val(l + 16) = iq4_value(w_raw(off + 1_int64 + int(l, int64)), 16_int8, 32_int8, 64_int8, TOP_BIT)
+      end do
+      return
+    end if
+    m_w = f16_decode_bytes_dc(w_raw, off + 2_int64, is_le)
+    high = decode_u32_dc(w_raw, off + 4_int64, is_le)
+    do l = 1, 16
+      code = w_raw(off + 7_int64 + int(l, int64))
+      val(l) = iand(code, 15_int16) + merge(16_int16, 0_int16, btest(high, l - 1))
+      val(l + 16) = iand(code, 240_int16) / 16_int16 + merge(16_int16, 0_int16, btest(high, l + 15))
+    end do
+  end subroutine small_unpack
+
+  !> Sum of val * act, and of act alone for the offset of Q5_1.
+  pure subroutine small_dot(val, act, s, total)
+    integer(int16), intent(in) :: val(FT_QK4_NL)
+    integer(int8), intent(in) :: act(FT_QK4_NL)
+    integer(int32), intent(out) :: s, total
+    integer :: l
+
+    s = 0_int32
+    total = 0_int32
+    do l = 1, FT_QK4_NL
+      s = s + int(val(l), int32) * int(act(l), int32)
+      total = total + int(act(l), int32)
+    end do
+  end subroutine small_dot
+
+  !> What one block adds to the row. llama.cpp rounds the product of the
+  !> activation scale and the sum to 16 bits before it applies the offset.
+  pure real(real32) function small_term(qtype, d_w, m_w, d_a, s, total) result(t)
+    integer, intent(in) :: qtype
+    real(real32), intent(in) :: d_w, m_w, d_a
+    integer(int32), intent(in) :: s, total
+
+    t = (d_a * d_w) * real(s, real32)
+    if (qtype == FT_QT_Q5_1) t = t + m_w * (d_a * real(total, real32))
+  end function small_term
+
+  !> The factor and the weight coefficients, group scale times value, of the
+  !> superblock at byte off.
+  pure subroutine lowbit_unpack(qtype, w_raw, off, is_le, d_w, coeff)
+    integer, intent(in) :: qtype
+    integer(int8), contiguous, intent(in) :: w_raw(:)
+    integer(int64), intent(in) :: off
+    logical, intent(in) :: is_le
+    real(real32), intent(out) :: d_w
+    integer(int16), intent(out) :: coeff(FT_QK_K)
+
+    if (qtype == FT_QT_Q3_K) then
+      d_w = f16_decode_bytes_dc(w_raw, off + 108_int64, is_le)
+      call q3_k_unpack(w_raw(off:off + 107_int64), coeff)
+    else
+      d_w = f16_decode_bytes_dc(w_raw, off, is_le)
+      call iq4_xs_unpack(w_raw(off + 2_int64:off + 135_int64), is_le, coeff)
+    end if
+  end subroutine lowbit_unpack
+
+  !> At most 32 * 4. The high bits come first, then the low pairs, then 16
+  !> six-bit scales.
+  pure subroutine q3_k_unpack(w, coeff)
+    integer(int8), intent(in) :: w(0:107)
+    integer(int16), intent(out) :: coeff(0:15, 0:7, 0:1)
+    integer(int16) :: sc(0:3, 0:3), low, next, high, code, bit, bit0, s0, s2, s4, s6
+    integer :: half, i, l
+
+    do i = 0, 3
+      low = w(96 + i)
+      next = w(100 + i)
+      high = w(104 + i)
+      sc(i, 0) = ior(iand(low, 15_int16), iand(high, 3_int16) * 16_int16) - 32_int16
+      sc(i, 1) = ior(iand(next, 15_int16), iand(high, 12_int16) * 4_int16) - 32_int16
+      sc(i, 2) = ior(iand(low, 240_int16) / 16_int16, iand(high, 48_int16)) - 32_int16
+      sc(i, 3) = ior(iand(next, 240_int16) / 16_int16, iand(high, 192_int16) / 4_int16) - 32_int16
+    end do
+    bit0 = 1_int16
+    do half = 0, 1
+      do i = 0, 1
+        s0 = sc(i, 2 * half)
+        s2 = sc(i + 2, 2 * half)
+        s4 = sc(i, 2 * half + 1)
+        s6 = sc(i + 2, 2 * half + 1)
+        do l = 0, 15
+          code = w(32 + 32 * half + 16 * i + l)
+          bit = w(16 * i + l)
+          coeff(l, i, half) = s0 * (iand(code, 3_int16) - &
+            merge(0_int16, 4_int16, iand(bit, bit0) /= 0_int16))
+          coeff(l, i + 2, half) = s2 * (iand(code, 12_int16) / 4_int16 - &
+            merge(0_int16, 4_int16, iand(bit, 2_int16 * bit0) /= 0_int16))
+          coeff(l, i + 4, half) = s4 * (iand(code, 48_int16) / 16_int16 - &
+            merge(0_int16, 4_int16, iand(bit, 4_int16 * bit0) /= 0_int16))
+          coeff(l, i + 6, half) = s6 * (iand(code, 192_int16) / 64_int16 - &
+            merge(0_int16, 4_int16, iand(bit, 8_int16 * bit0) /= 0_int16))
+        end do
+      end do
+      bit0 = 16_int16
+    end do
+  end subroutine q3_k_unpack
+
+  !> The table value of a four-bit code as a tree of selections, one level for
+  !> each bit. m0 to m3 pick the bits of the byte, so that no shift is needed.
+  !> Compilers turn this into vector blends, and a table lookup into single loads.
+  pure integer(int8) function iq4_value(pair, m0, m1, m2, m3) result(v)
+    integer(int8), intent(in) :: pair, m0, m1, m2, m3
+    integer(int8) :: a, b, c, d
+
+    a = merge(merge(-65_int8, -83_int8, iand(pair, m0) /= 0_int8), &
+              merge(-104_int8, -127_int8, iand(pair, m0) /= 0_int8), iand(pair, m1) /= 0_int8)
+    b = merge(merge(-10_int8, -22_int8, iand(pair, m0) /= 0_int8), &
+              merge(-35_int8, -49_int8, iand(pair, m0) /= 0_int8), iand(pair, m1) /= 0_int8)
+    c = merge(merge(38_int8, 25_int8, iand(pair, m0) /= 0_int8), &
+              merge(13_int8, 1_int8, iand(pair, m0) /= 0_int8), iand(pair, m1) /= 0_int8)
+    d = merge(merge(113_int8, 89_int8, iand(pair, m0) /= 0_int8), &
+              merge(69_int8, 53_int8, iand(pair, m0) /= 0_int8), iand(pair, m1) /= 0_int8)
+    v = merge(merge(d, c, iand(pair, m2) /= 0_int8), merge(b, a, iand(pair, m2) /= 0_int8), iand(pair, m3) /= 0_int8)
+  end function iq4_value
+
+  !> At most 32 * 127. w starts at the two bytes with the high bits of the
+  !> scales, a 16-bit number in the file's byte order.
+  pure subroutine iq4_xs_unpack(w, is_le, coeff)
+    integer(int8), intent(in) :: w(0:133)
+    logical, intent(in) :: is_le
+    integer(int16), intent(out) :: coeff(0:31, 0:7)
+    integer(int16) :: sc(0:7), high, low, next, code, scale
+    integer(int8) :: first(0:127), second(0:127)
+    integer :: half, g, l
+
+    do half = 0, 1
+      high = w(merge(half, 1 - half, is_le))
+      low = w(2 + 2 * half)
+      next = w(3 + 2 * half)
+      sc(4 * half) = ior(iand(low, 15_int16), iand(high, 3_int16) * 16_int16) - 32_int16
+      sc(4 * half + 1) = ior(iand(low, 240_int16) / 16_int16, iand(high, 12_int16) * 4_int16) - 32_int16
+      sc(4 * half + 2) = ior(iand(next, 15_int16), iand(high, 48_int16)) - 32_int16
+      sc(4 * half + 3) = ior(iand(next, 240_int16) / 16_int16, iand(high, 192_int16) / 4_int16) - 32_int16
+    end do
+    do l = 0, 127
+      first(l) = iq4_value(w(6 + l), 1_int8, 2_int8, 4_int8, 8_int8)
+      second(l) = iq4_value(w(6 + l), 16_int8, 32_int8, 64_int8, TOP_BIT)
+    end do
+    do g = 0, 7
+      scale = sc(g)
+      do l = 0, 15
+        code = first(16 * g + l)
+        coeff(l, g) = scale * code
+      end do
+      do l = 0, 15
+        code = second(16 * g + l)
+        coeff(l + 16, g) = scale * code
+      end do
+    end do
+  end subroutine iq4_xs_unpack
+
+  !> y = W x for one token and any of these types, on one core or on all.
+  !> The results are the same bits.
+  pure subroutine ft_matvec_lowbit(y, qtype, w_raw, n_in, n_out, is_le, act_sc, act_q, use_par)
+    real(real32), contiguous, intent(out) :: y(:)
+    integer, intent(in) :: qtype, n_in, n_out
+    integer(int8), contiguous, intent(in) :: w_raw(:), act_q(:)
+    logical, intent(in) :: is_le, use_par
+    real(real32), contiguous, intent(in) :: act_sc(:)
+    integer :: j
+
+    if (use_par) then
+      do concurrent (j = 1:n_out) default(none) shared(y, qtype, w_raw, n_in, is_le, act_sc, act_q)
+        y(j) = lowbit_row_dot(qtype, w_raw, j, n_in, is_le, act_sc, act_q)
+      end do
+    else
+      do j = 1, n_out
+        y(j) = lowbit_row_dot(qtype, w_raw, j, n_in, is_le, act_sc, act_q)
+      end do
+    end if
+  end subroutine ft_matvec_lowbit
 
   !> Single-barrier fused quantized Q, K, V matvec (supports homogeneous or mixed
   !> F16/BF16/Q8_0/Q4_0/Q5_0/Q4_K/Q5_K/Q6_K weights; T0 bit-identical to separate calls).
@@ -2569,6 +2819,96 @@ contains
       end do
     end do
   end subroutine ft_matmul_q6_k_dc
+
+  !> The batched kernel for Q3_K and IQ4_XS. Each superblock is unpacked once for
+  !> all tokens, as for Q6_K.
+  pure subroutine ft_matmul_lowbit_dc(y, qtype, w_raw, n_in, n_out, is_le, act_sc, act_q, nb)
+    real(real32), contiguous, intent(out) :: y(:, :)
+    integer(int8), contiguous, intent(in) :: w_raw(:)
+    integer(int16), contiguous, intent(in) :: act_q(:, :)
+    real(real32), contiguous, intent(in) :: act_sc(:, :)
+    integer, intent(in) :: qtype, n_in, n_out, nb
+    logical, intent(in) :: is_le
+    integer :: n_sb, jb, r, rows, b, i, t, t0, t1, group
+    integer(int64) :: row_bytes, off
+    real(real32) :: sumf(FT_PREFILL_TBLK, ROW_BLOCK), d_w
+    integer(int16) :: coeff(FT_QK_K)
+    integer(int32) :: acc(FT_PREFILL_TBLK)
+    real(real32) :: scale_t(padded(nb), 0:n_in / FT_QK_K - 1)
+
+    n_sb = n_in / FT_QK_K
+    row_bytes = int(n_sb, int64) * lowbit_bytes(qtype)
+    group = tile_group(n_in, nb)
+    call by_token(act_sc, scale_t, nb)
+
+    do t0 = 1, nb, group
+      t1 = min(nb, t0 + group - 1)
+      do concurrent (jb = 0:(n_out - 1) / ROW_BLOCK) default(none) &
+          shared(y, qtype, w_raw, act_q, scale_t, n_sb, n_out, row_bytes, is_le, t0, t1) &
+          local(off, sumf, d_w, coeff, acc, b, i, t, r, rows)
+        rows = min(ROW_BLOCK, n_out - jb * ROW_BLOCK)
+        do r = 1, rows
+          do t = 1, padded(t1)
+            sumf(t, r) = 0.0_real32
+            acc(t) = 0_int32
+          end do
+        end do
+        do b = 0, n_sb - 1
+          do r = 1, rows
+            off = int(jb * ROW_BLOCK + r - 1, int64) * row_bytes + int(b, int64) * lowbit_bytes(qtype) + 1_int64
+            call lowbit_unpack(qtype, w_raw, off, is_le, d_w, coeff)
+            call tile_dots(coeff, act_q, b * FT_QK_K, t0, t1, acc)
+            if (t0 == t1) then
+              sumf(t0, r) = sumf(t0, r) + (d_w * scale_t(t0, b)) * real(acc(t0), real32)
+              cycle
+            end if
+            do t = t0, t1, TOKEN_LANES
+              do i = t, t + TOKEN_LANES - 1
+                sumf(i, r) = sumf(i, r) + (d_w * scale_t(i, b)) * real(acc(i), real32)
+              end do
+            end do
+          end do
+        end do
+        do r = 1, rows
+          do t = t0, t1
+            y(jb * ROW_BLOCK + r, t) = sumf(t, r)
+          end do
+        end do
+      end do
+    end do
+  end subroutine ft_matmul_lowbit_dc
+
+  !> The batched kernel for IQ4_NL and Q5_1, with the bits of ft_matvec_lowbit.
+  pure subroutine ft_matmul_smallblock_dc(y, qtype, w_raw, n_in, n_out, is_le, act_sc, act_q, nb)
+    real(real32), contiguous, intent(out) :: y(:, :)
+    integer, intent(in) :: qtype, n_in, n_out, nb
+    integer(int8), contiguous, intent(in) :: w_raw(:), act_q(:, :)
+    logical, intent(in) :: is_le
+    real(real32), contiguous, intent(in) :: act_sc(:, :)
+    integer(int16) :: val(FT_QK4_NL)
+    integer(int32) :: s, total
+    integer(int64) :: off
+    real(real32) :: sumf(FT_PREFILL_TBLK), d_w, m_w
+    integer :: j, b, t
+
+    do concurrent (j = 1:n_out) default(none) &
+        shared(y, qtype, w_raw, n_in, is_le, act_sc, act_q, nb) &
+        local(val, s, total, off, sumf, d_w, m_w, b, t)
+      off = int(j - 1, int64) * int(n_in / FT_QK4_NL, int64) * lowbit_bytes(qtype) + 1_int64
+      sumf(1:nb) = 0.0_real32
+      do b = 0, n_in / FT_QK4_NL - 1
+        call small_unpack(qtype, w_raw, off, is_le, d_w, m_w, val)
+        do t = 1, nb
+          call small_dot(val, act_q(b * FT_QK4_NL + 1:(b + 1) * FT_QK4_NL, t), s, total)
+          sumf(t) = sumf(t) + small_term(qtype, d_w, m_w, act_sc(b + 1, t), s, total)
+        end do
+        off = off + lowbit_bytes(qtype)
+      end do
+      do t = 1, nb
+        y(j, t) = sumf(t)
+      end do
+    end do
+  end subroutine ft_matmul_smallblock_dc
 
   ! ============================================================================
   ! Wave 15: L1-Hot Operator Fusion (RMSNorm+Quant, RoPE+KV-Store)

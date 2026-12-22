@@ -350,6 +350,7 @@ contains
     call check(ft_chat_drop_reasoning("<think></think>") == "", "nothing after the thought")
     call check(ft_chat_drop_reasoning("Write </think> to end it") == "Write </think> to end it", "no thought, no change")
     call check(ft_chat_drop_reasoning("") == "", "empty reply")
+    call check(ft_chat_drop_reasoning("<think>The tag </think> ends it. So</think>4") == "4", "a thought that names its end")
   end subroutine thinking
 
   integer function think_of(template) result(think)

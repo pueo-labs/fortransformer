@@ -348,6 +348,24 @@ so no gain is claimed there. With
 gfortran on one thread, Q4_K prompt kernels were 1.4 to 1.8 times as fast from
 15 tokens up, and Q6_K did not change.
 
+### Small weight types
+
+Wave 61 added `Q3_K`, `IQ4_XS`, `IQ4_NL` and `Q5_1`. The same model in three files, one core, gfortran 16.2 with
+AVX2, a prompt of 70 tokens and 32 new ones, middle of three runs:
+
+| Llama-3.2-1B-Instruct | File | Prompt tokens/s | New tokens/s |
+|---|---:|---:|---:|
+| Q4_K_M | 808 MB | 24.7 | 5.7 |
+| IQ4_XS | 743 MB | 26.7 | 3.8 |
+| Q3_K_L | 733 MB | 25.0 | 4.6 |
+
+The smaller files save memory and do not make generation faster on one core, because their codes take more work to
+unpack. Prefer Q4_K_M if it fits. IQ4 codes stand for 16 uneven values. A table lookup for each code gave 0.9 new
+tokens/s, because compilers cannot turn it into whole registers. A tree of selections, one for each bit, gives the same
+values at 3.8.
+
+`Q2_K`, `Q4_1` and the types below four bits whose names start with `IQ` are still refused.
+
 ### Threaded downloads
 
 From 1.6.0 each release also has a `-threads` file for every system, built with
