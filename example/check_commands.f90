@@ -12,8 +12,8 @@ program check_commands
   implicit none
   character(len=*), parameter :: LF = new_line("a"), Q = '"'
   character(len=*), parameter :: M = " cmd-model.gguf ", C = " cmd-chat.gguf "
-  character(len=*), parameter :: FILES(12) = [character(len=16) :: "cmd-model.gguf", "cmd-chat.gguf", &
-    "cmd-text.txt", "cmd-suite.tsv", "cmd-schema.json", "cmd-code.f90", "cmd-receipt.txt", &
+  character(len=*), parameter :: FILES(13) = [character(len=16) :: "cmd-model.gguf", "cmd-chat.gguf", &
+    "cmd-text.txt", "cmd-suite.tsv", "cmd-schema.json", "cmd-list.json", "cmd-code.f90", "cmd-receipt.txt", &
     "cmd-trace.md", "cmd-in.txt", "cmd-out.txt", "cmd-err.txt", "cmd-file.sig"]
   character(len=:), allocatable :: program_path, covered, key, first
   type(ft_status_t) :: st
@@ -39,6 +39,8 @@ program check_commands
   call put("cmd-suite.tsv", "one"//achar(9)//"he"//achar(9)//"he"//LF)
   call put("cmd-schema.json", '{"type":"object","properties":{"state":{"type":"string",'// &
                               '"enum":["on","off"]}},"required":["state"]}')
+  call put("cmd-list.json", '{"type":"object","properties":{"bits":{"type":"array",'// &
+                            '"minItems":2,"maxItems":2,"items":{"type":"integer","enum":[7]}}}}')
   call put("cmd-code.f90", "module alpha"//LF//"use beta"//LF//"end module alpha"//LF)
 
   ! Generate
@@ -46,6 +48,9 @@ program check_commands
   call check("ask --raw --json -n 2"//M//"he", 0, '"continuation":')
   call check("ask --raw --schema cmd-schema.json"//M//"he", 0, '{"state": "o')
   call check("ask --raw --namelist --schema cmd-schema.json"//M//"he", 0, "&result state = 'o")
+  call check("ask --raw --schema cmd-list.json"//M//"he", 0, '{"bits": [7, 7]}')
+  call check("ask --raw --namelist --schema cmd-list.json"//M//"he", 0, &
+             "&result bits(1) = 7, bits(2) = 7, bits_count = 2 /")
   call check("ask --raw --choices on,off --json"//M//"he", 0, '"prob":')
   call check("chat --plain -n 2"//M, 1, "cannot answer in chat", input="hello"//LF)
   call check("ask"//M, 2, "needs a prompt")

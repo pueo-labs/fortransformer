@@ -22,6 +22,8 @@ program test_schema
   call integers_are_exact()
   call strings_are_exact()
   call choices_are_exact()
+  call lists_are_exact()
+  call lists_read_back()
   call numbers_by_case()
   call layouts()
   call refusals()
@@ -536,6 +538,280 @@ contains
     call same_language(schema, lines, "", "namelist choices")
   end subroutine choices_are_exact
 
+  !> Lists of numbers, words, objects and objects that hold lists, against
+  !> every output that separate code can build.
+  subroutine lists_are_exact()
+    character(len=*), parameter :: number = '{"type":"integer","enum":[1,12]}', flag = '{"type":"boolean"}'
+    character(len=*), parameter :: pair = '{"type":"object","properties":{"k":' // number // ',"on":' // flag // '}}'
+    character(len=*), parameter :: nest = '{"type":"object","properties":{"k":' // number // &
+      ',"t":{"type":"array","maxItems":2,"items":' // flag // '}}}'
+    character(len=*), parameter :: range = '{"type":"integer","minimum":-1,"maximum":10}'
+    type(line_t), allocatable :: item(:), inner(:), lists(:)
+    character(len=*), parameter :: list = '"t":{"type":"array","maxItems":2,"items":{"type":"boolean"},"minItems":'
+    character(len=*), parameter :: object = '{"type":"object","properties":{'
+    character(len=140), parameter :: first(3) = [character(len=140) :: object // list, object // list, &
+                                                 object // '"o":' // object // list]
+    character(len=60), parameter :: rest(3) = [character(len=60) :: "}}}", '},"k":{"type":"integer","enum":[1]}}}', "}}}}}"]
+    character(len=20), parameter :: open_mark(3) = [character(len=20) :: '{"t":', '{"t":', '{"o": {"t":']
+    character(len=20), parameter :: close_mark(3) = [character(len=20) :: "}", ', "k": 1}', "}}"]
+    character(len=3), parameter :: where(3) = [character(len=3) :: "t", "t", "o%t"]
+    integer :: least, i, m
+
+    do least = 0, 3
+      call one_list(number, [line_t("1"), line_t("12")], [line_t("a(#) = 1"), line_t("a(#) = 12")], least, 3)
+      call one_list(flag, [line_t("true"), line_t("false")], &
+                    [line_t("a(#) = .true."), line_t("a(#) = .false.")], least, 3)
+    end do
+    allocate (item(12), inner(12))
+    do i = 1, 12
+      item(i)%s = decimal(int(i - 2, int64))
+      inner(i)%s = "a(#) = " // decimal(int(i - 2, int64))
+    end do
+    call one_list(range, item, inner, 0, 2)
+    deallocate (item, inner)
+
+    allocate (item(4), inner(4))
+    do i = 1, 4
+      item(i)%s = '{"k": ' // trim(merge("1 ", "12", i < 3)) // ', "on": ' // trim(merge("true ", "false", mod(i, 2) == 0)) // '}'
+      inner(i)%s = 'a(#)%k = ' // trim(merge("1 ", "12", i < 3)) // ', a(#)%on = ' // &
+                   trim(merge(".true. ", ".false.", mod(i, 2) == 0))
+    end do
+    call one_list(pair, item, inner, 0, 3)
+    call one_list(pair, item, inner, 2, 2)
+    deallocate (item, inner)
+
+    ! Seven inner lists for each of two numbers.
+    allocate (item(14), inner(14))
+    call all_lists([line_t("true"), line_t("false")], 0, 2, "", lists)
+    call check(size(lists) == 7, "inner list count")
+    do i = 1, 7
+      item(i)%s = '{"k": 1, "t": ' // lists(i)%s // '}'
+      item(i + 7)%s = '{"k": 12, "t": ' // lists(i)%s // '}'
+    end do
+    call all_lists([line_t("a(@)%t(#) = .true."), line_t("a(@)%t(#) = .false.")], 0, 2, "a(@)%t", lists)
+    do i = 1, 7
+      inner(i)%s = 'a(#)%k = 1, ' // swap(lists(i)%s, "@", "#")
+      inner(i + 7)%s = 'a(#)%k = 12, ' // swap(lists(i)%s, "@", "#")
+    end do
+    call one_list(nest, item, inner, 0, 2)
+    deallocate (item, inner)
+
+    ! The first thing in an item is a list, alone, before a field or one level
+    ! down. Whether the outer list goes on is then decided inside a name.
+    do m = 1, 3
+      do least = 0, 1
+        call all_lists([line_t("true"), line_t("false")], least, 2, "", lists)
+        allocate (item(size(lists)), inner(size(lists)))
+        do i = 1, size(lists)
+          item(i)%s = trim(open_mark(m)) // ' ' // lists(i)%s // trim(close_mark(m))
+        end do
+        call all_lists([line_t("a(@)%" // trim(where(m)) // "(#) = .true."), &
+                        line_t("a(@)%" // trim(where(m)) // "(#) = .false.")], least, 2, "a(@)%" // trim(where(m)), lists)
+        do i = 1, size(lists)
+          inner(i)%s = swap(lists(i)%s, "@", "#")
+          if (m == 2) inner(i)%s = inner(i)%s // ", a(#)%k = 1"
+        end do
+        call one_list(trim(first(m)) // decimal(int(least, int64)) // trim(rest(m)), item, inner, 0, 2)
+        call one_list(trim(first(m)) // decimal(int(least, int64)) // trim(rest(m)), item, inner, 1, 2)
+        deallocate (item, inner)
+      end do
+    end do
+  end subroutine lists_are_exact
+
+  !> The list stands alone, first, last and between two other fields.
+  subroutine one_list(items, json, name_list, least, most)
+    character(len=*), intent(in) :: items
+    type(line_t), intent(in) :: json(:), name_list(:)
+    integer, intent(in) :: least, most
+    character(len=:), allocatable :: body, text
+    type(ft_schema_t) :: schema
+    type(line_t), allocatable :: lists(:), lines(:)
+    integer :: i, before, after
+
+    body = '"a":{"type":"array","minItems":' // decimal(int(least, int64)) // ',"maxItems":' // &
+           decimal(int(most, int64)) // ',"items":' // items // '}'
+    do before = 0, 1
+      do after = 0, 1
+        text = '{"type":"object","properties":{'
+        if (before == 1) text = text // '"p":{"type":"integer","enum":[5]},'
+        text = text // body
+        if (after == 1) text = text // ',"t":{"type":"integer","enum":[6]}'
+        text = text // '}}'
+        call all_lists(json, least, most, "", lists)
+        allocate (lines(size(lists)))
+        do i = 1, size(lists)
+          lines(i)%s = '{' // repeat('"p": 5, ', before) // '"a": ' // lists(i)%s // repeat(', "t": 6', after) // '}'
+        end do
+        call compile(text, schema, .false.)
+        call same_language(schema, lines, "", "JSON list of " // items)
+        call all_lists(name_list, least, most, "a", lists)
+        do i = 1, size(lists)
+          lines(i)%s = '&result ' // repeat('p = 5, ', before) // lists(i)%s // repeat(', t = 6', after) // ' /'
+        end do
+        call compile(text, schema, .true.)
+        call same_language(schema, lines, "", "namelist list of " // items)
+        deallocate (lines)
+      end do
+    end do
+  end subroutine one_list
+
+  !> Every list of least to most items. In an item, # stands for its index.
+  !> A blank path means JSON.
+  subroutine all_lists(item, least, most, path, lists)
+    type(line_t), intent(in) :: item(:)
+    integer, intent(in) :: least, most
+    character(len=*), intent(in) :: path
+    type(line_t), allocatable, intent(out) :: lists(:)
+    integer :: n, code, rest, i, total
+    character(len=:), allocatable :: s
+
+    total = 0
+    do n = least, most
+      total = total + size(item)**n
+    end do
+    allocate (lists(total))
+    total = 0
+    do n = least, most
+      do code = 0, size(item)**n - 1
+        rest = code
+        s = ""
+        do i = 1, n
+          if (i > 1) s = s // ", "
+          s = s // swap(item(mod(rest, size(item)) + 1)%s, "#", decimal(int(i, int64)))
+          rest = rest / size(item)
+        end do
+        if (len(path) == 0) then
+          s = "[" // s // "]"
+        else
+          if (n > 0) s = s // ", "
+          s = s // path // "_count = " // decimal(int(n, int64))
+        end if
+        total = total + 1
+        lists(total)%s = s
+      end do
+    end do
+  end subroutine all_lists
+
+  function swap(s, mark, new) result(out)
+    character(len=*), intent(in) :: s, new
+    character(len=1), intent(in) :: mark
+    character(len=:), allocatable :: out
+    integer :: i
+    out = ""
+    do i = 1, len(s)
+      if (s(i:i) == mark) then
+        out = out // new
+      else
+        out = out // s(i:i)
+      end if
+    end do
+  end function swap
+
+  !> The compiler reads each list into an array and its length into a variable.
+  !> The text rebuilt from those variables must be the text that was read. The
+  !> names after the lists begin like a logical and like an infinity.
+  subroutine lists_read_back()
+    character(len=*), parameter :: text = '{"type":"object","title":"lists","properties":{' // &
+      '"flags":{"type":"array","maxItems":3,"items":{"type":"boolean"}},"t":{"type":"integer","minimum":0,"maximum":9},' // &
+      '"x":{"type":"array","maxItems":3,"items":{"type":"number"}},"inf":{"type":"integer","minimum":0,"maximum":9},' // &
+      '"tags":{"type":"array","minItems":1,"maxItems":4,"items":{"type":"string","enum":["a","it''s","b, c"]}},' // &
+      '"found":{"type":"array","maxItems":3,"items":{"type":"object","properties":{' // &
+      '"line":{"type":"integer","minimum":1,"maximum":999},"why":{"type":"array","maxItems":2,"items":{"type":"integer"}}}}},' // &
+      '"rows":{"type":"array","maxItems":3,"items":{"type":"object","properties":{"v":{"type":"array","maxItems":2,' // &
+      '"items":{"type":"integer","minimum":0,"maximum":99}}}}}}}'
+    type :: found_t
+      integer :: line = 0
+      integer :: why(2) = 0
+      integer :: why_count = -1
+    end type found_t
+    type :: row_t
+      integer :: v(2) = 0
+      integer :: v_count = -1
+    end type row_t
+    type(ft_schema_t) :: schema, json
+    type(ft_rng_t) :: rng
+    character(len=:), allocatable :: out, again
+    character(len=4) :: tags(4)
+    logical :: flags(3)
+    real(real64) :: x(3), value
+    integer :: flags_count, x_count, tags_count, found_count, t, inf, u, ios, i, j, k, p
+    type(found_t) :: found(3)
+    type(row_t) :: rows(3)
+    integer :: rows_count, most_rows
+    namelist /lists/ flags, flags_count, t, x, x_count, inf, tags, tags_count, found, found_count, rows, rows_count
+
+    call compile(text, schema, .true.)
+    call compile(text, json, .false.)
+    call ft_rng_seed(rng, 11_int64)
+    most_rows = 0
+    do i = 1, 500
+      call random_output(json, rng, out)
+      call check(parses(out), "random JSON lists parse: " // out)
+      call random_output(schema, rng, out)
+      open (newunit=u, file=nml, access="stream", form="unformatted", status="replace")
+      write (u) out // LF
+      close (u)
+      flags_count = -1
+      x_count = -1
+      tags_count = -1
+      found_count = -1
+      found = found_t()
+      rows_count = -1
+      rows = row_t()
+      open (newunit=u, file=nml, status="old", action="read")
+      read (u, nml=lists, iostat=ios)
+      close (u, status="delete")
+      call check(ios == 0, "lists read: " // out)
+      if (ios /= 0) cycle
+      if (min(flags_count, x_count, tags_count, found_count, rows_count) < 0 .or. &
+          max(flags_count, x_count, found_count, rows_count) > 3 &
+          .or. tags_count > 4) then
+        call check(.false., "list lengths: " // out)
+        cycle
+      end if
+      again = "&lists "
+      do j = 1, flags_count
+        again = again // "flags(" // decimal(int(j, int64)) // ") = " // trim(merge(".true. ", ".false.", flags(j))) // ", "
+      end do
+      again = again // "flags_count = " // decimal(int(flags_count, int64)) // ", t = " // decimal(int(t, int64)) // ", "
+      do j = 1, x_count
+        ! Many texts give one real, so copy the text and compare its value.
+        p = len(again) + len("x(1) = ") + 1
+        k = p + index(out(p:), ",") - 2
+        read (out(p:k), *, iostat=ios) value
+        call check(ios == 0 .and. abs(value - x(j)) <= 0.0_real64, "real in a list: " // out)
+        again = again // "x(" // decimal(int(j, int64)) // ") = " // out(p:k) // ", "
+      end do
+      again = again // "x_count = " // decimal(int(x_count, int64)) // ", inf = " // decimal(int(inf, int64)) // ", "
+      do j = 1, tags_count
+        again = again // "tags(" // decimal(int(j, int64)) // ") = '" // doubled(trim(tags(j))) // "', "
+      end do
+      again = again // "tags_count = " // decimal(int(tags_count, int64)) // ", "
+      do j = 1, found_count
+        again = again // "found(" // decimal(int(j, int64)) // ")%line = " // decimal(int(found(j)%line, int64)) // ", "
+        do k = 1, found(j)%why_count
+          again = again // "found(" // decimal(int(j, int64)) // ")%why(" // decimal(int(k, int64)) // ") = " // &
+                  decimal(int(found(j)%why(k), int64)) // ", "
+        end do
+        again = again // "found(" // decimal(int(j, int64)) // ")%why_count = " // &
+                decimal(int(found(j)%why_count, int64)) // ", "
+      end do
+      again = again // "found_count = " // decimal(int(found_count, int64)) // ", "
+      most_rows = max(most_rows, rows_count)
+      do j = 1, rows_count
+        do k = 1, rows(j)%v_count
+          again = again // "rows(" // decimal(int(j, int64)) // ")%v(" // decimal(int(k, int64)) // ") = " // &
+                  decimal(int(rows(j)%v(k), int64)) // ", "
+        end do
+        again = again // "rows(" // decimal(int(j, int64)) // ")%v_count = " // &
+                decimal(int(rows(j)%v_count, int64)) // ", "
+      end do
+      again = again // "rows_count = " // decimal(int(rows_count, int64)) // " /"
+      call check(again == out, "lists read back: " // out // " as " // again)
+    end do
+    call check(most_rows == 3, "random lists of lists reach their full length")
+  end subroutine lists_read_back
+
   logical function accepts(schema, text) result(yes)
     type(ft_schema_t), intent(in) :: schema
     character(len=*), intent(in) :: text
@@ -626,6 +902,7 @@ contains
     call refuses(field('"type":"number","minimum":0'), "minimum")
     call refuses(field('"type":"integer","exclusiveMinimum":0'), "exclusiveMinimum")
     call refuses(field('"type":"array"'), "array")
+    call list_refusals()
     call refuses(field('"type":["string","null"]'), "type")
     call refuses(field('"enum":["a"]'), "type")
     call refuses(field('"type":"string","enum":[]'), "empty")
@@ -676,6 +953,62 @@ contains
       end do
     end do
   end subroutine refusals
+
+  subroutine list_refusals()
+    character(len=*), parameter :: list = '"type":"array","items":{"type":"number"}'
+    character(len=*), parameter :: ok = '{"type":"array","maxItems":2,"items":{"type":"number"}}'
+    character(len=16) :: keyword(5)
+    type(ft_schema_t) :: schema
+    type(ft_status_t) :: st
+    character(len=:), allocatable :: text
+    integer :: i, b
+
+    keyword = [character(len=16) :: "uniqueItems", "contains", "prefixItems", "additionalItems", "enum"]
+    do i = 1, size(keyword)
+      call refuses(field(list // ',"maxItems":2,"' // trim(keyword(i)) // '":1'), trim(keyword(i)))
+    end do
+    call refuses(field(list), "maxItems")
+    call refuses(field('"type":"array","maxItems":2'), "items")
+    call refuses(field(list // ',"maxItems":0'), "maxItems")
+    call refuses(field(list // ',"maxItems":257'), "256")
+    call refuses(field(list // ',"maxItems":2,"minItems":3'), "minItems")
+    call refuses(field(list // ',"maxItems":2,"minItems":-1'), "minItems")
+    call refuses(field(list // ',"maxItems":2.5'), "maxItems")
+    call refuses(field('"type":"array","maxItems":2,"items":true'), "object")
+    call refuses(field('"type":"array","maxItems":2,"items":[{"type":"number"}]'), "object")
+    call refuses(field('"type":"array","maxItems":2,"items":{"type":"null"}'), "unsupported type")
+    call refuses(field('"type":"array","maxItems":2,"items":{"type":"number","minimum":1}'), "minimum")
+    call refuses(field('"type":"array","maxItems":2,"items":' // ok), "array of arrays")
+    call refuses('{"type":"array","maxItems":2,"items":{"type":"number"}}', "not supported")
+    ! A list needs a second name for its length in a namelist.
+    call refuses('{"type":"object","properties":{"a":' // ok // ',"A_Count":{"type":"number"}}}', "length", .true.)
+    call refuses('{"type":"object","title":"a_COUNT","properties":{"a":' // ok // '}}', "namelist group", .true.)
+    call refuses('{"type":"object","properties":{"' // repeat("a", 58) // '":' // ok // '}}', "too long", .true.)
+    call ft_schema_compile('{"type":"object","properties":{"a":' // ok // ',"a_count":{"type":"number"}}}', schema, st)
+    call check(ft_is_ok(st), "JSON needs no name for the length")
+    call ft_schema_compile('{"type":"object","properties":{"' // repeat("a", 57) // '":' // ok // '}}', schema, st, &
+                           namelist=.true.)
+    call check(ft_is_ok(st), "the longest name of a list")
+    ! Lists inside lists multiply, and the total is bounded.
+    text = '{"type":"number"}'
+    do i = 1, 3
+      text = '{"type":"array","maxItems":256,"items":{"type":"object","properties":{"a":' // text // '}}}'
+    end do
+    call refuses('{"type":"object","properties":{"a":' // text // '}}', "too many")
+    call ft_schema_compile('{"type":"object","properties":{"a":{"type":"array","maxItems":256,"items":{"type":"integer"}}}}', &
+                           schema, st)
+    call check(ft_is_ok(st), "the longest list")
+    call check(accepts(schema, '{"a": [' // repeat("7, ", 255) // '7]}'), "256 items")
+    call check(.not. accepts(schema, '{"a": [' // repeat("7, ", 256) // '7]}'), "257 items")
+    ! Damage at any byte of a list schema is refused or compiles.
+    do i = 1, len(ok)
+      do b = 0, 255, 5
+        text = ok
+        text(i:i) = char(b)
+        call ft_schema_compile('{"type":"object","properties":{"a":' // text // '}}', schema, st, namelist=mod(b, 2) == 0)
+      end do
+    end do
+  end subroutine list_refusals
 
   ! ------------------------------------------------- random complete outputs
 
@@ -818,7 +1151,7 @@ contains
     logical :: ok
     character(len=*), parameter :: text = '{"type":"object","properties":{' // &
       '"a":{"type":"string","enum":["hello","help"]},"n":{"type":"integer","minimum":3,"maximum":40},' // &
-      '"s":{"type":"string","maxLength":6}}}'
+      '"s":{"type":"string","maxLength":6},"v":{"type":"array","maxItems":3,"items":{"type":"integer","maximum":9,"minimum":0}}}}'
 
     allocate (model, kv, ws)
     prompt = [5_int32, 7_int32, 9_int32]

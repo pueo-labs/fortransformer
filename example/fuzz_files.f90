@@ -227,7 +227,8 @@ contains
     samples(11)%bytes = '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"calc",' // &
       '"arguments":{"expression":"(1+2)*sqrt(16)"}}}' // achar(10) // &
       '{"type":"object","properties":{"run":{"type":"integer","minimum":1,"maximum":99},' // &
-      '"state":{"type":"string","enum":["on","off"]}},"required":["run","state"],"additionalProperties":false}'
+      '"state":{"type":"string","enum":["on","off"]},' // &
+      '"v":{"type":"array","maxItems":3,"items":{"type":"number"}}},"required":["run","state"],"additionalProperties":false}'
     samples(11)%head = len(samples(11)%bytes)
   end subroutine make_samples
 
