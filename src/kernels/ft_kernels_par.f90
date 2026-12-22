@@ -2313,8 +2313,12 @@ contains
                 sc, mn, coeff, acc, sumi, w16, q0, q1, q2, sc0, sc1, &
                 b, g, l, act_base, i, t, r, rows)
         rows = min(ROW_BLOCK, n_out - jb * ROW_BLOCK)
-        sumf(:, 1:rows) = 0.0_real32
-        acc = 0_int32
+        do r = 1, rows
+          do t = 1, padded(t1)
+            sumf(t, r) = 0.0_real32
+            acc(t) = 0_int32
+          end do
+        end do
         do b = 0, n_sb - 1
           do r = 1, rows
             row_off = int(jb * ROW_BLOCK + r - 1, int64) * row_bytes + 1_int64
@@ -2342,6 +2346,15 @@ contains
               end do
             end do
             call tile_dots(coeff, act_q, b * FT_QK_K, t0, t1, acc)
+            if (t0 == t1) then
+              sumi = 0_int32
+              do g = 0, 7
+                sumi = sumi + pair_t(t0, g, b) * mn(g)
+              end do
+              sumf(t0, r) = sumf(t0, r) + (d_w * scale_t(t0, b)) * real(acc(t0), real32) - &
+                            (dmin_w * scale_t(t0, b)) * real(sumi, real32)
+              cycle
+            end if
             do t = t0, t1, TOKEN_LANES
               do i = t, t + TOKEN_LANES - 1
                 sumi = pair_t(i, 0, b) * mn(0) + pair_t(i, 1, b) * mn(1) + pair_t(i, 2, b) * mn(2) + &
@@ -2395,8 +2408,12 @@ contains
                 sc, mn, coeff, acc, sumi, w16, h16, b1, b2, q0, q1, q2, sc0, sc1, &
                 b, g, l, act_base, i, t, r, rows)
         rows = min(ROW_BLOCK, n_out - jb * ROW_BLOCK)
-        sumf(:, 1:rows) = 0.0_real32
-        acc = 0_int32
+        do r = 1, rows
+          do t = 1, padded(t1)
+            sumf(t, r) = 0.0_real32
+            acc(t) = 0_int32
+          end do
+        end do
         do b = 0, n_sb - 1
           do r = 1, rows
             row_off = int(jb * ROW_BLOCK + r - 1, int64) * row_bytes + 1_int64
@@ -2430,6 +2447,15 @@ contains
               b1 = 4_int16 * b1
             end do
             call tile_dots(coeff, act_q, b * FT_QK_K, t0, t1, acc)
+            if (t0 == t1) then
+              sumi = 0_int32
+              do g = 0, 7
+                sumi = sumi + pair_t(t0, g, b) * mn(g)
+              end do
+              sumf(t0, r) = sumf(t0, r) + (d_w * scale_t(t0, b)) * real(acc(t0), real32) - &
+                            (dmin_w * scale_t(t0, b)) * real(sumi, real32)
+              cycle
+            end if
             do t = t0, t1, TOKEN_LANES
               do i = t, t + TOKEN_LANES - 1
                 sumi = pair_t(i, 0, b) * mn(0) + pair_t(i, 1, b) * mn(1) + pair_t(i, 2, b) * mn(2) + &
@@ -2484,8 +2510,12 @@ contains
                 ql0, ql1, qhb, &
                 s0, s2, s4, s6, b, half, ig, l, act_base, i, t, r, rows)
         rows = min(ROW_BLOCK, n_out - jb * ROW_BLOCK)
-        sumf(:, 1:rows) = 0.0_real32
-        acc = 0_int32
+        do r = 1, rows
+          do t = 1, padded(t1)
+            sumf(t, r) = 0.0_real32
+            acc(t) = 0_int32
+          end do
+        end do
         do b = 0, n_sb - 1
           do r = 1, rows
             row_off = int(jb * ROW_BLOCK + r - 1, int64) * row_bytes + 1_int64
@@ -2517,6 +2547,10 @@ contains
               end do
             end do
             call tile_dots(coeff, act_q, b * FT_QK_K, t0, t1, acc)
+            if (t0 == t1) then
+              sumf(t0, r) = sumf(t0, r) + (d_w * scale_t(t0, b)) * real(acc(t0), real32)
+              cycle
+            end if
             do t = t0, t1, TOKEN_LANES
               do i = t, t + TOKEN_LANES - 1
                 sumf(i, r) = sumf(i, r) + (d_w * scale_t(i, b)) * real(acc(i), real32)

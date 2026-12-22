@@ -252,6 +252,8 @@ jobs:
     env:
       ARTIFACT: ${{ matrix.artifact }}
       FLAGS: -O3 -ffp-contract=off -fopenmp -fdo-concurrent-to-openmp=host
+      # The kernels choose their loops by the last option. See docs/inference-comparison.md.
+      X86_FLAGS: -march=x86-64-v3 -mllvm -vectorizer-maximize-bandwidth
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -278,9 +280,9 @@ jobs:
           ln -s /usr/bin/flang-23 "$HOME/bin/flang"
           export FPM_FC="$HOME/bin/flang"
           "$FPM_FC" --version | head -n 1
-          fpm test --flag "$FLAGS -march=x86-64-v3" --link-flag "-fopenmp"
+          fpm test --flag "$FLAGS $X86_FLAGS" --link-flag "-fopenmp"
           rm -rf build
-          fpm build --flag "$FLAGS -march=x86-64-v3" --link-flag "-fopenmp -Wl,-rpath,\$ORIGIN -Wl,--as-needed"
+          fpm build --flag "$FLAGS $X86_FLAGS" --link-flag "-fopenmp -Wl,-rpath,\$ORIGIN -Wl,--as-needed"
           cp "$(find build -type f -name fortransformer -perm -111 | head -n 1)" "dist/$ARTIFACT/fortransformer"
           cp -L /usr/lib/llvm-23/lib/libomp.so.5 "dist/$ARTIFACT/"
           curl --retry 3 -fsSL -o "dist/$ARTIFACT/LICENSE-libomp.txt" \
@@ -340,7 +342,7 @@ jobs:
           mkdir -p dist
           (cd packaging/windows && windres utf8.rc -o ../../utf8.o)
           export FPM_FC=flang
-          ./fpm.exe test --flag "$FLAGS -march=x86-64-v3" \
+          ./fpm.exe test --flag "$FLAGS $X86_FLAGS" \
             --link-flag "utf8.o -static -fopenmp -Wl,--stack,67108864"
           cp "$(find build -type f -name fortransformer.exe | head -n 1)" "dist/$ARTIFACT.exe"
           (cd dist && sha256sum "$ARTIFACT.exe" > "$ARTIFACT.sha256")
