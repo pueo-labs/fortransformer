@@ -10,6 +10,6 @@ module ft_kinds
   public :: FT_MAX_INT64, FT_VERSION
 
   integer(int64), parameter :: FT_MAX_INT64 = huge(0_int64)
-  character(len=*), parameter :: FT_VERSION = "1.5.0"
+  character(len=*), parameter :: FT_VERSION = "1.6.0"
 
 end module ft_kinds

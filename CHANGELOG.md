@@ -1,6 +1,6 @@
 # Release notes
 
-## Unreleased
+## 1.6.0
 
 - Run [expert models larger than memory](docs/expert-cache.md) with `--expert-cache MIB`. Experts are read from the file when needed, and every logit keeps the same bits at any budget.
 - Apply a [LoRA adapter](docs/lora.md) with `--lora FILE` in `run`, `ask`, `chat` and `ppl`. The base weights are not changed or copied. An adapter that does not fit the base file's normalization vectors is refused.

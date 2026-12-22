@@ -246,7 +246,7 @@ Add `fortransformer` to your project's `fpm.toml`:
 
 ```toml
 [dependencies]
-fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.5.0" }
+fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.6.0" }
 ```
 
 Two complete runnable examples ship in `example/`:
