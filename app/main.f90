@@ -667,7 +667,7 @@ contains
     integer(int32) :: kv_mode
     integer(int64) :: seed
     logical :: add_bos, show_trace, dump_ops, use_opt, use_par, plain_mode, has_sys, det_mode
-    logical :: receipt_exists
+    logical :: receipt_exists, default_max
     logical :: use_chat, no_think, stream_mode, do_sha, has_save_kv, has_load_kv
     character(len=:), allocatable :: a, val_s, model_path, prompt_text, sys_msg
     character(len=:), allocatable :: p1, p2, detok_gen, detok_all, stop_seq
@@ -1014,9 +1014,15 @@ contains
       if (has_choices .or. json_obj_mode .or. has_draft .or. has_lookup) then
         call fail_usage("--schema cannot be combined with another output mode or a draft", "run")
       end if
+      if (len(stop_seq) > 0 .or. dump_ops .or. show_trace .or. sp%dry_multiplier > 0.0_real32 .or. &
+          abs(sp%repeat_penalty - 1.0_real32) > 0.0_real32 .or. abs(sp%presence_penalty) > 0.0_real32 .or. &
+          abs(sp%frequency_penalty) > 0.0_real32) then
+        call fail_usage("--schema does not use --stop, --trace, --dump-ops or repetition penalties", "run")
+      end if
       call load_schema(schema_path, nml_mode, schema)
     end if
-    if (max_new < 0) max_new = merge(256, 16, json_obj_mode .or. nml_mode .or. allocated(schema_path))
+    default_max = max_new < 0
+    if (default_max) max_new = merge(256, 16, json_obj_mode .or. nml_mode .or. allocated(schema_path))
 
     if (allocated(receipt_path)) then
       if (has_draft .or. has_lookup .or. has_choices .or. json_obj_mode .or. nml_mode .or. dump_ops .or. &
@@ -1185,18 +1191,21 @@ contains
       call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(model)
       return
     else if (allocated(schema_path)) then
+      if (default_max) max_new = max(1, min(max_new, run_ctx - size(prompt_ids)))
       call ft_generate_schema_constrained(model, kv, ws, prompt_ids, max_new, sp, rng, schema, &
                                           gen_ids, constrained_json, st, &
                                           use_opt=use_opt, use_par=use_par, &
                                           deterministic=det_mode, gen_stats=gstats)
       call show_partial(constrained_json, st)
     else if (json_obj_mode) then
+      if (default_max) max_new = max(1, min(max_new, run_ctx - size(prompt_ids)))
       call ft_generate_json_constrained(model, kv, ws, prompt_ids, max_new, sp, rng, &
                                         gen_ids, constrained_json, st, &
                                         use_opt=use_opt, use_par=use_par, &
                                         deterministic=det_mode, gen_stats=gstats)
       call show_partial(constrained_json, st)
     else if (nml_mode) then
+      if (default_max) max_new = max(1, min(max_new, run_ctx - size(prompt_ids)))
       call ft_generate_namelist_constrained(model, kv, ws, prompt_ids, max_new, sp, rng, &
                                             gen_ids, constrained_json, st, &
                                             use_opt=use_opt, use_par=use_par, &
@@ -1571,6 +1580,8 @@ contains
     if (allocated(schema_path)) then
       if (has_choices .or. json_obj_mode) then
         call fail_usage("--schema cannot be combined with --choices or --json-object", "ask")
+      else if (json_mode .or. len(stop_seq) > 0) then
+        call fail_usage("--schema prints only the filled fields, so it takes no --json or --stop", "ask")
       end if
       call load_schema(schema_path, namelist_mode, schema)
     end if

@@ -105,6 +105,7 @@ contains
     if (schema%namelist) then
       call read_title(text(first:last), title, status)
       if (.not. ft_is_ok(status)) return
+      call check_group(text(first:last), title, status)
       call add_text(schema, "&" // title // " ", status)
       call compile_object(text(first:last), schema, "", 1, .true., status)
       call add_text(schema, " /", status)
@@ -459,6 +460,26 @@ contains
     if (.not. is_identifier(title)) call refuse(status, "title must be a Fortran name for namelist output")
   end subroutine read_title
 
+  !> A Fortran variable cannot share the name of its namelist group.
+  subroutine check_group(text, title, status)
+    character(len=*), intent(in) :: text, title
+    type(ft_status_t), intent(out) :: status
+    type(node_t) :: node, fields
+    integer :: i, k
+
+    call read_node(text, node, status)
+    if (.not. ft_is_ok(status)) return
+    k = find(node, "properties")
+    if (k == 0) return
+    call read_node(text(node%first(k):node%last(k)), fields, status)
+    if (.not. ft_is_ok(status)) return
+    do i = 1, fields%n
+      if (lower(trim(fields%key(i))) /= lower(title)) cycle
+      call refuse(status, "property """ // title // """ has the same name as the namelist group; set another title")
+      return
+    end do
+  end subroutine check_group
+
   recursive subroutine compile_object(text, schema, prefix, depth, root, status)
     character(len=*), intent(in) :: text, prefix
     type(ft_schema_t), intent(inout) :: schema
@@ -613,6 +634,7 @@ contains
       lo = 0_int64
       hi = int(DEFAULT_STRING, int64)
       call bound(text, node, "minLength", lo, at, status)
+      hi = max(hi, lo)
       call bound(text, node, "maxLength", hi, at, status)
       if (.not. ft_is_ok(status)) return
       if (lo < 0_int64 .or. hi < lo .or. hi > int(MAX_STRING, int64)) then
@@ -632,7 +654,10 @@ contains
       call bound(text, node, "minimum", lo, at, status)
       call bound(text, node, "maximum", hi, at, status)
       if (.not. ft_is_ok(status)) return
-      if (hi < lo) then
+      if (hi < lo .and. (find(node, "minimum") == 0 .or. find(node, "maximum") == 0)) then
+        call refuse(status, at // " needs both minimum and maximum, because one is outside the default range")
+        return
+      else if (hi < lo) then
         call refuse(status, at // " has minimum above maximum")
         return
       end if
@@ -871,6 +896,8 @@ contains
       call refuse(status, what // " must not contain a backslash")
     else
       word = text(2:len(text) - 1)
+      ! Fortran ignores trailing blanks when it compares names.
+      if (what /= "enum" .and. len_trim(word) /= len(word)) call refuse(status, what // " must not end with a space")
     end if
   end subroutine plain_string
 

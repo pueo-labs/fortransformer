@@ -43,7 +43,7 @@ wrong value. Check the values as you would check any other input.
 
 | Type | Keywords | Notes |
 |---|---|---|
-| `object` | `properties`, `required`, `additionalProperties` | Every property is always written, in the order given. Up to 64 in one object, nested 8 deep. |
+| `object` | `properties`, `required`, `additionalProperties` | Every property is always written, in the order given. Up to 64 in one object, about 250 in all, nested 8 deep. |
 | `string` | `minLength`, `maxLength` or `enum` | The default limit is 256 characters. |
 | `integer` | `minimum`, `maximum` or `enum` | Up to 18 digits. A namelist without bounds stays within a default 32-bit integer. |
 | `number` | none | Up to 17 digits and a two-digit exponent, so a `real64` can hold it. |
@@ -53,7 +53,8 @@ wrong value. Check the values as you would check any other input.
 **Any other keyword is refused by name.** Ignoring one would promise a rule that
 is not enforced. An enum may hold up to 64 values without backslash escapes.
 
-In a namelist, `title` names the group, which is `result` without one. A nested
+In a namelist, `title` names the group, which is `result` without one. A field cannot
+share the name of the group. A nested
 field is written as `grid%nx`, so the matching variable is a derived type.
 String limits count bytes, because that is what a character variable holds.
 Property names must be Fortran names that differ by more than case.
@@ -64,7 +65,8 @@ Strings are written as plain UTF-8. The JSON form uses the short escapes such as
 ## When the token limit is too small
 
 If the limit arrives before the last field, the command prints the partial text
-to standard error and exits with status 1. Nothing goes to standard output.
+to standard error and exits with status 1. With `ask` or `run --plain`, standard
+output stays empty.
 `--json-object` and `--namelist` alone now do the same. In the library, the status
 is `FT_ERR_LIMIT` and the partial text is still returned.
 
@@ -74,7 +76,7 @@ is `FT_ERR_LIMIT` and the partial text is still returned.
 |---|---|
 | `--choices A,B` | The answer is one of the listed texts, scored as a whole. |
 | `--schema FILE` | Fields, order, types, ranges and lengths. |
-| `--json-object` | Any one complete JSON object (RFC 8259), up to 16 levels deep. |
+| `--json-object` | Any one complete JSON object (RFC 8259), up to 16 levels deep and with at most 40 blanks in a row. |
 | `--namelist` alone | Quotes, group name and characters. It can still fail a `read`. |
 
 ## From a program
@@ -127,9 +129,10 @@ One token can end a string and begin the next field, so the rules work on bytes
 and not on tokens. [The test](../test/test_schema.f90) does the following:
 
 - It lists every valid output of small schemas with separate code. The checker
-  must allow exactly the right next bytes, out of all 256, after every prefix.
-  This covers integer ranges, escapes, enums that share a beginning, and
-  characters of two and three bytes.
+  must allow exactly the right next bytes after every prefix. Integer ranges and
+  enums are tried with all 256 bytes. Strings use an alphabet of about 30 bytes
+  that covers every escape, quotes and characters of one to four bytes.
+- It checks the byte rules for UTF-8 against all 1,112,064 characters.
 - It compares the JSON grammar with a separate parser on about 1.6 million short texts.
 - It reads 1,000 random namelist outputs with the compiler's own `read` and compares the values.
 - It generates from a synthetic model whose vocabulary holds single bytes, joined

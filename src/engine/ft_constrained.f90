@@ -56,6 +56,8 @@ module ft_constrained
     integer :: pos = 0                 !! place in a literal or \u escape
     integer :: need = 0                !! UTF-8 continuation bytes still expected
     integer :: next_lo = 128, next_hi = 191
+    integer :: spaces = 0              !! whitespace since the last other byte
+    integer :: max_spaces = huge(1)
     integer :: chars_seen = 0
     integer :: max_chars = 4096
   end type ft_json_fsm_t
@@ -182,9 +184,12 @@ contains
     end select
 
     if (is_ws(ch)) then
-      if (fsm%state == JS_START) ok = fsm%chars_seen == 0
+      ok = fsm%spaces < fsm%max_spaces
+      fsm%spaces = fsm%spaces + 1
+      if (fsm%state == JS_START) ok = ok .and. fsm%chars_seen == 0
       return
     end if
+    fsm%spaces = 0
     select case (fsm%state)
     case (JS_START)
       ok = ch == "{"
@@ -593,6 +598,8 @@ contains
 
     rule%kind = RULE_JSON
     call ft_json_fsm_init(rule%json, max_chars=huge(1))
+    ! Room for a line break and deep indentation, but not for endless blanks.
+    rule%json%max_spaces = 40
     call generate_masked(model, kv, ws, prompt_ids, max_new_tokens, sampler, rng, rule, unused, &
                          gen_ids, out_json, status, use_opt, use_par, deterministic, gen_stats)
   end subroutine ft_generate_json_constrained

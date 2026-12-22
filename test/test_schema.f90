@@ -416,15 +416,16 @@ contains
   end subroutine integers_are_exact
 
   !> Every string of one or two characters over a small alphabet that holds
-  !> plain, escaped, two-byte and three-byte characters. The namelist limit
+  !> plain, escaped, two-byte and three-byte characters, and four-byte
+  !> ones. The namelist limit
   !> counts bytes and an apostrophe is written twice.
   subroutine strings_are_exact()
-    character(len=*), parameter :: plain = "sztruefal'n{}[]&=/., :", tails = char(130) // char(169) // char(172)
-    character(len=*), parameter :: bytes = plain // Q // BS // LF // char(195) // char(226) // tails
+    character(len=*), parameter :: plain = "sztruefal'nb{}[]&=/., :", tails = char(130) // char(169) // char(172)
+    character(len=*), parameter :: bytes = plain // Q // BS // LF // char(195) // char(226) // char(240) // tails
     character(len=*), parameter :: text = &
       '{"type":"object","properties":{"s":{"type":"string","minLength":1,"maxLength":2},"z":{"type":"boolean"}}}'
-    character(len=3) :: unit(64)
-    integer :: width(64), i, j, n, units
+    character(len=4) :: unit(96)
+    integer :: width(96), i, j, k, n, units
     type(ft_schema_t) :: schema
     type(line_t), allocatable :: lines(:)
 
@@ -438,6 +439,7 @@ contains
     call add_unit(unit, width, units, BS // Q)
     call add_unit(unit, width, units, BS // BS)
     call add_unit(unit, width, units, BS // "/")
+    call add_unit(unit, width, units, BS // "b")
     call add_unit(unit, width, units, BS // "f")
     call add_unit(unit, width, units, BS // "n")
     call add_unit(unit, width, units, BS // "r")
@@ -445,6 +447,9 @@ contains
     do i = 1, 3
       do j = 1, 3
         call add_unit(unit, width, units, char(226) // tails(i:i) // tails(j:j))
+        do k = 2, 3 ! after byte 240 the first tail byte starts at 144
+          call add_unit(unit, width, units, char(240) // tails(k:k) // tails(i:i) // tails(j:j))
+        end do
       end do
     end do
     allocate (lines(2 * units * (units + 1)))
@@ -482,7 +487,7 @@ contains
   end subroutine strings_are_exact
 
   subroutine add_unit(unit, width, n, s)
-    character(len=3), intent(inout) :: unit(:)
+    character(len=4), intent(inout) :: unit(:)
     integer, intent(inout) :: width(:), n
     character(len=*), intent(in) :: s
     n = n + 1
@@ -576,6 +581,10 @@ contains
     call check(accepts(schema, "&run_card dt = 0.1, grid%nx = 2147483647, grid%name = '', ok = .true. /"), "default integer")
     call check(.not. accepts(schema, "&run_card dt = 0.1, grid%nx = 2147483648, grid%name = '', ok = .true. /"), &
                "integer beyond the default kind")
+    ! A minimum above the default limit moves the limit.
+    call compile('{"type":"object","properties":{"s":{"type":"string","minLength":300}}}', schema, .false.)
+    call check(accepts(schema, '{"s": "' // repeat("a", 300) // '"}'), "long minimum length")
+    call check(.not. accepts(schema, '{"s": "' // repeat("a", 299) // '"}'), "below a long minimum length")
     ! An uncompiled schema accepts nothing.
     schema = ft_schema_t()
     call ft_schema_step(schema, state, "{", ok)
@@ -640,6 +649,11 @@ contains
     call refuses('{"type":"object","properties":{"a b":{"type":"number"}}}', "Fortran name", .true.)
     call refuses('{"type":"object","properties":{"a":{"type":"number"},"A":{"type":"number"}}}', "case", .true.)
     call refuses('{"type":"object","title":"two words","properties":{"a":{"type":"number"}}}', "title", .true.)
+    call refuses('{"type":"object","properties":{"result":{"type":"number"}}}', "namelist group", .true.)
+    call refuses('{"type":"object","title":"Run","properties":{"rUN":{"type":"number"}}}', "namelist group", .true.)
+    call refuses('{"type":"object","properties":{"n":{"type":"integer","minimum":3000000000}}}', "both", .true.)
+    call refuses('{"type":"object","required":["a "],"properties":{"a":{"type":"number"}}}', "space")
+    call refuses('{"type":"object ","properties":{"a":{"type":"number"}}}', "space")
     call refuses("", "early")
     call refuses("[]", "object")
     call refuses(good // "x", "after")
@@ -728,7 +742,7 @@ contains
     character(len=9) :: note
     character(len=:), allocatable :: expected
     integer :: n, big, u, ios, p
-    real(real64) :: x
+    real(real64) :: x, again
     logical :: on
     type(grid_t) :: g
     namelist /run/ mode, n, big, x, on, note, g
@@ -764,9 +778,26 @@ contains
     end do
     call check(note == expected, "namelist string: " // out)
     call check(len(expected) <= len(note), "namelist string length: " // out)
-    if (big < 0) call check(index(out, "big = -") > 0, "namelist sign: " // out)
-    if (on) call check(index(out, "on = .true.") > 0, "namelist logical: " // out)
+    call check(on .eqv. index(out, ", on = .true.,") > 0, "namelist logical: " // out)
+    call check(index(out, "&run mode = '" // doubled(trim(mode)) // "', n = " // decimal(int(n, int64)) // &
+               ", big = ") == 1, "namelist choice and integer: " // out)
+    call check(index(out, ", big = " // decimal(int(big, int64)) // ", x = ") > 0, "namelist default integer: " // out)
+    call check(index(out, ", g%k = " // decimal(int(g%k, int64)) // " /") > 0, "namelist nested integer: " // out)
+    p = index(out, ", x = ") + 6
+    read (out(p:p + index(out(p:), ",") - 2), *, iostat=ios) again
+    call check(ios == 0 .and. abs(again - x) <= 0.0_real64, "namelist real value: " // out)
   end subroutine read_back
+
+  function doubled(s) result(d)
+    character(len=*), intent(in) :: s
+    character(len=:), allocatable :: d
+    integer :: i
+    d = ""
+    do i = 1, len(s)
+      d = d // s(i:i)
+      if (s(i:i) == "'") d = d // "'"
+    end do
+  end function doubled
 
   ! ------------------------------------------------------------ whole models
 
@@ -835,6 +866,7 @@ contains
       call ft_json_fsm_init(fsm)
       call ft_json_fsm_step(fsm, out, ok)
       call check(ok, "JSON prefix: " // out)
+      call check(index(out, repeat(" ", 41)) == 0, "blanks are limited")
       call check(ft_is_ok(st) .eqv. parses(out), "JSON status matches the text: " // out)
       if (ft_is_ok(st)) finished = finished + 1
     end do
