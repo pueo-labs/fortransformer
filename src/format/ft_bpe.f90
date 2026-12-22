@@ -13,7 +13,14 @@ module ft_bpe
 
   public :: ft_bpe_merges_t
   public :: ft_bpe_byte_to_cp, ft_bpe_cp_to_byte, ft_bpe_encode_bytes, ft_bpe_decode_utf8
-  public :: ft_bpe_pretokenize
+  public :: ft_bpe_pretokenize, ft_bpe_split_rule, ft_bpe_adds_bos, ft_bpe_whole_words
+
+  integer, parameter, public :: FT_SPLIT_UNKNOWN = 0
+  integer, parameter, public :: FT_SPLIT_GPT2 = 1     ! letters, digits and others in runs
+  integer, parameter, public :: FT_SPLIT_DIGIT = 2    ! the same, one digit at a time
+  integer, parameter, public :: FT_SPLIT_LLAMA3 = 3   ! up to three digits, newline runs
+  integer, parameter, public :: FT_SPLIT_QWEN2 = 4    ! as Llama 3, one digit at a time
+  integer, parameter, public :: FT_SPLIT_MINICPM5 = 5 ! as Llama 3, digits cut out first
   public :: ft_bpe_merges_build, ft_bpe_merges_rank, ft_bpe_merges_free
 
   integer(int64), parameter :: FNV_OFFSET_BASIS = 2166136261_int64
@@ -270,17 +277,58 @@ contains
     end if
   end function to_ascii_lower
 
+  !> The split rule for a tokenizer.ggml.pre name, as in llama-vocab.cpp. Only
+  !> names whose rule is exactly one of these appear.
+  pure integer function ft_bpe_split_rule(pre_name) result(rule)
+    character(len=*), intent(in) :: pre_name
+
+    select case (pre_name)
+    case ("llama3", "llama-v3", "llama-bpe", "falcon3", "falcon-h1", "midm-2.0", "jina-v5-nano", &
+          "lfm2", "dbrx", "smaug-bpe")
+      rule = FT_SPLIT_LLAMA3
+    case ("qwen2", "deepseek-r1-qwen", "kormo", "f2llmv2", "domyn-edge", "megrez", "stablelm2", &
+          "hunyuan", "solar-open", "grok-2")
+      rule = FT_SPLIT_QWEN2
+    case ("minicpm5")
+      rule = FT_SPLIT_MINICPM5
+    case ("smollm", "starcoder", "refact", "command-r", "codeshell", "exaone", "minerva-7b", "mellum2")
+      rule = FT_SPLIT_DIGIT
+    case ("gpt2", "gpt-2", "default", "phi-2", "gigachat", "a.x-4.0", "mellum", "exaone4", "mpt", &
+          "olmo", "jais", "trillion", "granite-docling")
+      rule = FT_SPLIT_GPT2
+    case default
+      rule = FT_SPLIT_UNKNOWN
+    end select
+  end function ft_bpe_split_rule
+
+  !> True when a prompt starts with the begin token unless the file says no.
+  pure logical function ft_bpe_adds_bos(pre_name) result(adds)
+    character(len=*), intent(in) :: pre_name
+
+    select case (pre_name)
+    case ("llama3", "llama-v3", "llama-bpe", "falcon3", "falcon-h1", "midm-2.0", "jina-v5-nano", "lfm2")
+      adds = .true.
+    case default
+      adds = .false.
+    end select
+  end function ft_bpe_adds_bos
+
+  !> True when a word that is itself a token is used whole, before any merge.
+  pure logical function ft_bpe_whole_words(pre_name) result(whole)
+    character(len=*), intent(in) :: pre_name
+
+    whole = ft_bpe_adds_bos(pre_name) .or. pre_name == "minicpm5"
+  end function ft_bpe_whole_words
+
   !> Hand-written zero-regex BPE pre-tokenizer scanner (docs/math/04-decoding.md).
   !> Splits text into byte ranges (starts(k), lens(k)) for k = 1..n_chunks.
-  !> Supported pre_name:
-  !>   - "smollm", "llama-bpe", "llama3", "qwen2": splits single digits (\p{N})
-  !>     and applies case-insensitive contractions + lookahead whitespace.
-  !>   - "gpt2", "default" (and fallback): GPT-2 contraction + letter/number/other/space.
+  !> pre_name picks one of the rules in ft_bpe_split_rule. A file with any other
+  !> name is refused when its tokenizer loads.
   subroutine ft_bpe_pretokenize(text, pre_name, starts, lens, n_chunks)
     character(len=*), intent(in) :: text, pre_name
     integer, allocatable, intent(out) :: starts(:), lens(:)
     integer, intent(out) :: n_chunks
-    integer :: n_bytes, n_cp, pos, idx, end_idx, clen, b_start, b_end, last_nl, k, max_dig
+    integer :: n_bytes, n_cp, pos, idx, end_idx, clen, b_start, b_end, last_nl, k, max_dig, rule
     integer(int32) :: cp, next_cp, step
     logical :: valid, is_qwen_llama, is_smollm, ci_contraction, has_next
     integer(int32), allocatable :: cps(:)
@@ -293,8 +341,9 @@ contains
       return
     end if
 
-    is_qwen_llama = (pre_name == "qwen2" .or. pre_name == "llama3" .or. pre_name == "llama-bpe")
-    is_smollm = (pre_name == "smollm")
+    rule = ft_bpe_split_rule(pre_name)
+    is_qwen_llama = (rule == FT_SPLIT_LLAMA3 .or. rule == FT_SPLIT_QWEN2 .or. rule == FT_SPLIT_MINICPM5)
+    is_smollm = (rule == FT_SPLIT_DIGIT)
     ci_contraction = is_qwen_llama
 
     ! Decode text into parallel code-point & byte-offset arrays
@@ -346,7 +395,7 @@ contains
           end do
         else if (is_unicode_number(cps(idx))) then
           max_dig = 3
-          if (pre_name == "qwen2") max_dig = 1
+          if (rule == FT_SPLIT_QWEN2) max_dig = 1
           end_idx = idx
           do while (end_idx + 1 <= n_cp .and. (end_idx - idx + 1) < max_dig)
             if (.not. is_unicode_number(cps(end_idx + 1))) exit
@@ -380,7 +429,8 @@ contains
           if (last_nl > 0) then
             end_idx = last_nl
           else if (end_idx > idx .and. end_idx < n_cp) then
-            end_idx = end_idx - 1
+            ! MiniCPM5 cuts digits out first, so spaces before one stay together.
+            if (.not. (rule == FT_SPLIT_MINICPM5 .and. is_unicode_number(cps(end_idx + 1)))) end_idx = end_idx - 1
           end if
         else
           end_idx = idx

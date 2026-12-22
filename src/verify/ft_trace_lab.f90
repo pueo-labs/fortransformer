@@ -137,7 +137,8 @@ contains
       pos0 = i - 1
       call embed_row(x, model%token_embd, token_ids(i))
       call ft_rope_table_ref(ws%rope_cs, ws%rope_sn, pos0, model%hp%n_rot, &
-                             model%hp%rope_freq_base, model%hp%rope_freq_scale)
+                             model%hp%rope_freq_base, model%hp%rope_freq_scale, &
+                             divisors=model%rope_freqs)
       do l = 1, model%hp%n_layers
         associate (layer => model%layers(l), hp => model%hp)
           ! Attention block

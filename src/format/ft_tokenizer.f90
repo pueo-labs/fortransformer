@@ -17,10 +17,11 @@ module ft_tokenizer
                      ft_gguf_get_bool, ft_gguf_find_kv, &
                      ft_gguf_read_string_array, ft_gguf_read_f32_array, &
                      ft_gguf_read_i32_array
-  use ft_utf8, only: ft_utf8_symbol_step, ft_utf8_incomplete_tail
+  use ft_utf8, only: ft_display_text, ft_utf8_symbol_step, ft_utf8_incomplete_tail
   use ft_bpe, only: ft_bpe_merges_t, ft_bpe_encode_bytes, ft_bpe_decode_utf8, &
                     ft_bpe_pretokenize, ft_bpe_merges_build, ft_bpe_merges_rank, &
-                    ft_bpe_merges_free
+                    ft_bpe_merges_free, ft_bpe_split_rule, ft_bpe_adds_bos, &
+                    ft_bpe_whole_words, FT_SPLIT_UNKNOWN
   implicit none
   private
 
@@ -60,6 +61,7 @@ module ft_tokenizer
     integer :: n_eog = 0
     integer(int32) :: eog_ids(16) = -1_int32
     logical :: add_bos_default = .true.
+    logical :: add_eos_default = .false. ! the file asks for an end token, as embedding models do
     logical :: add_space_prefix = .true.
     character(len=:), allocatable :: model_name
     character(len=:), allocatable :: pre_name
@@ -165,6 +167,11 @@ contains
       tok%add_space_prefix = .false.
       call ft_gguf_get_string(info, "tokenizer.ggml.pre", pre_s, found)
       if (found .and. len(pre_s) > 0) then
+        if (ft_bpe_split_rule(pre_s) == FT_SPLIT_UNKNOWN) then
+          status = ft_status_err(FT_ERR_UNSUPPORTED, "unsupported tokenizer rule (tokenizer.ggml.pre): " // &
+                                 ft_display_text(pre_s, .true.))
+          return
+        end if
         tok%pre_name = pre_s
       else
         tok%pre_name = "gpt2"
@@ -257,6 +264,10 @@ contains
       tok%unk_id = 0_int32
     end if
 
+    ! Files made for these rules may leave the setting out and expect the token.
+    if (tok%is_bpe) tok%add_bos_default = ft_bpe_adds_bos(tok%pre_name)
+    call ft_gguf_get_bool(info, "tokenizer.ggml.add_eos_token", bflag, found)
+    if (found) tok%add_eos_default = bflag
     call ft_gguf_get_bool(info, "tokenizer.ggml.add_bos_token", bflag, found)
     if (found) tok%add_bos_default = bflag
     call ft_gguf_get_bool(info, "tokenizer.ggml.add_space_prefix", bflag, found)
@@ -1143,13 +1154,23 @@ contains
     integer, allocatable :: cstarts(:), clens(:)
     integer :: n_chunks, c, cs, ce
     character(len=:), allocatable :: bpe_word
+    integer(int32) :: tid
+    logical :: whole
 
     if (len(frag) == 0) return
+    whole = ft_bpe_whole_words(tok%pre_name)
     call ft_bpe_pretokenize(frag, tok%pre_name, cstarts, clens, n_chunks)
     do c = 1, n_chunks
       cs = cstarts(c)
       ce = cs + clens(c) - 1
       bpe_word = ft_bpe_encode_bytes(frag(cs:ce))
+      if (whole) then
+        tid = ft_tokenizer_lookup(tok, bpe_word)
+        if (tid >= 0_int32) then
+          call append_id(out_buf, out_n, out_cap, tid)
+          cycle
+        end if
+      end if
       call encode_bpe_word(tok, bpe_word, out_buf, out_n, out_cap)
     end do
     deallocate (cstarts, clens)

@@ -3003,7 +3003,7 @@ contains
   subroutine run_embed_cmd(total_args)
     integer, intent(in) :: total_args
     integer :: idx, ctx_cap, n_texts, t, j, d, ios
-    logical :: pool_mean, use_opt, use_par, use_det
+    logical :: pool_mean, pool_given, use_opt, use_par, use_det
     character(len=:), allocatable :: a, v, model_path, txt
     type(ft_model_t) :: model
     type(ft_kv_cache_t) :: kv
@@ -3014,11 +3014,13 @@ contains
 
     ctx_cap = 2048
     pool_mean = .false.; use_opt = .false.; use_par = .false.; use_det = .false.
+    pool_given = .false.
     idx = 2
     do while (idx <= total_args)
       call get_arg_alloc(idx, a)
       if (a == "--pooling") then
         if (idx + 1 > total_args) call fail_usage("--pooling requires last|mean", "embed")
+        pool_given = .true.
         call get_arg_alloc(idx + 1, v)
         if (v == "mean") then
           pool_mean = .true.
@@ -3061,6 +3063,7 @@ contains
     call ft_workspace_init(ws, model%hp, st, ctx_cap)
     if (.not. ft_is_ok(st)) call fail_status(st)
 
+    if (.not. pool_given) pool_mean = model%hp%pooling == 1
     d = model%hp%n_embd
     allocate (all_embs(d, n_texts))
     write (output_unit, '(a)') repeat("=", 78)
@@ -3071,6 +3074,7 @@ contains
       call get_arg_alloc(idx + t, txt)
       call ft_tokenizer_encode(model%tok, txt, model%tok%add_bos_default, .false., ids, st)
       if (.not. ft_is_ok(st)) call fail_status(st)
+      if (model%tok%add_eos_default) ids = [ids, model%tok%eos_id]
       call ft_eval_embed(model, kv, ws, ids, emb, st, &
                          pool_mean=pool_mean, use_opt=use_opt, use_par=use_par, deterministic=use_det)
       if (.not. ft_is_ok(st)) call fail_status(st)

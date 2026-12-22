@@ -73,6 +73,7 @@ module ft_model
     integer :: n_ff_exp = 0
     logical :: moe_norm_weights = .false.
     real(real32) :: moe_weights_scale = 1.0_real32
+    integer :: pooling = 0       ! GGUF pooling_type: 0 not given, 1 mean, 3 last token
   end type ft_hparams_t
 
   type :: ft_layer_t
@@ -120,6 +121,7 @@ module ft_model
     type(ft_tokenizer_t) :: tok
     type(ft_weight_2d_t) :: token_embd
     real(real32), allocatable :: output_norm(:)
+    real(real32), allocatable :: rope_freqs(:)  ! one divisor per rotary pair, from Llama 3.1 on
     type(ft_weight_2d_t) :: output_weight
     type(ft_layer_t), allocatable :: layers(:)
   end type ft_model_t
@@ -414,6 +416,9 @@ contains
           r_scale <= 100.0_real64) then
         model%hp%yarn_attn_factor = real(r_scale, real32)
       end if
+    else if (found .and. scale_type == "longrope") then
+      status = ft_status_err(FT_ERR_UNSUPPORTED, "longrope position scaling is not supported")
+      goto 900
     else if (found .and. scale_type == "linear") then
       call ft_gguf_get_real64(shards(1), arch // ".rope.scaling.factor", r_scale, found)
       if (found .and. ieee_is_finite(r_scale) .and. r_scale > 0.0_real64) then
@@ -456,6 +461,11 @@ contains
       kn_dim = model%hp%d_head
     end if
 
+    call ft_gguf_get_int64(shards(1), arch // ".pooling_type", v_rot, found)
+    if (found .and. v_rot >= 0_int64 .and. v_rot <= 4_int64) model%hp%pooling = int(v_rot)
+
+    call check_tensor_names(shards, model%hp%n_layers, status)
+    if (.not. ft_is_ok(status)) goto 900
     call tensor_totals(shards, model%weight_bytes, model%load_copy_bytes, model%expert_bytes)
     if (present(experts_on_demand)) model%experts%on_demand = experts_on_demand
     if (model%experts%on_demand .and. (model%hp%n_experts <= 0 .or. model%expert_bytes <= 0_int64)) then
@@ -485,6 +495,16 @@ contains
 
     call load_f32_1d_shards(shards, streams, "output_norm.weight", model%hp%n_embd, model%output_norm, status)
     if (.not. ft_is_ok(status)) goto 900
+
+    call load_optional_f32_1d_shards(shards, streams, "rope_freqs.weight", model%hp%n_rot / 2, &
+                                     model%rope_freqs, status)
+    if (.not. ft_is_ok(status)) goto 900
+    if (allocated(model%rope_freqs)) then
+      if (.not. all(ieee_is_finite(model%rope_freqs) .and. model%rope_freqs > 0.0_real32)) then
+        status = ft_status_err(FT_ERR_FORMAT, "rope_freqs.weight must be finite and positive")
+        goto 900
+      end if
+    end if
 
     call find_tensor_in_shards(shards, "output.weight", s_idx, t_idx)
     if (t_idx > 0_int64) then
@@ -686,6 +706,57 @@ contains
     end associate
   end subroutine load_experts
 
+  !> Refuse a file with a tensor this engine would leave out. Skipping one gives
+  !> wrong answers with no sign of it.
+  subroutine check_tensor_names(shards, n_layers, status)
+    type(ft_gguf_info_t), intent(in) :: shards(:)
+    integer, intent(in) :: n_layers
+    type(ft_status_t), intent(out) :: status
+    integer :: s, i
+
+    status = ft_status_ok()
+    do s = 1, size(shards)
+      if (.not. allocated(shards(s)%tensors)) cycle
+      do i = 1, size(shards(s)%tensors)
+        if (known_tensor(shards(s)%tensors(i)%name, n_layers)) cycle
+        status = ft_status_err(FT_ERR_UNSUPPORTED, "the model needs a tensor this engine does not use: " // &
+                               ft_display_text(shards(s)%tensors(i)%name, .true.))
+        return
+      end do
+    end do
+  end subroutine check_tensor_names
+
+  pure logical function known_tensor(name, n_layers) result(known)
+    character(len=*), intent(in) :: name
+    integer, intent(in) :: n_layers
+    integer :: dot, ios, layer
+
+    select case (name)
+    case ("token_embd.weight", "output_norm.weight", "output.weight", "rope_freqs.weight")
+      known = .true.
+      return
+    end select
+    known = .false.
+    if (len(name) < 7) return
+    if (name(1:4) /= "blk.") return
+    dot = index(name(5:), ".")
+    if (dot < 2 .or. dot > 6) return
+    if (verify(name(5:3 + dot), "0123456789") /= 0) return
+    read (name(5:3 + dot), *, iostat=ios) layer
+    if (ios /= 0 .or. layer >= n_layers) return
+    select case (name(5 + dot:))
+    case ("attn_norm.weight", "post_attention_norm.weight", "attn_post_norm.weight", &
+          "attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight", &
+          "attn_q.bias", "attn_k.bias", "attn_v.bias", "attn_output.bias", &
+          "attn_q_norm.weight", "attn_k_norm.weight", &
+          "ffn_norm.weight", "post_ffw_norm.weight", "ffn_post_norm.weight", &
+          "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight", &
+          "ffn_gate.bias", "ffn_up.bias", "ffn_down.bias", "ffn_gate_inp.weight", &
+          "ffn_gate_exps.weight", "ffn_up_exps.weight", "ffn_down_exps.weight")
+      known = .true.
+    end select
+  end function known_tensor
+
   !> Sizes the cache needs, and what each file looked like when it was loaded.
   subroutine finish_expert_store(model, shards, streams, status)
     type(ft_model_t), intent(inout) :: model
@@ -764,6 +835,7 @@ contains
     call ft_tokenizer_free(model%tok)
     call free_weight_2d(model%token_embd)
     if (allocated(model%output_norm)) deallocate (model%output_norm)
+    if (allocated(model%rope_freqs)) deallocate (model%rope_freqs)
     call free_weight_2d(model%output_weight)
     if (allocated(model%layers)) then
       do l = 1, size(model%layers)

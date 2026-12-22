@@ -248,13 +248,16 @@ contains
   !> multiplication theta *= theta_scale (ops.cpp:6335-6352, :6503).
   !> pos0 is 0-based position; cs and sn have length >= n_rot / 2.
   !> With portable=.true. the power, sine and cosine do not use the math library.
-  pure subroutine ft_rope_table_ref(cs, sn, pos0, n_rot, freq_base, freq_scale, portable)
+  !> divisors holds one number per pair that slows its rotation, as Llama 3.1 and
+  !> later store in rope_freqs.weight. An unallocated array counts as absent.
+  pure subroutine ft_rope_table_ref(cs, sn, pos0, n_rot, freq_base, freq_scale, portable, divisors)
     real(real32), contiguous, intent(out) :: cs(:), sn(:)
     integer, intent(in) :: pos0, n_rot
     real(real32), intent(in) :: freq_base
     real(real32), intent(in), optional :: freq_scale
     logical, intent(in), optional :: portable
-    real(real32) :: theta, theta_scale, fs
+    real(real32), intent(in), optional :: divisors(:)
+    real(real32) :: theta, theta_scale, angle, fs
     real(real64) :: s64, c64
     logical :: own
     integer :: k, n_pairs
@@ -272,13 +275,15 @@ contains
     end if
     theta = real(pos0, real32) * fs
     do k = 1, n_pairs
+      angle = theta
+      if (present(divisors)) angle = theta / divisors(k)
       if (own) then
-        call ft_sincos_portable(real(theta, real64), s64, c64)
+        call ft_sincos_portable(real(angle, real64), s64, c64)
         cs(k) = real(c64, real32)
         sn(k) = real(s64, real32)
       else
-        cs(k) = cos(theta)
-        sn(k) = sin(theta)
+        cs(k) = cos(angle)
+        sn(k) = sin(angle)
       end if
       theta = theta * theta_scale
     end do
@@ -288,12 +293,13 @@ contains
   !> (Peng et al. 2023 / llama.cpp YaRN wavelength ramp + attention mscale).
   !> For yarn_scale <= 1.0, reduces smoothly to standard RoPE frequencies with mscale=1.
   pure subroutine ft_rope_table_yarn_ref(cs, sn, pos0, n_rot, freq_base, yarn_scale, &
-                                         orig_ctx, beta_fast, beta_slow, attn_factor, portable)
+                                         orig_ctx, beta_fast, beta_slow, attn_factor, portable, divisors)
     real(real32), contiguous, intent(out) :: cs(:), sn(:)
     integer, intent(in) :: pos0, n_rot, orig_ctx
     real(real32), intent(in) :: freq_base, yarn_scale
     real(real32), intent(in), optional :: beta_fast, beta_slow, attn_factor
     logical, intent(in), optional :: portable
+    real(real32), intent(in), optional :: divisors(:)
     real(real64), parameter :: TWO_PI = 6.283185307179586476925286766559_real64
     real(real64) :: sc, bf, bs, af, inv_f, ramp, low_dim, high_dim, denom
     real(real64) :: eff_inv_f, theta, mscale, log_fb, s64, c64
@@ -335,6 +341,7 @@ contains
       else
         inv_f = real(freq_base, real64) ** (-real(2 * (k - 1), real64) / real(n_rot, real64))
       end if
+      if (present(divisors)) inv_f = inv_f / real(divisors(k), real64)
       if (sc <= 1.0_real64) then
         eff_inv_f = inv_f
       else
