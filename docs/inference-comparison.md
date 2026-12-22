@@ -313,7 +313,7 @@ four virtual CPUs. Rates are in tokens/s.
 | gfortran, `-march=x86-64-v3`, 1 thread | 18.3 to 17.1 | 4.3 to 4.4 |
 | Flang 23, `-march=x86-64-v3`, 4 threads | 19.4 to 27.8 | 5.4 to 12.0 |
 
-Prompts with gfortran and AVX2 flags became 6% slower. Use Flang on such a
+Prompts with gfortran and AVX2 flags became 7% slower. Use Flang on such a
 machine if you can. gfortran's own automatic threading was also tried. It made
 prompts slower than one thread, so no download uses it.
 

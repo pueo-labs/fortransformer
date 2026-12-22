@@ -290,8 +290,10 @@ jobs:
           cp LICENSE "dist/$ARTIFACT/"
           cd dist
           tar -czf "$ARTIFACT.tar.gz" "$ARTIFACT"
+          # The macOS and Windows files contain the same OpenMP library.
+          mv "$ARTIFACT/LICENSE-libomp.txt" fortransformer-threads-LICENSE-libomp.txt
           rm -r "$ARTIFACT"
-          sha256sum "$ARTIFACT.tar.gz" > "$ARTIFACT.sha256"
+          sha256sum "$ARTIFACT.tar.gz" fortransformer-threads-LICENSE-libomp.txt > "$ARTIFACT.sha256"
 
       - name: Build and test on macOS
         if: runner.os == 'macOS'
@@ -422,6 +424,8 @@ jobs:
           cat reply.json
           grep -F '"prompt_tokens":' reply.json
           grep -F '"generated_tokens":2' reply.json
+          "./$BIN" run --par --json --sha256 --max-tokens 2 release-smoke.gguf hello > parallel.json
+          grep -F '"generated_tokens":2' parallel.json
           printf 'Aster 17 K\nBirch 95 K\n' > notes.txt
           printf '/add notes.txt\n/grounded on\n/find Aster\n/team Holly K\n/context\n/quit\n' |
             "./$BIN" pi --max-tokens 8 release-smoke.gguf > session.log
@@ -497,6 +501,7 @@ jobs:
               fortransformer-linux-x86_64-threads.tar.gz \
               fortransformer-macos-arm64-threads \
               fortransformer-windows-x86_64-threads.exe \
+              fortransformer-threads-LICENSE-libomp.txt \
               fortransformer-source.tar.gz fortransformer-runtime-sources.tar.gz SHA256SUMS.txt
           else
             prerelease_flag=""
@@ -513,5 +518,6 @@ jobs:
               fortransformer-linux-x86_64-threads.tar.gz \
               fortransformer-macos-arm64-threads \
               fortransformer-windows-x86_64-threads.exe \
+              fortransformer-threads-LICENSE-libomp.txt \
               fortransformer-source.tar.gz fortransformer-runtime-sources.tar.gz SHA256SUMS.txt
           fi

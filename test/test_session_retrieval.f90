@@ -111,7 +111,7 @@ contains
   subroutine fixture(path,content)
     character(*), intent(in) :: path,content
     integer :: unit
-    open(newunit=unit,file=path,status="new",access="stream",form="unformatted")
+    open(newunit=unit,file=path,status="replace",access="stream",form="unformatted")
     write(unit) content
     close(unit)
   end subroutine

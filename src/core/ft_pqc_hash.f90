@@ -323,8 +323,8 @@ contains
     logical :: ex
 
     digest_hex = repeat("0", 128)
-    inquire (file=path, exist=ex, size=fsize)
-    if (.not. ex .or. fsize < 0_int64) then
+    inquire (file=path, exist=ex)
+    if (.not. ex) then
       status = ft_status_err(FT_ERR_IO, "cannot stat file for SHA-512: " // trim(path))
       return
     end if
@@ -333,6 +333,13 @@ contains
           status="old", action="read", iostat=ios)
     if (ios /= 0) then
       status = ft_status_err(FT_ERR_IO, "cannot open file for SHA-512: " // trim(path))
+      return
+    end if
+    ! Ask by unit. Asking by name gives no size with Flang on Windows.
+    inquire (unit=u, size=fsize, iostat=ios)
+    if (ios /= 0 .or. fsize < 0_int64) then
+      close (u)
+      status = ft_status_err(FT_ERR_IO, "cannot stat file for SHA-512: " // trim(path))
       return
     end if
 
@@ -549,8 +556,8 @@ contains
     logical :: ex
 
     digest_hex = repeat("0", 64)
-    inquire (file=path, exist=ex, size=fsize)
-    if (.not. ex .or. fsize < 0_int64) then
+    inquire (file=path, exist=ex)
+    if (.not. ex) then
       status = ft_status_err(FT_ERR_IO, "cannot stat file for SHA3-256: " // trim(path))
       return
     end if
@@ -558,6 +565,13 @@ contains
           status="old", action="read", iostat=ios)
     if (ios /= 0) then
       status = ft_status_err(FT_ERR_IO, "cannot open file for SHA3-256: " // trim(path))
+      return
+    end if
+    ! Ask by unit. Asking by name gives no size with Flang on Windows.
+    inquire (unit=u, size=fsize, iostat=ios)
+    if (ios /= 0 .or. fsize < 0_int64) then
+      close (u)
+      status = ft_status_err(FT_ERR_IO, "cannot stat file for SHA3-256: " // trim(path))
       return
     end if
     call ft_keccak_init(ctx, 136, 6)
@@ -615,8 +629,8 @@ contains
     logical :: ex
 
     digest_hex = repeat("0", 128)
-    inquire (file=path, exist=ex, size=fsize)
-    if (.not. ex .or. fsize < 0_int64) then
+    inquire (file=path, exist=ex)
+    if (.not. ex) then
       status = ft_status_err(FT_ERR_IO, "cannot stat file for SHA3-512: " // trim(path))
       return
     end if
@@ -624,6 +638,13 @@ contains
           status="old", action="read", iostat=ios)
     if (ios /= 0) then
       status = ft_status_err(FT_ERR_IO, "cannot open file for SHA3-512: " // trim(path))
+      return
+    end if
+    ! Ask by unit. Asking by name gives no size with Flang on Windows.
+    inquire (unit=u, size=fsize, iostat=ios)
+    if (ios /= 0 .or. fsize < 0_int64) then
+      close (u)
+      status = ft_status_err(FT_ERR_IO, "cannot stat file for SHA3-512: " // trim(path))
       return
     end if
     call ft_keccak_init(ctx, 72, 6)

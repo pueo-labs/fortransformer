@@ -151,7 +151,7 @@ contains
   subroutine create(path,text)
     character(*),intent(in) :: path,text
     integer :: u
-    open(newunit=u,file=path,status="new",access="stream",form="unformatted")
+    open(newunit=u,file=path,status="replace",access="stream",form="unformatted")
     write(u) text
     close(u)
   end subroutine

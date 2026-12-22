@@ -32,7 +32,7 @@ one. See [which download to use](../packaging/README.md#which-download-to-use).
 `--par` selects the `do concurrent` kernels, and the compiler decides whether
 they run on several cores. Flang also builds on macOS and Windows. The flags
 are in [release.yml](../.github/workflows/release.yml). For streaming
-callbacks there, pass a module procedure, because Flang cannot call an internal
+callbacks there, pass a module procedure, because Flang can crash with an internal
 one. For repeated research sessions on Gorgon Halo use the
 [measured native build](inference-comparison.md#reproduction).
 

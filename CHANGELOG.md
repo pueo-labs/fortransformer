@@ -6,7 +6,7 @@
 - Apply a [LoRA adapter](docs/lora.md) with `--lora FILE` in `run`, `ask`, `chat` and `ppl`. The base weights are not changed or copied. An adapter that does not fit the base file's normalization vectors is refused.
 - Saved KV state now depends on `--yarn-scale` and `--yarn-orig-ctx`. State saved under one setting used to load under another. Files saved with either option must be made again.
 - Add [threaded downloads](packaging/README.md#which-download-to-use) for Linux, macOS and Windows. On hosted runners they process prompts 1.7 to 4 times and generate 2 to 4.5 times as fast as the 1.5.0 files.
-- Speed up Q4_K and Q6_K weights with [16-bit activations](docs/inference-comparison.md#wider-activations-in-160). A threaded Flang build generates 2.2 times as fast with the same bits. A single-threaded gfortran build with AVX2 processes prompts 6% slower.
+- Speed up Q4_K and Q6_K weights with [16-bit activations](docs/inference-comparison.md#wider-activations-in-160). A threaded Flang build generates 2.2 times as fast with the same bits. A single-threaded gfortran build with AVX2 processes prompts 7% slower.
 - Measure how far [rounding alone moves logits](docs/parity.md#how-much-noise-a-quantized-model-has).
 - Build with Flang on macOS and Windows.
 - Fix memory corruption when a crafted GGUF file of a dense architecture declares more active experts than it has. Such files are now refused.
@@ -513,7 +513,7 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 
 - Hold K-quant activations as 16-bit integers, handle several prompt tokens per unpacked block, and sum decode blocks whole.
 - Publish Flang builds that use every core, tested in the release job on each system.
-- Predict overflow in the calculator and move the streaming callback to a module, so that Flang can build for macOS and Windows.
+- Ask for file sizes through open files and replace files in place, because the Flang runtime on Windows cannot do either by name.
 - Measure rounding noise in Q4_K_M and Q8_0 models.
 
 ## Wave 55. A second look at every input

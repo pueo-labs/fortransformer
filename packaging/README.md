@@ -34,7 +34,7 @@ downloaded bytes.
   `fortransformer-windows-x86_64-threads.exe` (Flang builds that use every core, from 1.6.0)
 - `fortransformer-source.tar.gz` (the tagged project source, including the build workflow)
 - `fortransformer-runtime-sources.tar.gz` (GCC runtime source and notices plus the Debian glibc source package for Linux)
-- `SHA256SUMS.txt` (SHA-256 digests for all binaries and both archives)
+- `SHA256SUMS.txt` (SHA-256 digests for all binaries and the archives)
 
 From 1.6.0, GitHub also keeps a signed record of the commit and workflow run
 that built each file. Check one with
@@ -44,7 +44,7 @@ that built each file. Check one with
 
 | File | Speed | Needs |
 |---|---|---|
-| Name ends in `-threads` | Uses every core. [About 2 to 4 times as fast](../docs/inference-comparison.md#threaded-downloads) on hosted runners. | On x86_64, a CPU with AVX2 and FMA (Intel Core from 2013, AMD from 2015). On Linux, glibc 2.34 or later, such as Ubuntu 22.04. |
+| Name ends in `-threads` | Uses every core. [1.7 to 4.5 times as fast](../docs/inference-comparison.md#threaded-downloads) on hosted runners. | On x86_64, a CPU with AVX2 and FMA (Intel Core from 2013, AMD from 2015). On Linux, glibc 2.34 or later, such as Ubuntu 22.04. |
 | Plain name | One core | Any CPU of the named type. The Linux file runs on any distribution. |
 
 If a threaded file stops with an illegal instruction, use the plain one. Set
@@ -53,7 +53,9 @@ If a threaded file stops with an illegal instruction, use the plain one. Set
 
 The plain Linux build is static. macOS uses system libraries and static compiler
 runtimes. Windows uses the UCRT64 build and Windows system DLLs. Match the
-CPU architecture before running. The binaries include GNU runtime code.
+CPU architecture before running. The plain binaries include GNU runtime code. The threaded ones
+include the LLVM Fortran and OpenMP runtimes, whose licence is in
+`fortransformer-threads-LICENSE-libomp.txt`.
 See the accompanying copyright files, GCC Runtime Library Exception,
 [libquadmath licensing note](https://gcc.gnu.org/onlinedocs/gfortran/Link-Options.html)
 and glibc notices. To relink, extract the project source, build the desired

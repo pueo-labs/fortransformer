@@ -1,7 +1,7 @@
 !> How far do logits move when nothing but the last bit of some weights changes?
 !> usage: measure_noise MODEL PROMPT_TOKENS TRIALS
-!> Each trial moves every normalization weight up or down by one unit in the last
-!> place and compares the final prompt logits with those of the unchanged file.
+!> Each trial moves the attention, feed-forward and output normalization weights
+!> up or down by one unit in the last place and compares the final prompt logits with those of the unchanged file.
 program measure_noise
   use, intrinsic :: iso_fortran_env, only: int32, int64, real32, real64
   use fortransformer

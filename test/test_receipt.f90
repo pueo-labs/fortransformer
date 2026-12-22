@@ -190,7 +190,7 @@ contains
     logical, intent(in), optional :: carriage
     integer :: u, i
     call wipe(bad)
-    open (newunit=u, file=bad, status="new", action="write", access="stream", form="unformatted")
+    open (newunit=u, file=bad, status="replace", action="write", access="stream", form="unformatted")
     do i = 1, size(lines)
       write (u) trim(lines(i))
       if (present(carriage)) write (u) achar(13)

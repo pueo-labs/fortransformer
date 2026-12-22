@@ -112,8 +112,8 @@ Summary of the derived classes from [docs/math/05-cost.md](math/05-cost.md#55-to
 
 ### How much noise a quantized model has
 
-A logit gap needs a scale. `example/measure_noise.f90` moves every
-normalization weight by one unit in the last place, up or down at random, and
+A logit gap needs a scale. `example/measure_noise.f90` moves the
+attention, feed-forward and output normalization weights by one unit in the last place, up or down at random, and
 compares the final prompt logits with those of the unchanged file. Two correct
 engines that add in a different order can easily differ by that much inside a
 layer.
@@ -124,11 +124,11 @@ layer.
 | Q8_0 | 0.30 to 0.42 | 0.0013 to 0.0042 | 0 of 3 |
 
 Activations are rounded to 8 bits in every layer, so a change in the last bit
-can move a value to the next step, and later layers amplify it. The gap of
-0.9 to 1.3 between this engine and `llama.cpp` on Q4_K_M files is about this size.
-It therefore says nothing about a kernel. The per-operation checks in step 2 do,
-and they compare integer sums exactly. Three
-trials on one prompt do not give a general rate of changed tokens.
+can move a value to the next step, and later layers amplify it. A
+logit gap of about 1 to another engine on a Q4_K_M file is therefore no evidence
+of a wrong kernel. Use the per-operation checks in step 2 for that. They compare
+integer sums exactly. Three trials on one prompt do not give a general rate of
+changed tokens.
 
 ## 5. Standard parity report format
 
