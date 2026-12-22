@@ -64,7 +64,7 @@ module fortransformer
   use ft_tokenizer, only: ft_tokenizer_t, ft_detok_stream_t, &
                           ft_tokenizer_load_gguf, ft_tokenizer_free, &
                           ft_tokenizer_lookup, ft_tokenizer_is_eog, &
-                          ft_tokenizer_token_text, &
+                          ft_tokenizer_token_text, ft_tokenizer_token_bytes, &
                           ft_tokenizer_encode, ft_tokenizer_detokenize, &
                           ft_detok_stream_init, ft_detok_stream_push, &
                           ft_detok_stream_flush
@@ -107,7 +107,9 @@ module fortransformer
                             ft_nml_fsm_init, ft_nml_fsm_can_accept, &
                             ft_nml_fsm_step, ft_nml_fsm_is_done, &
                             ft_generate_choices_constrained, ft_generate_json_constrained, &
-                            ft_generate_namelist_constrained
+                            ft_generate_namelist_constrained, ft_generate_schema_constrained
+  use ft_schema, only: ft_schema_t, ft_schema_state_t, ft_schema_compile, &
+                       ft_schema_step, ft_schema_is_done
   use ft_team, only: FT_TEAM_MAX_POSTS, FT_TEAM_MAX_ROUNDS, &
                      ft_bb_entry_t, ft_blackboard_t, ft_team_result_t, &
                      ft_bb_init, ft_bb_post, ft_bb_get, ft_bb_snapshot, &
@@ -217,7 +219,7 @@ module fortransformer
             ft_bpe_decode_utf8, ft_bpe_pretokenize
   public :: ft_tokenizer_t, ft_detok_stream_t, ft_tokenizer_load_gguf, &
             ft_tokenizer_free, ft_tokenizer_lookup, ft_tokenizer_is_eog, &
-            ft_tokenizer_token_text, &
+            ft_tokenizer_token_text, ft_tokenizer_token_bytes, &
             ft_tokenizer_encode, ft_tokenizer_detokenize, &
             ft_detok_stream_init, ft_detok_stream_push, ft_detok_stream_flush
   public :: FT_CHAT_AUTO, FT_CHAT_CHATML, FT_CHAT_LLAMA3, ft_chat_msg_t, &
@@ -252,7 +254,8 @@ module fortransformer
             ft_nml_fsm_init, ft_nml_fsm_can_accept, &
             ft_nml_fsm_step, ft_nml_fsm_is_done, &
             ft_generate_choices_constrained, ft_generate_json_constrained, &
-            ft_generate_namelist_constrained
+            ft_generate_namelist_constrained, ft_generate_schema_constrained
+  public :: ft_schema_t, ft_schema_state_t, ft_schema_compile, ft_schema_step, ft_schema_is_done
   public :: FT_TEAM_MAX_POSTS, FT_TEAM_MAX_ROUNDS, &
             ft_bb_entry_t, ft_blackboard_t, ft_team_result_t, &
             ft_bb_init, ft_bb_post, ft_bb_get, ft_bb_snapshot, &

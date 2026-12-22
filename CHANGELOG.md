@@ -3,6 +3,9 @@
 ## Unreleased
 
 - [Save a receipt and repeat a run](docs/receipts.md) with `run --receipt` and `replay`. The result says whether every logit matched and names the first difference.
+- Fill in [named, typed fields](docs/schema-output.md) with `--schema`, as JSON or as a Fortran namelist that a standard `read` accepts.
+- Fix `--json-object`. It accepted text that is not JSON, such as `{"a":tre}`, `{"a" "b"}` and a trailing comma, and it could write control tokens as text. It now follows the RFC 8259 grammar.
+- Report constrained output that reaches the token limit as an error with status 1. It used to return an unfinished object with status 0. In `run`, these modes now default to 256 tokens.
 - Make `--deterministic` give the same bits on Windows, Linux and macOS. The rotary table used each system's own sine, cosine and power functions, so logits could differ in the last bit. Deterministic logits change slightly from 1.4.0.
 - Turn off fused multiply-add contraction in the `release` profile. Results on arm64 change slightly and now follow the same rounding as x86_64.
 
@@ -485,6 +488,13 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - Decode Q4_K coefficients once, group experts per tile and share cache rows between query heads. Bits stay the same.
 - Plan session memory and return a status when an allocation fails.
 - Test with threaded Flang and with address and undefined behavior checks on every change. Compile for NVIDIA GPUs when source files change.
+
+## Wave 52. Output a program can read
+
+- Compile a JSON Schema subset into a byte automaton with a JSON or namelist layout. Refuse every unsupported keyword by name.
+- Replace the loose JSON checker with the exact grammar and run every masked mode through one loop with a token byte table.
+- Compare both with complete lists of valid output at every byte, a separate parser and the compiler's namelist reader.
+- Measure accuracy and time with and without the constraint on 48 generated notes.
 
 ## Wave 51. Repeat a run
 

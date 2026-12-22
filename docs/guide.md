@@ -122,6 +122,8 @@ fortransformer agent --par --no-think --ctx 2048 /path/to/model.gguf \
 fortransformer run --par --choices "Paris,London,Berlin,Tokyo" --json /path/to/model.gguf "The capital of France is "
 fortransformer run --par --json-object --max-tokens 64 /path/to/model.gguf "Return JSON: "
 fortransformer run --par --namelist --max-tokens 64 /path/to/model.gguf "Return Fortran namelist: "
+# Named fields with types and ranges, as JSON or a namelist (see schema-output.md):
+fortransformer run --par --schema fields.json /path/to/model.gguf "Fill in the run card: "
 
 # Isolated-context Planner -> Executor -> Verifier blackboard bot team (+ Markdown trace):
 fortransformer team --par --no-think --max-rounds 2 --save-trace trace.md /path/to/model.gguf \
@@ -142,13 +144,13 @@ fortransformer a2a --serve [/path/to/model.gguf]
 ### Complete CLI Flag Reference
 
 - Direct shorthand: `fortransformer <model.gguf>` (interactive chat), `fortransformer <model.gguf> "<prompt>"` (streamed one-shot `ask`), `fortransformer <model.safetensors>` (inspector)
-- `ask [--raw] [--no-think] [--system MSG] [--temp T] [--top-p P] [--top-k K] [--min-p M] [--max-tokens N] [--ctx C] [--choices A,B,C | --json-object | --namelist] [--json] [--quiet] [--no-color] [--kv-f16|--kv-q8] [--ref|--opt|--par] [--deterministic] [--seed S] [model.gguf] <prompt>`
+- `ask [--raw] [--no-think] [--system MSG] [--temp T] [--top-p P] [--top-k K] [--min-p M] [--max-tokens N] [--ctx C] [--choices A,B,C | --json-object | --namelist | --schema FILE [--namelist]] [--json] [--quiet] [--no-color] [--kv-f16|--kv-q8] [--ref|--opt|--par] [--deterministic] [--seed S] [model.gguf] <prompt>`
 - `info [--split] [--sha256] [--sha512] [--sha3-512] [--json] [model.gguf|model.safetensors]`
 - `sign [--passphrase S|--passphrase-stdin] <file> <sig.ftsig>` / `verify <file> <sig.ftsig> <expected_pk_hex>` (or `verify --trust-embedded-key <file> <sig.ftsig>`)
 - `models [--sha256|--sha512|--sha3-512] <model1.gguf> [model2.gguf ...]`
 - `tokenize [--bos|--no-bos] [--special] [--ids|--count] [--file] <model.gguf> <text|file>`
 - `tokenize --decode [--special] <model.gguf> <id1,id2,...>` / `tokenize --vocab <model.gguf> <id|substring>`
-- `run [--max-tokens N] [--ctx C] [--temp T] [--top-k K] [--top-p P] [--min-p M] [--repeat-penalty R] [--presence-penalty P] [--frequency-penalty F] [--dry-multiplier M] [--dry-base B] [--dry-allowed-length L] [--xtc-prob P] [--xtc-threshold T] [--top-n-sigma N] [--typical-p P] [--mirostat-tau T] [--mirostat-eta E] [--logit-bias ID:VAL,...] [--yarn-scale S] [--yarn-orig-ctx N] [--seed S] [--gumbel] [--draft M] [--draft-k K] [--lookup] [--lookup-n N] [--lookup-k K] [--choices A,B,C] [--json-object] [--namelist] [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--stop S] [--save-kv NEW_FILE] [--load-kv F] [--kv-dir DIR] [--kv-f16|--kv-q8] [--opt|--par] [--deterministic] [--stream] [--plain|--json] [--receipt NEW_FILE] <model.gguf> <prompt>`
+- `run [--max-tokens N] [--ctx C] [--temp T] [--top-k K] [--top-p P] [--min-p M] [--repeat-penalty R] [--presence-penalty P] [--frequency-penalty F] [--dry-multiplier M] [--dry-base B] [--dry-allowed-length L] [--xtc-prob P] [--xtc-threshold T] [--top-n-sigma N] [--typical-p P] [--mirostat-tau T] [--mirostat-eta E] [--logit-bias ID:VAL,...] [--yarn-scale S] [--yarn-orig-ctx N] [--seed S] [--gumbel] [--draft M] [--draft-k K] [--lookup] [--lookup-n N] [--lookup-k K] [--choices A,B,C] [--json-object] [--namelist] [--schema FILE] [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--stop S] [--save-kv NEW_FILE] [--load-kv F] [--kv-dir DIR] [--kv-f16|--kv-q8] [--opt|--par] [--deterministic] [--stream] [--plain|--json] [--receipt NEW_FILE] <model.gguf> <prompt>`
 - `replay [--ref|--opt|--par] [--deterministic] <model.gguf> <receipt>` repeats a [recorded run](receipts.md)
 - `chat [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--ctx C] [--max-tokens N] [--temp T] [--dry-multiplier M] [--xtc-prob P] [--yarn-scale S] [--yarn-orig-ctx N] [--stop S] [--seed S] [--kv-f16|--kv-q8] [--ref|--opt|--par] [--deterministic] [--plain] [--no-color] [model.gguf]`
 - `bench [--pp N] [--tg M] [--reps R] [--kv-f16|--kv-q8] [--opt|--par|--compare] <model.gguf>`

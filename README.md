@@ -25,6 +25,7 @@ connections.
 | Build agents and teams | `agent` calls local tools. `team` runs a planner, executor and reviewer with separate contexts on one model. Inspect the draft, evidence and verdict. |
 | Connect local applications | `mcp` exposes tools and resources. `a2a` exchanges tasks and results. Both use JSON-RPC over standard input and output. |
 | Work with scientific data | [Route a request to a numerical procedure](example/route_numerics.f90) on an array already in memory. The values stay in the application. |
+| Fill in typed fields | [`--schema`](docs/schema-output.md). Get JSON or a Fortran namelist with exactly the fields, types and ranges your program reads. |
 | Repeat a run | [`run --receipt` and `replay`](docs/receipts.md). Save a small record, then check every logit again on another compiler or machine. |
 | Evaluate and verify | `ppl`, `eval`, `bench` and `doctor`. Measure quality and throughput, check [numerical parity](docs/parity.md), and use `sign` and `verify` for model provenance. |
 
@@ -53,6 +54,7 @@ fortransformer chat                     # /help  /kv  /stats  /temp  /think  /sa
 # 3. Constrained output (closed-set choices, JSON object, or Fortran &namelist)
 fortransformer ask --choices "Paris,London,Berlin,Tokyo" --json "Capital of France:"
 fortransformer ask --json-object "Return name and release year of Fortran."
+fortransformer ask --schema fields.json --namelist "Fill in the run card."   # exact fields and types
 
 # 4. Inspect, benchmark, or post-quantum sign any local model
 fortransformer info model.gguf          # also auto-inspects model.safetensors

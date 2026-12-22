@@ -29,7 +29,8 @@ module ft_tokenizer
   public :: ft_tokenizer_t, ft_detok_stream_t
   public :: ft_tokenizer_load_gguf, ft_tokenizer_free, ft_tokenizer_lookup
   public :: ft_tokenizer_is_eog
-  public :: ft_tokenizer_token_text, ft_tokenizer_encode, ft_tokenizer_detokenize
+  public :: ft_tokenizer_token_text, ft_tokenizer_token_bytes
+  public :: ft_tokenizer_encode, ft_tokenizer_detokenize
   public :: ft_detok_stream_init, ft_detok_stream_push, ft_detok_stream_flush
   public :: ft_fnv1a_hash32
 
@@ -732,6 +733,52 @@ contains
     status = ft_status_ok()
   end subroutine ft_tokenizer_detokenize
 
+  !> Return the exact bytes one token writes, control tokens included. Bytes may
+  !> stop inside a UTF-8 character, and a leading space is kept.
+  subroutine ft_tokenizer_token_bytes(tok, id0, bytes, status)
+    type(ft_tokenizer_t), intent(in) :: tok
+    integer(int32), intent(in) :: id0
+    character(len=:), allocatable, intent(out) :: bytes
+    type(ft_status_t), intent(out) :: status
+    integer(int64) :: idx1, s0, e0
+
+    bytes = ""
+    if (.not. tok%loaded) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "tokenizer is not loaded")
+      return
+    end if
+    if (id0 < 0_int32 .or. id0 >= tok%vocab_size) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "token ID out of vocabulary range")
+      return
+    end if
+    status = ft_status_ok()
+    idx1 = int(id0, int64) + 1_int64
+    if (tok%is_bpe) then
+      s0 = tok%offsets(idx1)
+      e0 = tok%offsets(idx1 + 1_int64) - 1_int64
+      if (e0 >= s0) then
+        if (tok%token_types(idx1) == FT_TOK_CONTROL .or. &
+            tok%token_types(idx1) == FT_TOK_USER_DEFINED) then
+          bytes = tok%pool(s0:e0)
+        else
+          bytes = ft_bpe_decode_utf8(tok%pool(s0:e0))
+        end if
+      else
+        bytes = ""
+      end if
+    else if (tok%byte_val(idx1) >= 0_int32) then
+      bytes = char(tok%byte_val(idx1))
+    else
+      s0 = tok%offsets(idx1)
+      e0 = tok%offsets(idx1 + 1_int64) - 1_int64
+      if (e0 >= s0) then
+        call replace_spm_spaces(tok%pool(s0:e0), bytes)
+      else
+        bytes = ""
+      end if
+    end if
+  end subroutine ft_tokenizer_token_bytes
+
   pure subroutine ft_detok_stream_init(ds, strip_first_space)
     type(ft_detok_stream_t), intent(out) :: ds
     logical, intent(in) :: strip_first_space
@@ -751,9 +798,8 @@ contains
     type(ft_status_t), intent(out) :: status
     logical, intent(in), optional :: include_special
     logical :: inc_spec
-    integer(int64) :: idx1, s0, e0
+    integer(int64) :: idx1
     character(len=:), allocatable :: decoded, combined
-    character(len=1) :: ch1
     integer :: tail, n_comb
 
     emitted = ""
@@ -775,31 +821,8 @@ contains
       return
     end if
 
-    if (tok%is_bpe) then
-      s0 = tok%offsets(idx1)
-      e0 = tok%offsets(idx1 + 1_int64) - 1_int64
-      if (e0 >= s0) then
-        if (tok%token_types(idx1) == FT_TOK_CONTROL .or. &
-            tok%token_types(idx1) == FT_TOK_USER_DEFINED) then
-          decoded = tok%pool(s0:e0)
-        else
-          decoded = ft_bpe_decode_utf8(tok%pool(s0:e0))
-        end if
-      else
-        decoded = ""
-      end if
-    else if (tok%byte_val(idx1) >= 0_int32) then
-      ch1 = char(tok%byte_val(idx1))
-      decoded = ch1
-    else
-      s0 = tok%offsets(idx1)
-      e0 = tok%offsets(idx1 + 1_int64) - 1_int64
-      if (e0 >= s0) then
-        call replace_spm_spaces(tok%pool(s0:e0), decoded)
-      else
-        decoded = ""
-      end if
-    end if
+    call ft_tokenizer_token_bytes(tok, id0, decoded, status)
+    if (.not. ft_is_ok(status)) return
 
     if (.not. ds%started .and. len(decoded) > 0) then
       ds%started = .true.
