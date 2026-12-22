@@ -257,7 +257,7 @@ contains
     integer :: u,v,rc,i
     character(2048) :: row
     character(:),allocatable :: transcript
-    open(newunit=u,file="pi-lab.tmp",status="new",action="write")
+    open(newunit=u,file="pi-lab.tmp",status="replace",action="write")
     write(u,'(a)') "Aster KITE","Birch FERN","Dune MINT","Dune ROSE"
     close(u)
     do i=1,3

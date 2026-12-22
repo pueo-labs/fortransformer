@@ -338,13 +338,15 @@ contains
 
   !> Save the used portion of a KV cache and its cached prompt prefix to a
   !> compact pure-Fortran stream file ("FTKV0001") verified by model SHA-256.
-  subroutine ft_kv_cache_save(path, cache, model_sha256, prompt_ids, status, n_used_override)
+  subroutine ft_kv_cache_save(path, cache, model_sha256, prompt_ids, status, n_used_override, replace)
     character(len=*), intent(in) :: path
     type(ft_kv_cache_t), intent(in) :: cache
     character(len=64), intent(in) :: model_sha256
     integer(int32), contiguous, intent(in) :: prompt_ids(:)
     type(ft_status_t), intent(out) :: status
     integer, intent(in), optional :: n_used_override
+    logical, intent(in), optional :: replace !! overwrite an existing file
+    logical :: over
     integer :: u, ios, n_save, close_ios
     integer(int32) :: endian_tag, n_prompt, n_used32, n_lay32, n_kvh32, d_h32
 
@@ -352,6 +354,8 @@ contains
       status = ft_status_err(FT_ERR_INVALID_ARG, "KV cache is not initialized for save")
       return
     end if
+    over = .false.
+    if (present(replace)) over = replace
     n_save = cache%n_used
     if (present(n_used_override)) then
       if (n_used_override < 0 .or. n_used_override > cache%n_used) then
@@ -372,7 +376,7 @@ contains
     d_h32    = int(cache%d_h, int32)
 
     open (newunit=u, file=path, access="stream", form="unformatted", &
-          status="new", action="write", iostat=ios)
+          status=trim(merge("replace", "new    ", over)), action="write", iostat=ios)
     if (ios /= 0) then
       status = ft_status_err(FT_ERR_IO, "cannot create KV snapshot, choose a new writable path: " // trim(path))
       return
@@ -661,16 +665,15 @@ contains
       call ft_kv_cache_load(fpath, held, model_sha256, held_ids, status)
       call ft_kv_cache_free(held)
       if (ft_is_ok(status)) return
+      ! Delete first, so a link to another file is removed and not written through.
+      ! Flang on Windows cannot delete, and there the file is replaced in place.
       open (newunit=u, file=fpath, status="old", action="readwrite", iostat=ios)
       if (ios == 0) close (u, status="delete", iostat=ios)
-      if (ios /= 0) then
-        status = ft_status_err(FT_ERR_IO, "cannot replace damaged cache entry: " // fpath)
-        return
-      end if
+      inquire (file=fpath, exist=exists)
     end if
     ! Zero-copy prefix save via n_used_override
     call ft_kv_cache_save(fpath, cache, model_sha256, prompt_ids(1:n_p), status, &
-                          n_used_override=n_p)
+                          n_used_override=n_p, replace=exists)
   end subroutine ft_kv_radix_save
 
   !> Probe cache_dir for the longest content-addressed SHA3-256 prefix matching

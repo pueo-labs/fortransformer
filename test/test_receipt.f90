@@ -5,7 +5,8 @@ program test_receipt
   use ft_fixture_gen, only: ft_gen_synthetic_moe_gguf
   use ft_gguf, only: GGML_TYPE_F32
   implicit none
-  character(len=*), parameter :: gguf = "test_receipt.tmp.gguf", path = "test_receipt.tmp.txt"
+  character(len=*), parameter :: gguf = "test_receipt.tmp.gguf"
+  character(len=22) :: path = "test_receipt_0.tmp.txt" !! a new name for each cache type
   character(len=*), parameter :: bad = "test_receipt_bad.tmp.txt"
   type(ft_status_t) :: st
   integer :: failed = 0
@@ -71,6 +72,8 @@ contains
     call ft_receipt_begin(r, sha, prompt, huge(1), 1_int64, sp, FT_KV_F32, .false., .true., .false., st)
     call check(st%code == FT_ERR_LIMIT, "too many steps")
     do kind_kv = FT_KV_F32, FT_KV_Q8_0
+      call wipe(path)
+      write (path(14:14), '(i1)') kind_kv
       call wipe(path)
       call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, 24, st, kind_kv)
       call ft_workspace_init(ws, model%hp, st, 24)
@@ -190,7 +193,7 @@ contains
     logical, intent(in), optional :: carriage
     integer :: u, i
     call wipe(bad)
-    open (newunit=u, file=bad, status="new", action="write", access="stream", form="unformatted")
+    open (newunit=u, file=bad, status="replace", action="write", access="stream", form="unformatted")
     do i = 1, size(lines)
       write (u) trim(lines(i))
       if (present(carriage)) write (u) achar(13)

@@ -9,7 +9,7 @@ program test_checkpoint
   type(ft_documents_t) :: docs,docs2
   type(ft_status_t) :: st
   character(*), parameter :: lf=achar(10),note="checkpoint-note.txt",source="checkpoint-graph.txt"
-  character(*), parameter :: snap="test-session.ftpi",bad="test-bad.ftpi"
+  character(*), parameter :: snap="test-session.ftpi",snap2="test-session2.ftpi",bad="test-bad.ftpi"
   character(*), parameter :: raw="module star"//lf//"use light"//lf//"end module"//lf
   character(:), allocatable :: payload,data,altered
   integer :: id,k
@@ -93,19 +93,19 @@ program test_checkpoint
   if (.not.ft_is_ok(st).or.kg2%n_edges/=1.or.resumed%attached/=2) error stop "graph reattach"
   call read_delete(source,altered)
 
-  call ft_pi_checkpoint(snap,tree,journal,.true.,st)
+  call ft_pi_checkpoint(snap2,tree,journal,.true.,st)
   if (.not.ft_is_ok(st)) error stop "full checkpoint"
   call start(other,resumed)
   resumed%model="different"
-  call ft_pi_restore(snap,other,resumed,st)
+  call ft_pi_restore(snap2,other,resumed,st)
   if (ft_is_ok(st).or.other%n_nodes/=0) error stop "wrong model"
   call start(other,resumed)
   resumed%step_tokens=8
-  call ft_pi_restore(snap,other,resumed,st)
+  call ft_pi_restore(snap2,other,resumed,st)
   if (.not.ft_is_ok(st).or.resumed%step_tokens/=8) error stop "resume cannot expand token budget"
   if (resumed%receipts(2)%observations/="calc: 42") error stop "observation lost"
   if (resumed%receipts(2)%review/="team/source_check: REVISE") error stop "check lost"
-  call read_delete(snap,data)
+  call read_delete(snap2,data)
   payload=data(:len(data)-64)
   call reject("FTPI0002"//payload(9:))
   call reject(payload//"x")
@@ -151,7 +151,7 @@ contains
   subroutine create(path,text)
     character(*),intent(in) :: path,text
     integer :: u
-    open(newunit=u,file=path,status="new",access="stream",form="unformatted")
+    open(newunit=u,file=path,status="replace",access="stream",form="unformatted")
     write(u) text
     close(u)
   end subroutine

@@ -48,7 +48,7 @@ contains
     dim = max(d, f, q)
     per_col = 4_int64 * (3_int64 * d + 2_int64 * q + 2_int64 * kv + 3_int64 * f + &
                          2_int64 * int(max(1, hp%n_rot / 2), int64))
-    per_col = per_col + 2_int64 * dim + 4_int64 * blocks(dim, FT_QK8_0) + 68_int64 * blocks(dim, FT_QK_K)
+    per_col = per_col + 3_int64 * dim + 4_int64 * blocks(dim, FT_QK8_0) + 68_int64 * blocks(dim, FT_QK_K)
     per_col = per_col + 4_int64 * int(max(1, n_end), int64) * int(hp%n_heads, int64)
     if (hp%n_experts > 0) then
       fe = int(hp%n_ff_exp, int64)
@@ -56,7 +56,7 @@ contains
       dim = max(d, fe)
       per_col = per_col + 8_int64 * k + 8_int64 + 4_int64 * (2_int64 * d + 3_int64 * fe + d * k)
       per_col = per_col + blocks(dim, FT_QK8_0) * (4_int64 + FT_QK8_0) + &
-                blocks(dim, FT_QK_K) * (68_int64 + FT_QK_K)
+                blocks(dim, FT_QK_K) * (68_int64 + 2 * FT_QK_K)
     end if
     if (present(all_logits)) then
       if (all_logits) per_col = per_col + 4_int64 * int(hp%n_vocab, int64)

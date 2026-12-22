@@ -7,7 +7,26 @@
 !>   2. Causal attention heatmap (ft_eval_attn_map): upper triangle == 0, rows sum to 1,
 !>      head-averaged equals mean of per-head maps.
 !>   3. RFC 8259 JSON string escaping (ft_json_escape).
+!> Flang can crash when it passes an internal procedure that uses host variables.
+module ft_test_cancel
+  use, intrinsic :: iso_fortran_env, only: int32
+  implicit none
+  integer :: callback_count
+
+contains
+
+  subroutine cancel_first(id, text, stop_now)
+    integer(int32), intent(in) :: id
+    character(len=*), intent(in) :: text
+    logical, intent(inout) :: stop_now
+    if (id >= 0 .and. len(text) >= 0) callback_count = callback_count + 1
+    stop_now = .true.
+  end subroutine cancel_first
+
+end module ft_test_cancel
+
 program test_phase_d1
+  use ft_test_cancel, only: cancel_first, callback_count
   use fortransformer, only: int32, int64, real32, real64, &
                             ft_status_t, ft_is_ok, &
                             ft_model_t, ft_kv_cache_t, ft_workspace_t, &
@@ -21,7 +40,6 @@ program test_phase_d1
   use ft_speculative, only: ft_spec_pick, ft_spec_accept
   use ft_forward, only: ft_prefill_ref
   implicit none
-  integer :: callback_count
 
   call test_mass()
   call test_speculative_decoding()
@@ -76,14 +94,6 @@ contains
     if (ft_spec_pick([0d0,1d0,1d-45],0d0,[0d0,1d0,0d0]) /= 2) error stop "tiny residual"
     if (ft_spec_pick(p,0.5d0,p) /= 1) error stop "empty residual"
   end subroutine test_mass
-
-  subroutine cancel_first(id, text, stop_now)
-    integer(int32), intent(in) :: id
-    character(len=*), intent(in) :: text
-    logical, intent(inout) :: stop_now
-    if (id >= 0 .and. len(text) >= 0) callback_count = callback_count + 1
-    stop_now = .true.
-  end subroutine cancel_first
 
   subroutine test_speculative_decoding()
     character(len=*), parameter :: T_PATH = "ft_tmp_d1_target.gguf"

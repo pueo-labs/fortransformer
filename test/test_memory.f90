@@ -170,10 +170,12 @@ contains
   !> Repeat a full session life and require unchanged logits.
   subroutine lifecycles()
     real(real32), allocatable :: first(:)
-    integer :: round
+    integer :: round, u
     integer(int64) :: bytes
 
-    inquire (file=path, size=bytes)
+    open (newunit=u, file=path, status="old", action="read", access="stream", form="unformatted")
+    inquire (unit=u, size=bytes)
+    close (u)
     call ft_fixture_truncate_file(path, cut, bytes - 1, st)
     call check(ft_is_ok(st), "truncated copy")
     do round = 1, 25

@@ -234,9 +234,125 @@ jobs:
           name: fortransformer-windows-x86_64
           path: dist/
 
+  build-threads:
+    name: Build threaded binary on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The older image keeps the glibc requirement at 2.34.
+          - os: ubuntu-22.04
+            artifact: fortransformer-linux-x86_64-threads
+          - os: macos-15
+            artifact: fortransformer-macos-arm64-threads
+          - os: windows-latest
+            artifact: fortransformer-windows-x86_64-threads
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      ARTIFACT: ${{ matrix.artifact }}
+      FLAGS: -O3 -ffp-contract=off -fopenmp -fdo-concurrent-to-openmp=host
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: fortran-lang/setup-fpm@5659ecca26f004e0f3cb178692869f61afdbb2d9 # v12
+        with:
+          fpm-version: latest
+          github-token: ${{ github.token }}
+
+      - name: Build and test on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          key=/etc/apt/trusted.gpg.d/llvm.asc
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee "$key" > /dev/null
+          . /etc/os-release
+          echo "deb https://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-23 main" |
+            sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq flang-23 libomp-23-dev
+          mkdir -p "$HOME/bin" "dist/$ARTIFACT"
+          ln -s /usr/bin/flang-23 "$HOME/bin/flang"
+          export FPM_FC="$HOME/bin/flang"
+          "$FPM_FC" --version | head -n 1
+          fpm test --flag "$FLAGS -march=x86-64-v3" --link-flag "-fopenmp"
+          rm -rf build
+          fpm build --flag "$FLAGS -march=x86-64-v3" --link-flag "-fopenmp -Wl,-rpath,\$ORIGIN -Wl,--as-needed"
+          cp "$(find build -type f -name fortransformer -perm -111 | head -n 1)" "dist/$ARTIFACT/fortransformer"
+          cp -L /usr/lib/llvm-23/lib/libomp.so.5 "dist/$ARTIFACT/"
+          curl --retry 3 -fsSL -o "dist/$ARTIFACT/LICENSE-libomp.txt" \
+            https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-23.1.8/openmp/LICENSE.TXT
+          echo "fdad1758a9e1f9d5a81e18879b3406772115edc92c24bfa36b70c654f325e8e4  dist/$ARTIFACT/LICENSE-libomp.txt" |
+            sha256sum -c -
+          cp LICENSE "dist/$ARTIFACT/"
+          cd dist
+          tar -czf "$ARTIFACT.tar.gz" "$ARTIFACT"
+          # The macOS and Windows files contain the same OpenMP library.
+          mv "$ARTIFACT/LICENSE-libomp.txt" fortransformer-threads-LICENSE-libomp.txt
+          rm -r "$ARTIFACT"
+          sha256sum "$ARTIFACT.tar.gz" fortransformer-threads-LICENSE-libomp.txt > "$ARTIFACT.sha256"
+
+      - name: Build and test on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install -q flang libomp
+          flang --version | head -n 1
+          # A folder with only the archive makes the linker use it.
+          mkdir -p omp dist
+          cp "$(brew --prefix libomp)/lib/libomp.a" omp/
+          # Flang 23 on macOS looks for its static runtime under this other name.
+          rt=$(find -L "$(brew --prefix flang)/lib/clang" -name libflang_rt.runtime.a | head -n 1)
+          test -n "$rt"
+          ln -sf "$rt" "$(dirname "$rt")/libclang_rt.runtime_osx.a"
+          export FPM_FC=flang
+          fpm test --flag "$FLAGS" --link-flag "-L$PWD/omp -fopenmp -static-libflangrt"
+          cp "$(find build -type f -name fortransformer -perm +111 | head -n 1)" "dist/$ARTIFACT"
+          if otool -L "dist/$ARTIFACT" | grep homebrew; then exit 1; fi
+          (cd dist && shasum -a 256 "$ARTIFACT" > "$ARTIFACT.sha256")
+
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
+        if: runner.os == 'Windows'
+        with:
+          msystem: CLANG64
+          update: true
+          install: >-
+            mingw-w64-clang-x86_64-flang
+            mingw-w64-clang-x86_64-flang-rt
+            mingw-w64-clang-x86_64-llvm-openmp
+            mingw-w64-clang-x86_64-llvm-tools
+
+      - name: Put fpm where the MSYS2 shell finds it
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Copy-Item (Get-Command fpm).Source fpm.exe
+
+      - name: Build and test on Windows
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          flang --version | head -n 1
+          mkdir -p dist
+          (cd packaging/windows && windres utf8.rc -o ../../utf8.o)
+          export FPM_FC=flang
+          ./fpm.exe test --flag "$FLAGS -march=x86-64-v3" \
+            --link-flag "utf8.o -static -fopenmp -Wl,--stack,67108864"
+          cp "$(find build -type f -name fortransformer.exe | head -n 1)" "dist/$ARTIFACT.exe"
+          (cd dist && sha256sum "$ARTIFACT.exe" > "$ARTIFACT.sha256")
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/
+
   qualify:
-    name: Clean host verification on ${{ matrix.os }}
-    needs: [build-linux, build-macos, build-windows]
+    name: Clean host verification of ${{ matrix.artifact }}
+    needs: [build-linux, build-macos, build-windows, build-threads]
     strategy:
       fail-fast: false
       matrix:
@@ -249,6 +365,15 @@ jobs:
             suffix: ''
           - os: windows-latest
             artifact: fortransformer-windows-x86_64
+            suffix: .exe
+          - os: ubuntu-22.04
+            artifact: fortransformer-linux-x86_64-threads
+            suffix: ''
+          - os: macos-15
+            artifact: fortransformer-macos-arm64-threads
+            suffix: ''
+          - os: windows-latest
+            artifact: fortransformer-windows-x86_64-threads
             suffix: .exe
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
@@ -268,18 +393,27 @@ jobs:
           shasum_cmd=(sha256sum)
           if [[ "$RUNNER_OS" == macOS ]]; then shasum_cmd=(shasum -a 256); fi
           "${shasum_cmd[@]}" -c fixture.sha256
-          "${shasum_cmd[@]}" -c "$BIN.sha256"
+          if [[ -f "$BIN.sha256" ]]; then sum="$BIN.sha256"; else sum="${BIN%.exe}.sha256"; fi
+          "${shasum_cmd[@]}" -c "$sum"
+          if [[ -f "$BIN.tar.gz" ]]; then
+            tar -xzf "$BIN.tar.gz"
+            BIN="$BIN/fortransformer"
+          fi
           chmod +x "$BIN"
           file "$BIN"
           case "$RUNNER_OS" in
             Linux)
               file "$BIN" | grep -q 'x86-64'
-              file "$BIN" | grep -q 'statically linked'
+              if [[ "$BIN" == */* ]]; then
+                ldd "$BIN" | grep 'libomp.so.5 => .*-threads/'
+              else
+                file "$BIN" | grep -q 'statically linked'
+              fi
               export PATH=/usr/bin:/bin ;;
             macOS)
               file "$BIN" | grep -q arm64
               otool -L "$BIN"
-              if otool -L "$BIN" | grep -E 'lib(gfortran|quadmath|gcc_s)'; then exit 1; fi
+              if otool -L "$BIN" | grep -E 'lib(gfortran|quadmath|gcc_s|omp|flang)|homebrew'; then exit 1; fi
               export PATH=/usr/bin:/bin ;;
             Windows)
               file "$BIN" | grep -q 'x86-64'
@@ -295,6 +429,8 @@ jobs:
           cat reply.json
           grep -F '"prompt_tokens":' reply.json
           grep -F '"generated_tokens":2' reply.json
+          "./$BIN" run --par --json --sha256 --max-tokens 2 release-smoke.gguf hello > parallel.json
+          grep -F '"generated_tokens":2' parallel.json
           printf 'Aster 17 K\nBirch 95 K\n' > notes.txt
           printf '/add notes.txt\n/grounded on\n/find Aster\n/team Holly K\n/context\n/quit\n' |
             "./$BIN" pi --max-tokens 8 release-smoke.gguf > session.log
@@ -341,6 +477,9 @@ jobs:
             artifacts/fortransformer-linux-x86_64
             artifacts/fortransformer-macos-arm64
             artifacts/fortransformer-windows-x86_64.exe
+            artifacts/fortransformer-macos-arm64-threads
+            artifacts/fortransformer-windows-x86_64-threads.exe
+            artifacts/fortransformer-threads-LICENSE-libomp.txt
             artifacts/*.tar.gz
 
       - name: Assemble SHA256SUMS.txt and attach to GitHub Release
@@ -355,6 +494,7 @@ jobs:
             fortransformer-linux-x86_64.sha256 \
             fortransformer-macos-arm64.sha256 \
             fortransformer-windows-x86_64.exe.sha256 \
+            fortransformer-*-threads.sha256 \
             sources.sha256 > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
           cat SHA256SUMS.txt
@@ -364,6 +504,10 @@ jobs:
               fortransformer-linux-x86_64 \
               fortransformer-macos-arm64 \
               fortransformer-windows-x86_64.exe \
+              fortransformer-linux-x86_64-threads.tar.gz \
+              fortransformer-macos-arm64-threads \
+              fortransformer-windows-x86_64-threads.exe \
+              fortransformer-threads-LICENSE-libomp.txt \
               fortransformer-source.tar.gz fortransformer-runtime-sources.tar.gz SHA256SUMS.txt
           else
             prerelease_flag=""
@@ -377,5 +521,9 @@ jobs:
               fortransformer-linux-x86_64 \
               fortransformer-macos-arm64 \
               fortransformer-windows-x86_64.exe \
+              fortransformer-linux-x86_64-threads.tar.gz \
+              fortransformer-macos-arm64-threads \
+              fortransformer-windows-x86_64-threads.exe \
+              fortransformer-threads-LICENSE-libomp.txt \
               fortransformer-source.tar.gz fortransformer-runtime-sources.tar.gz SHA256SUMS.txt
           fi

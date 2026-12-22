@@ -1,7 +1,7 @@
 !> Wave 3 F32 reference forward pass, prefill, greedy decoding, --dump-ops
 !> tensor summary emitter, and one-token inspector trace (Issue #8).
 module ft_forward
-  use ft_kinds, only: int8, int32, int64, real32, real64
+  use ft_kinds, only: int8, int16, int32, int64, real32, real64
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
                        FT_ERR_INVALID_ARG, FT_ERR_LIMIT
   use ft_gguf, only: GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16, &
@@ -38,7 +38,7 @@ module ft_forward
                             ft_matvec_q4_k_dc, ft_matvec_q5_k_dc, ft_matvec_q6_k_dc, &
                             ft_matmul_f32_dc, ft_matmul_f16_dc, ft_matmul_bf16_dc, ft_lora_add_dc, &
                             ft_matmul_q8_0_dc, ft_matmul_q4_0_dc, ft_matmul_q5_0_dc, &
-                            ft_matmul_q4_k_dc, ft_matmul_q5_k_dc, ft_matmul_q6_k_dc, &
+                            ft_matmul_q4_k_dc, ft_matmul_q5_k_dc, ft_matmul_q6_k_dc, ft_quantize_q8_k_wide, &
                             ft_attention_gqa_f32_dc, ft_attention_gqa_f16kv_dc, &
                             ft_attention_gqa_q8kv_dc, &
                             ft_attention_gqa_f16kv_grouped_dc, ft_grouped_heads_fit, &
@@ -114,7 +114,8 @@ module ft_forward
     integer, allocatable :: sel(:, :), col(:), rank(:)
     real(real32), allocatable :: sel_w(:, :), x(:, :), hb(:, :), hb2(:, :), hbo(:, :)
     real(real32), allocatable :: out(:, :), part(:, :, :), q8_sc(:, :), qk_sc(:, :)
-    integer(int8), allocatable :: q8_q(:, :), qk_q(:, :)
+    integer(int8), allocatable :: q8_q(:, :)
+    integer(int16), allocatable :: qk_q(:, :)
     integer(int32), allocatable :: qk_bs(:, :)
   end type moe_scratch_t
 
@@ -790,7 +791,8 @@ contains
     real(real32), allocatable :: cs_blk(:, :), sn_blk(:, :)
     real(real32), allocatable :: q8_sc(:, :), qk_sc(:, :), lm_blk(:, :)
     real(real32), allocatable :: att_work_3d(:, :, :)
-    integer(int8), allocatable :: q8_q(:, :), qk_q(:, :)
+    integer(int8), allocatable :: q8_q(:, :)
+    integer(int16), allocatable :: qk_q(:, :)
     integer(int32), allocatable :: qk_bs(:, :)
     type(moe_scratch_t) :: moe
     integer :: astat
@@ -904,7 +906,7 @@ contains
         end if
         if (needs_q8_k(tq) .or. needs_q8_k(tk) .or. needs_q8_k(tv)) then
           do t = 1, nb
-            call ft_quantize_q8_k_ref(xb_blk(:, t), d, qk_sc(:, t), qk_q(:, t), qk_bs(:, t))
+            call ft_quantize_q8_k_wide(xb_blk(:, t), d, qk_sc(:, t), qk_q(:, t), qk_bs(:, t))
           end do
         end if
 
@@ -1053,7 +1055,7 @@ contains
           end if
           if (needs_q8_k(tg) .or. needs_q8_k(tu)) then
             do t = 1, nb
-              call ft_quantize_q8_k_ref(xb_blk(:, t), d, qk_sc(:, t), qk_q(:, t), qk_bs(:, t))
+              call ft_quantize_q8_k_wide(xb_blk(:, t), d, qk_sc(:, t), qk_q(:, t), qk_bs(:, t))
             end do
           end if
           call matmul_weight_prequant(hb_blk, model%layers(l)%wgate, xb_blk, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
@@ -1686,7 +1688,8 @@ contains
     real(real32), contiguous, intent(out) :: y(:, :)
     type(ft_weight_2d_t), intent(in) :: w
     real(real32), contiguous, intent(in) :: x(:, :), q8_sc(:, :), qk_sc(:, :)
-    integer(int8), contiguous, intent(in) :: q8_q(:, :), qk_q(:, :)
+    integer(int8), contiguous, intent(in) :: q8_q(:, :)
+    integer(int16), contiguous, intent(in) :: qk_q(:, :)
     integer(int32), contiguous, intent(in) :: qk_bs(:, :)
     integer, intent(in) :: nb
 
@@ -1743,7 +1746,8 @@ contains
     type(ft_weight_2d_t), intent(in) :: w
     real(real32), contiguous, intent(in) :: x(:, :)
     real(real32), contiguous, intent(inout) :: q8_sc(:, :), qk_sc(:, :)
-    integer(int8), contiguous, intent(inout) :: q8_q(:, :), qk_q(:, :)
+    integer(int8), contiguous, intent(inout) :: q8_q(:, :)
+    integer(int16), contiguous, intent(inout) :: qk_q(:, :)
     integer(int32), contiguous, intent(inout) :: qk_bs(:, :)
     integer, intent(in) :: nb
     integer :: t, qt
@@ -1755,7 +1759,7 @@ contains
       end do
     else if (needs_q8_k(qt)) then
       do t = 1, nb
-        call ft_quantize_q8_k_ref(x(:, t), w%n_in, qk_sc(:, t), qk_q(:, t), qk_bs(:, t))
+        call ft_quantize_q8_k_wide(x(:, t), w%n_in, qk_sc(:, t), qk_q(:, t), qk_bs(:, t))
       end do
     end if
     call matmul_weight_prequant(y, w, x, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
@@ -2126,7 +2130,7 @@ contains
       end if
       if (needs_q8_k(tg) .or. needs_q8_k(tu)) then
         do g = 1, n_g
-          call ft_quantize_q8_k_ref(moe%x(:, g), d, moe%qk_sc(:, g), moe%qk_q(:, g), moe%qk_bs(:, g))
+          call ft_quantize_q8_k_wide(moe%x(:, g), d, moe%qk_sc(:, g), moe%qk_q(:, g), moe%qk_bs(:, g))
         end do
       end if
       if (store%on_demand) then

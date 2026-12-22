@@ -110,6 +110,26 @@ Summary of the derived classes from [docs/math/05-cost.md](math/05-cost.md#55-to
 | **T2** | Analytical rounding bound vs. `ft_kernels_ref`: `|y_opt - y_ref| <= (gamma_m + 2u + gamma64_n) * S` (using block count `n_b` for quantized dots) | Every optimized CPU kernel (Wave 8), `do concurrent` / coarray variants (Wave 9), GPU per-op checks (Wave 10) |
 | **T3** | End-to-end teacher-forced logit gate `||z_ours - z_ref||_inf <= eps_T3`, where `eps_T3` is calibrated from the first measured run times a pre-declared factor (default 2) | Full forward pass on `stories260K`, `stories15M`, BPE/K-quant models, and GPU backends (fixed multiple of measured CPU `eps_T3`) |
 
+### How much noise a quantized model has
+
+A logit gap needs a scale. `example/measure_noise.f90` moves the
+attention, feed-forward and output normalization weights by one unit in the last place, up or down at random, and
+compares the final prompt logits with those of the unchanged file. Two correct
+engines that add in a different order can easily differ by that much inside a
+layer.
+
+| Qwen2.5-1.5B-Instruct, 24 tokens, 3 trials | Largest logit change | KL divergence | Top token changed |
+|---|---:|---:|---:|
+| Q4_K_M | 1.04 to 1.08 | 0.023 to 0.036 | 2 of 3 |
+| Q8_0 | 0.30 to 0.42 | 0.0013 to 0.0042 | 0 of 3 |
+
+Activations are rounded to 8 bits in every layer, so a change in the last bit
+can move a value to the next step, and later layers amplify it. A
+logit gap of about 1 to another engine on a Q4_K_M file is therefore no evidence
+of a wrong kernel. Use the per-operation checks in step 2 for that. They compare
+integer sums exactly. Three trials on one prompt do not give a general rate of
+changed tokens.
+
 ## 5. Standard parity report format
 
 Implemented as a reusable Fortran module (`src/verify/ft_parity.f90`) in Wave 1-3 prep so every verification run and every benchmark row prints a uniform, 80-column plain-text receipt:

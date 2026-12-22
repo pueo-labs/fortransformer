@@ -76,9 +76,9 @@ contains
     type(ft_status_t), intent(out) :: st
     type(ft_kg_t) :: candidate
     character(64) :: before,after
-    integer :: slot,ios,i
+    integer :: slot,ios,i,u
     integer(int64) :: bytes
-    logical :: is_graph, exists
+    logical :: is_graph
 
     slot=log%attached+1
     st=ft_status_err(FT_ERR_FORMAT,"expected a relative path up to 240 bytes")
@@ -104,9 +104,11 @@ contains
     if (is_graph) then
       log%files=.false.
       st=ft_status_err(FT_ERR_IO,"cannot inspect graph source")
-      inquire(file=path,size=bytes,exist=exists,iostat=ios)
+      open(newunit=u,file=path,status="old",action="read",access="stream",form="unformatted",iostat=ios)
       if (ios/=0) return
-      if (.not.exists) return
+      inquire(unit=u,size=bytes,iostat=ios)
+      close(u)
+      if (ios/=0) return
       st=ft_status_err(FT_ERR_LIMIT,"graph source must be 1 byte to 4 MiB")
       if (bytes<1 .or. bytes>max_bytes) return
       call ft_sha256_file(path,before,st)

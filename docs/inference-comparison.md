@@ -296,6 +296,46 @@ widen by assignment and fields move by exact division. A test rejects the
 conversion inside offloaded loops, and a hosted job compiles the engine for an
 NVIDIA target when source files change. No GPU run was made for this version.
 
+### Wider activations in 1.6.0
+
+The Q4_K and Q6_K prompt kernels now hold activations as 16-bit integers and
+handle several tokens for each unpacked block. Decode sums whole blocks the
+same way. The integer sums are still exact, so every logit keeps its bits.
+
+This compares the version before the change with the one after it on
+Qwen2.5-1.5B-Instruct Q4_K_M, with a 140-token prompt and 16 generated tokens.
+The builds alternated for three rounds in one job on a hosted EPYC 9V74 with
+four virtual CPUs. Rates are in tokens/s.
+
+| Build | Prompt | Decode |
+|---|---:|---:|
+| gfortran, any x86_64, 1 thread | 13.7 to 14.0 | 2.9 to 3.1 |
+| gfortran, `-march=x86-64-v3`, 1 thread | 18.3 to 17.1 | 4.3 to 4.4 |
+| Flang 23, `-march=x86-64-v3`, 4 threads | 19.4 to 27.8 | 5.4 to 12.0 |
+
+Prompts with gfortran and AVX2 flags became 7% slower. Use Flang on such a
+machine if you can. gfortran's own automatic threading was also tried. It made
+prompts slower than one thread, so no download uses it.
+
+### Threaded downloads
+
+From 1.6.0 each release also has a `-threads` file for every system, built with
+Flang. These runs compare it with the 1.5.0 download on hosted runners, with
+the same model and prompt. Each program ran twice in alternation, and the table
+shows the first round. The second was within 8%.
+
+| Runner | 1.5.0 prompt | Threaded prompt | 1.5.0 decode | Threaded decode |
+|---|---:|---:|---:|---:|
+| Linux x86_64, 4 virtual CPUs | 12.4 | 20.6 | 2.9 | 9.8 |
+| Windows x86_64, 4 virtual CPUs | 12.8 | 27.9 | 2.7 | 12.1 |
+| macOS arm64, 3 virtual CPUs | 5.4 | 21.5 | 3.4 | 6.8 |
+
+The gain has three parts: threads, AVX2 on x86_64, and the kernel change above.
+
+llama.cpp remains much faster. On a hosted Xeon 6975P-C with its native build
+and four threads, it ran the same model at 226 tokens/s for prompts and 22 for
+decode. The threaded Flang build measured 25 and 10 there before this change.
+
 ## Grouping prompt work by expert
 
 A mixture-of-experts prompt used to visit experts token by token. The batched

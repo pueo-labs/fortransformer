@@ -3,7 +3,28 @@
 !>
 !> Usage:
 !>   fpm run --profile release --example stream_and_probs -- /path/to/model.gguf "The capital of France is"
+!> Keep callbacks in a module. Flang can crash with an internal procedure.
+module ft_print_piece
+  use, intrinsic :: iso_fortran_env, only: int32, output_unit
+  implicit none
+
+contains
+
+  subroutine print_piece_cb(token_id, piece, cancel)
+    integer(int32), intent(in) :: token_id
+    character(len=*), intent(in) :: piece
+    logical, intent(inout) :: cancel
+    if (token_id == -999999_int32) cancel = .true.
+    if (len(piece) > 0) then
+      write (output_unit, '(a)', advance='no') piece
+      flush (output_unit)
+    end if
+  end subroutine print_piece_cb
+
+end module ft_print_piece
+
 program stream_and_probs
+  use ft_print_piece, only: print_piece_cb
   use, intrinsic :: iso_fortran_env, only: output_unit, error_unit
   use fortransformer, only: int32, int64, real64, ft_status_t, ft_is_ok, ft_status_name, &
                             ft_model_t, ft_kv_cache_t, ft_workspace_t, ft_gen_stats_t, &
@@ -83,17 +104,6 @@ program stream_and_probs
   call ft_model_free(model)
 
 contains
-
-  subroutine print_piece_cb(token_id, piece, cancel)
-    integer(int32), intent(in) :: token_id
-    character(len=*), intent(in) :: piece
-    logical, intent(inout) :: cancel
-    if (token_id == -999999_int32) cancel = .true.
-    if (len(piece) > 0) then
-      write (output_unit, '(a)', advance='no') piece
-      flush (output_unit)
-    end if
-  end subroutine print_piece_cb
 
   subroutine fail(status)
     type(ft_status_t), intent(in) :: status

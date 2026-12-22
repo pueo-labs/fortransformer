@@ -27,9 +27,13 @@ fpm build --profile release
 fpm build --compiler flang --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host" --link-flag "-fopenmp"
 ```
 
-The GNU release downloads use a single core. `--par` selects the
-`do concurrent` kernels. Multicore execution depends on how the compiler
-built them. For repeated research sessions on Gorgon Halo use the
+Release downloads with `-threads` in the name use every core. The others use
+one. See [which download to use](../packaging/README.md#which-download-to-use).
+`--par` selects the `do concurrent` kernels, and the compiler decides whether
+they run on several cores. Flang also builds on macOS and Windows. The flags
+are in [release.yml](../.github/workflows/release.yml). For streaming
+callbacks there, pass a module procedure, because Flang can crash with an internal
+one. For repeated research sessions on Gorgon Halo use the
 [measured native build](inference-comparison.md#reproduction).
 
 ### Inspect a GGUF file, verify hashes, and sign/verify with NIST FIPS 205 SLH-DSA

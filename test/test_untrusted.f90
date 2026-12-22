@@ -55,7 +55,7 @@ contains
     character(len=*), intent(in) :: name, bytes
     integer :: u
     call wipe(name)
-    open (newunit=u, file=name, access="stream", form="unformatted", status="new", action="write")
+    open (newunit=u, file=name, access="stream", form="unformatted", status="replace", action="write")
     write (u) bytes
     close (u)
   end subroutine spill

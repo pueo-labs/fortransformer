@@ -219,7 +219,7 @@ program test_qwen4
   print '(a)', "test_qwen4: directory, window, metadata and range checks passed"
 contains
   subroutine prepare()
-    open(newunit=u,file=path,access="stream",form="unformatted",status="new")
+    open(newunit=u,file=path,access="stream",form="unformatted",status="replace")
     write(u) raw
     close(u)
     call ft_stream_open(stream,path,st)

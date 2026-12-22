@@ -1,12 +1,11 @@
 ! Run with a dense Q8_0 or Q4_K_M model. Timings exclude model loading and hashing.
 program prefill_sweep
-  use iso_fortran_env, only: int8,int32,int64,real32,real64,output_unit
+  use iso_fortran_env, only: int8,int16,int32,int64,real32,real64,output_unit
   use fortransformer, only: ft_status_t,ft_is_ok,ft_model_t,ft_model_load,ft_workspace_t,ft_workspace_init, &
     ft_kv_cache_t,ft_kv_cache_init,ft_kv_cache_reset,ft_prefill_ref,ft_sha256_file
   use ft_gguf, only: GGML_TYPE_Q8_0,GGML_TYPE_Q4_K
   use ft_quant_ref, only: ft_quantize_q8_0_ref
-  use ft_kquants_ref, only: ft_quantize_q8_k_ref
-  use ft_kernels_par, only: ft_matmul_q8_0_dc,ft_matmul_q4_k_dc
+  use ft_kernels_par, only: ft_matmul_q8_0_dc,ft_matmul_q4_k_dc, ft_quantize_q8_k_wide
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   implicit none
   type(ft_model_t) :: m
@@ -105,6 +104,7 @@ contains
     integer,parameter :: nb=11,reps=20
     real(real32),allocatable :: x(:,:),y(:,:),sc(:,:)
     integer(int8),allocatable :: q(:,:)
+    integer(int16),allocatable :: qk(:,:)
     integer(int32),allocatable :: bs(:,:)
     integer :: u,v,d,col
     real(real64) :: elapsed(2)
@@ -113,7 +113,7 @@ contains
       d=h%n_in
       if (h%n_out<reps) error stop "need at least 20 outputs"
       if (h%ggml_type/=GGML_TYPE_Q8_0 .and. h%ggml_type/=GGML_TYPE_Q4_K) error stop "unsupported wq"
-      allocate(x(d,nb),y(h%n_out,nb),sc(d/32,nb),q(d,nb),bs(d/16,nb))
+      allocate(x(d,nb),y(h%n_out,nb),sc(d/32,nb),q(d,nb),qk(d,nb),bs(d/16,nb))
       do col=1,nb
         x(:,col)=ws%xb(:d)*real(col,real32)
       end do
@@ -126,14 +126,14 @@ contains
               if (h%ggml_type==GGML_TYPE_Q8_0) then
                 call ft_quantize_q8_0_ref(x(:,col),d,sc(:,col),q(:,col))
               else
-                call ft_quantize_q8_k_ref(x(:,col),d,sc(:,col),q(:,col),bs(:,col))
+                call ft_quantize_q8_k_wide(x(:,col),d,sc(:,col),qk(:,col),bs(:,col))
               end if
             end do
           end if
           if (h%ggml_type==GGML_TYPE_Q8_0) then
             call ft_matmul_q8_0_dc(y,h%raw,d,h%n_out,h%is_le,sc,q,nb)
           else
-            call ft_matmul_q4_k_dc(y,h%raw,d,h%n_out,h%is_le,sc,q,bs,nb)
+            call ft_matmul_q4_k_dc(y,h%raw,d,h%n_out,h%is_le,sc,qk,bs,nb)
           end if
           checksum(u)=checksum(u)+y(v,mod(v,nb)+1)
         end do

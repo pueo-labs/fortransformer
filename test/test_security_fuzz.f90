@@ -34,10 +34,12 @@ contains
     type(ft_status_t) :: st
     integer(int32), allocatable :: ids(:)
     integer(int32), parameter :: modes(*) = [FT_KV_F32, FT_KV_F16, FT_KV_Q8_0]
-    character(len=*), parameter :: path = "test_snapshot_integrity.ftkv", sha = repeat("a",64)
+    character(len=*), parameter :: sha = repeat("a",64)
+    character(len=30) :: path
     integer :: u, i
 
     do i = 1, size(modes)
+      write (path, '(a,i1,a)') "test_snapshot_integrity_", i, ".ftkv"
       call ft_kv_cache_init(kv, 1, 1, 4, 4, st, modes(i))
       if (.not. ft_is_ok(st)) error stop "snapshot init"
       kv%n_used = 1
