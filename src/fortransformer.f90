@@ -314,7 +314,7 @@ module fortransformer
             ft_ui_looks_like_model_path, ft_ui_ends_with_ci, &
             ft_ui_resolve_model_env
 
-  character(len=*), parameter :: version = "1.4.0"
+  character(len=*), parameter :: version = "1.5.0"
 
 contains
 

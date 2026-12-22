@@ -1,6 +1,6 @@
 # Release notes
 
-## Unreleased
+## 1.5.0
 
 - [Save a receipt and repeat a run](docs/receipts.md) with `run --receipt` and `replay`. The result says whether every logit matched and names the first difference.
 - Fill in [named, typed fields](docs/schema-output.md) with `--schema`, as JSON or as a Fortran namelist that a standard `read` accepts.
