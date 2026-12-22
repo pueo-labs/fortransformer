@@ -47,7 +47,7 @@ Every wave from 3 onward is checked up the same ladder, in this order. Comparing
 
 ## Completed waves
 
-Waves 0 through 62 are recorded in the [development history](CHANGELOG.md#development-history).
+Waves 0 through 63 are recorded in the [development history](CHANGELOG.md#development-history).
 
 ## Next waves
 
@@ -71,6 +71,6 @@ The planned waves are done. The open items below need hardware, outside users or
 ## Later, maybe
 
 - A Homebrew tap or Spack package, if someone wants to maintain one.
-- Save and restore the state of linear attention models, and run their mixture-of-experts form (`qwen35moe`).
+- Go back further in linear attention models without reading the text again, and run their mixture-of-experts form (`qwen35moe`). See [#144](https://github.com/pueo-labs/fortransformer/issues/144).
 
 *(Completed from this list: live token streaming with telemetry, per-layer logit-lens residual introspection in `probs --logit-lens`, the users' guide plus equation-to-kernel tour in [docs/guide.md](docs/guide.md), tagged GitHub Actions release binaries in `.github/workflows/release.yml`, Safetensors v1 stream inspector/reader in `src/format/ft_safetensors.f90`, and Gated DeltaNet recurrent attention kernels in `src/kernels/ft_deltanet.f90`.)*

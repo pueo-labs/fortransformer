@@ -65,7 +65,7 @@ Regulated and security-conscious teams need reproducible receipts proving exact 
 - **How `fortransformer` fits:**
   - `info --sha256 --sha512 --sha3-512` and `models --sha512` / `--sha3-512` compute **NSA CNSA 2.0 SHA-512** (FIPS 180-4) and **NIST FIPS 202 SHA3-512** digests in 100% pure Fortran (overflow-free split-32-bit `int64` arithmetic + `Keccak-f[1600]`), and `sign`/`verify` produce and validate **NIST FIPS 205 `SLH-DSA-SHAKE-128f`** post-quantum detached signatures.
   - `diff` measures exact logit RMS, max absolute difference, and symmetric KL divergence between two quantizations (e.g., `Q8_0` vs `Q4_K_M`) of the same model, while `imatrix` profiles per-layer activation energy and outlier channels.
-  - `FTKV0001` snapshots and `SHA3-256` on-disk radix prefix caches (`--kv-dir`) bind cached prompt KV states (`F32`, `F16`, or `Q8_0`) to the model's cryptographic digest and check sizes and finite values. Use a private directory. The digest does not authenticate the payload.
+  - KV snapshots and `SHA3-256` on-disk radix prefix caches (`--kv-dir`) bind cached prompt KV states (`F32`, `F16`, or `Q8_0`) to the model's cryptographic digest and check sizes and finite values. Use a private directory. The digest does not authenticate the payload.
 
 ---
 

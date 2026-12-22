@@ -9,6 +9,7 @@ program test_linear_attention
   use ft_fixture_gen, only: ft_gen_synthetic_qwen35_gguf, ft_gen_synthetic_qwen2_gguf
   implicit none
   character(len=*), parameter :: path = "test_linear_attention.tmp"
+  character(len=*), parameter :: saved = "test_linear_attention_kv.tmp"
   integer, parameter :: N_IDS = 150
   type(ft_status_t) :: st
   integer(int32) :: ids(N_IDS)
@@ -19,6 +20,7 @@ program test_linear_attention
   call paths_agree(33)
   call paths_agree(32)
   call going_back()
+  call saved_state()
   call refusals()
   call bad_files()
   call later_layers()
@@ -40,10 +42,16 @@ contains
   end subroutine check
 
   subroutine wipe()
-    integer :: u, ios
-    open (newunit=u, file=path, status="old", iostat=ios)
-    if (ios == 0) close (u, status="delete")
+    call drop(path)
+    call drop(saved)
   end subroutine wipe
+
+  subroutine drop(name)
+    character(len=*), intent(in) :: name
+    integer :: u, ios
+    open (newunit=u, file=name, status="old", iostat=ios)
+    if (ios == 0) close (u, status="delete")
+  end subroutine drop
 
   pure logical function same(a, b)
     real(real32), intent(in) :: a(:), b(:)
@@ -199,6 +207,146 @@ contains
     call check(kept == 21, "a mark can be returned to")
   end subroutine going_back
 
+  !> A run that stops, is saved and resumes in a new cache must give the same
+  !> bits as one that never stopped, for every way to keep K and V.
+  subroutine saved_state()
+    integer(int32), parameter :: kinds(3) = [FT_KV_F32, FT_KV_F16, FT_KV_Q8_0]
+    type(ft_model_t) :: model
+    type(ft_kv_cache_t) :: kv, back
+    type(ft_workspace_t) :: ws
+    real(real32), allocatable :: want(:), goal(:)
+    integer(int32), allocatable :: read_ids(:)
+    character(len=64) :: id, key
+    character(len=:), allocatable :: whole, text
+    integer :: m, stop_at, kept, marked, cut, matched
+    logical :: ok
+
+    id = repeat("a", 64)
+    call ft_gen_synthetic_qwen35_gguf(path, 5, 4, 8, 160, st)
+    call load(model, ok)
+    if (.not. ok) return
+    call start(model, kv, ws, 160)
+    do m = 1, size(kinds)
+      call ft_model_cache_init(model, kv, 160, st, kv_type=kinds(m))
+      call ft_model_cache_init(model, back, 150, st, kv_type=kinds(m))
+      call ft_prefill_ref(model, kv, ws, ids, st, use_par=.true.)
+      want = ws%logits
+      do stop_at = 1, 100, 33
+        call ft_kv_cache_reset(kv)
+        call ft_prefill_ref(model, kv, ws, ids(:stop_at), st, use_par=.true.)
+        marked = kv%n_marked
+        call ft_kv_cache_save(saved, kv, id, ids(:stop_at), st, replace=.true.)
+        call check(ft_is_ok(st), "the state is saved: " // st%message)
+        call ft_kv_cache_load(saved, back, id, read_ids, st)
+        call check(ft_is_ok(st), "the state is loaded: " // st%message)
+        if (.not. ft_is_ok(st)) return
+        call check(back%n_used == stop_at .and. back%n_seen == stop_at .and. all(read_ids == ids(:stop_at)), &
+                   "the position is kept")
+        call check(back%n_marked == marked, "the mark is kept")
+        call ft_prefill_ref(model, back, ws, ids(stop_at + 1:), st, use_par=.true., start_pos0=stop_at)
+        call check(ft_is_ok(st) .and. same(want, ws%logits), "a resumed run equals an uninterrupted one")
+        call ft_kv_cache_load(saved, back, id, read_ids, st)
+        call ft_kv_cache_rewind(back, stop_at - 1, kept)
+        call check(kept == max(0, marked), "a loaded state goes back to its mark")
+        call ft_prefill_ref(model, back, ws, ids(kept + 1:), st, use_par=.true., start_pos0=kept)
+        call check(ft_is_ok(st) .and. same(want, ws%logits), "and gives the same values from there")
+      end do
+    end do
+
+    ! After a prompt and an answer, the shared entry ends at the mark.
+    call ft_model_cache_init(model, kv, 160, st)
+    call ft_model_cache_init(model, back, 160, st)
+    call ft_prefill_ref(model, kv, ws, ids(:80), st, use_par=.true.)
+    goal = ws%logits
+    marked = kv%n_marked
+    call check(marked > 0 .and. marked < 79, "a long prompt leaves a mark")
+    call ft_forward_token_ref(model, kv, ws, 3_int32, 80, st, use_par=.true.)
+    call ft_kv_radix_key(id, kv%kv_type, ids, marked, key)
+    call drop(key(:32) // ".ftkv")
+    do m = 1, 2
+      call ft_kv_radix_save(".", kv, id, ids(:80), 79, st)
+      call check(ft_is_ok(st), "a shared entry: " // st%message)
+      call ft_kv_radix_load_longest(".", back, id, ids(:79), matched, st)
+      call check(ft_is_ok(st) .and. matched == marked, "a shared entry is found")
+      call ft_prefill_ref(model, back, ws, ids(matched + 1:80), st, use_par=.true., start_pos0=matched)
+      call check(ft_is_ok(st) .and. same(goal, ws%logits), "a shared entry gives the same values")
+      ! A damaged entry is replaced.
+      if (m == 1) call put(key(:32) // ".ftkv", "FTKV0002")
+    end do
+    call drop(key(:32) // ".ftkv")
+    call ft_prefill_ref(model, kv, ws, ids(:5), st)
+    call ft_forward_token_ref(model, kv, ws, 3_int32, 5, st)
+    call ft_kv_radix_save(".", kv, id, ids(:5), 4, st)
+    call check(ft_is_ok(st), "a short prompt has nothing to save")
+
+    ! Damaged files.
+    call ft_prefill_ref(model, kv, ws, ids(:12), st)
+    call ft_kv_cache_save(saved, kv, id, ids(:12), st, replace=.true.)
+    call check(ft_is_ok(st) .and. kv%n_marked == 4, "a file with a mark")
+    whole = get(saved)
+    kept = len(whole) - 4 * 2 * state_size(kv) - 24
+    do cut = 0, len(whole) - 1, 97
+      call broken(back, id, whole(:cut), "a cut file")
+    end do
+    call broken(back, id, whole(:kept), "no state at all")
+    call broken(back, id, whole // " ", "a longer file")
+    do m = 0, 5
+      text = whole
+      text(kept + 4 * m + 1:kept + 4 * m + 4) = transfer(7_int32, "aaaa")
+      if (m == 5) text(kept + 4 * m + 1:kept + 4 * m + 4) = transfer(12_int32, "aaaa")
+      call broken(back, id, text, "another layout")
+    end do
+    text = whole
+    text(kept + 25:kept + 28) = transfer(2139095040_int32, "aaaa")
+    call broken(back, id, text, "an infinite value")
+    text = whole
+    text(len(text) - 3:) = transfer(2139095040_int32, "aaaa")
+    call broken(back, id, text, "an infinite value at the mark")
+    text = whole
+    text(8:8) = "1"
+    call broken(back, id, text, "the older version")
+    call put(saved, whole)
+    call ft_kv_cache_load(saved, back, id, read_ids, st)
+    call check(ft_is_ok(st), "the undamaged file loads")
+  end subroutine saved_state
+
+  subroutine broken(back, id, bytes, what)
+    type(ft_kv_cache_t), intent(inout) :: back
+    character(len=*), intent(in) :: id, bytes, what
+    integer(int32), allocatable :: read_ids(:)
+    call put(saved, bytes)
+    call ft_kv_cache_load(saved, back, id, read_ids, st)
+    call check(.not. ft_is_ok(st), "refused: " // what)
+  end subroutine broken
+
+  pure integer function state_size(kv) result(n)
+    type(ft_kv_cache_t), intent(in) :: kv
+    integer :: l
+    n = 0
+    do l = 1, size(kv%recurrent)
+      n = n + size(kv%recurrent(l)%s) + size(kv%recurrent(l)%hist)
+    end do
+  end function state_size
+
+  subroutine put(name, bytes)
+    character(len=*), intent(in) :: name, bytes
+    integer :: u
+    open (newunit=u, file=name, access="stream", form="unformatted", status="replace", action="write")
+    write (u) bytes
+    close (u)
+  end subroutine put
+
+  function get(name) result(bytes)
+    character(len=*), intent(in) :: name
+    character(len=:), allocatable :: bytes
+    integer :: u, n
+    open (newunit=u, file=name, access="stream", form="unformatted", status="old", action="read")
+    inquire (unit=u, size=n)
+    allocate (character(len=n) :: bytes)
+    read (u) bytes
+    close (u)
+  end function get
+
   subroutine refusals()
     type(ft_model_t) :: model, plain
     type(ft_kv_cache_t) :: kv
@@ -213,8 +361,8 @@ contains
     call start(model, kv, ws, 64)
     id = repeat("a", 64)
     call ft_prefill_ref(model, kv, ws, ids(:9), st)
-    call ft_kv_cache_save("test_linear_attention_kv.tmp", kv, id, ids(:9), st)
-    call check(st%code == FT_ERR_UNSUPPORTED, "saving the state is refused")
+    call ft_kv_cache_save(saved, kv, id, ids(:9), st, n_used_override=5)
+    call check(st%code == FT_ERR_INVALID_ARG, "a position whose state is gone cannot be saved")
     call ft_forward_token_ref(model, kv, ws, ids(10), 9, st, capture_q_layer=2, q_capture=few)
     call check(st%code == FT_ERR_INVALID_ARG, "a small buffer is refused")
     call ft_forward_token_ref(model, kv, ws, ids(10), 9, st)
