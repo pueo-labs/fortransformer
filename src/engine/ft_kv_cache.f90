@@ -94,7 +94,7 @@ contains
     integer(int32), intent(in), optional :: kv_type
     integer(int32) :: ktype
     integer(int64) :: elems, next_elems, total_bytes, pair_bytes, head_tok_bytes
-    integer :: n_blk
+    integer :: n_blk, astat
     logical :: ok
 
     ktype = FT_KV_F32
@@ -158,26 +158,23 @@ contains
 
     if (ktype == FT_KV_Q8_0) then
       call ft_f16_init_lut()
-      allocate (cache%k_q8(d_h, n_kv_heads, n_ctx, n_layers))
-      allocate (cache%v_q8(d_h, n_kv_heads, n_ctx, n_layers))
-      allocate (cache%k_q8_sc(n_blk, n_kv_heads, n_ctx, n_layers))
-      allocate (cache%v_q8_sc(n_blk, n_kv_heads, n_ctx, n_layers))
-      cache%k_q8 = 0_int8
-      cache%v_q8 = 0_int8
-      cache%k_q8_sc = 0_int16
-      cache%v_q8_sc = 0_int16
+      allocate (cache%k_q8(d_h, n_kv_heads, n_ctx, n_layers), cache%v_q8(d_h, n_kv_heads, n_ctx, n_layers), &
+                cache%k_q8_sc(n_blk, n_kv_heads, n_ctx, n_layers), &
+                cache%v_q8_sc(n_blk, n_kv_heads, n_ctx, n_layers), stat=astat)
     else if (ktype == FT_KV_F16) then
       call ft_f16_init_lut()
-      allocate (cache%k_f16(d_h, n_kv_heads, n_ctx, n_layers))
-      allocate (cache%v_f16(d_h, n_kv_heads, n_ctx, n_layers))
-      cache%k_f16 = 0_int16
-      cache%v_f16 = 0_int16
+      allocate (cache%k_f16(d_h, n_kv_heads, n_ctx, n_layers), &
+                cache%v_f16(d_h, n_kv_heads, n_ctx, n_layers), stat=astat)
     else
-      allocate (cache%k(d_h, n_kv_heads, n_ctx, n_layers))
-      allocate (cache%v(d_h, n_kv_heads, n_ctx, n_layers))
-      cache%k = 0.0_real32
-      cache%v = 0.0_real32
+      allocate (cache%k(d_h, n_kv_heads, n_ctx, n_layers), &
+                cache%v(d_h, n_kv_heads, n_ctx, n_layers), stat=astat)
     end if
+    if (astat /= 0) then
+      call ft_kv_cache_free(cache)
+      status = ft_status_err(FT_ERR_LIMIT, "not enough memory for the KV cache, try a shorter context or a smaller cache type")
+      return
+    end if
+    call ft_kv_cache_reset(cache)
 
     cache%kv_type = ktype
     cache%n_layers = n_layers

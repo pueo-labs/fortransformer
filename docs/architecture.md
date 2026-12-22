@@ -179,6 +179,31 @@ Mandatory safety rules on all untrusted input:
 3. Verify `pos + needed_bytes <= file_size` before reading or allocating any string, metadata array or tensor buffer.
 4. Reject any `uint64` field with bit 63 set (`val < 0_int64`) cleanly with `FT_ERR_LIMIT`.
 
+### Memory planning and recovery
+
+`ft_memory_plan` reports the bytes for weights, KV cache, workspace and prompt
+scratch, plus the peak while loading, before the session allocates them. Load a
+model with `header_only=.true.` to plan from its header alone. A `budget`
+argument turns an oversized plan into `FT_ERR_LIMIT`. `ft_model_load` takes
+`max_bytes` for the same check on weights. Pass `all_logits=.true.` when prompt
+lookup or `ft_forward_batch_logits` will score every position. The plan counts
+array payloads. It
+does not include the tokenizer, allocator overhead, thread stacks or the
+program itself, so leave a margin.
+
+Large allocations in the loader, workspace, cache and prompt path return
+`FT_ERR_LIMIT` when memory runs out. The caller can free the session and
+continue. Two limits remain. Linux may grant memory it cannot back and stop the
+process later, and small temporary arrays still rely on the runtime.
+
+CI runs the offline tests with address and undefined behavior checks. Two
+broken programs must fail first, which shows that both checks work. The checks
+cover only paths the tests reach.
+
+A loaded model is read-only during inference, so sessions can share it. Each
+session needs its own cache and workspace. The library does not lock anything
+and does not support two threads using one session.
+
 ### Cache and export boundaries
 
 The native-endian `FTKV0001` header occupies exactly 100 bytes. It contains

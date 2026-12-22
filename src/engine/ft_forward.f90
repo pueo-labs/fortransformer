@@ -41,6 +41,7 @@ module ft_forward
                             ft_matmul_q4_k_dc, ft_matmul_q5_k_dc, ft_matmul_q6_k_dc, &
                             ft_attention_gqa_f32_dc, ft_attention_gqa_f16kv_dc, &
                             ft_attention_gqa_q8kv_dc, &
+                            ft_attention_gqa_f16kv_grouped_dc, ft_grouped_heads_fit, &
                             ft_attention_gqa_batch_f32_dc, ft_attention_gqa_batch_f16kv_dc, &
                             ft_attention_gqa_batch_q8kv_dc, &
                             ft_rmsnorm_quant_q8_0, ft_rmsnorm_quant_q8_k, &
@@ -104,6 +105,15 @@ module ft_forward
     real(real32) :: top2_logit = 0.0_real32
     real(real32) :: margin = 0.0_real32
   end type ft_token_trace_t
+
+  !> Per-prefill scratch for visiting each selected expert once per prompt tile.
+  type :: moe_scratch_t
+    integer, allocatable :: sel(:, :), col(:), rank(:)
+    real(real32), allocatable :: sel_w(:, :), x(:, :), hb(:, :), hb2(:, :), hbo(:, :)
+    real(real32), allocatable :: out(:, :), part(:, :, :), q8_sc(:, :), qk_sc(:, :)
+    integer(int8), allocatable :: q8_q(:, :), qk_q(:, :)
+    integer(int32), allocatable :: qk_bs(:, :)
+  end type moe_scratch_t
 
 contains
 
@@ -355,7 +365,12 @@ contains
                                          model%hp%d_head, ws%att_scores, ws%att_probs, win_s)
         end if
       else if (kv%kv_type == FT_KV_F16) then
-        if (do_par) then
+        if (do_par .and. ft_grouped_heads_fit(model%hp%n_heads, model%hp%n_kv_heads, model%hp%d_head)) then
+          call ft_attention_gqa_f16kv_grouped_dc(ws%att_out, ws%q, &
+                                                 kv%k_f16(:, :, :, l), kv%v_f16(:, :, :, l), &
+                                                 n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
+                                                 model%hp%d_head, ws%att_scores_2d, ws%att_probs_2d, win_s)
+        else if (do_par) then
           call ft_attention_gqa_f16kv_dc(ws%att_out, ws%q, &
                                          kv%k_f16(:, :, :, l), kv%v_f16(:, :, :, l), &
                                          n_pos, model%hp%n_heads, model%hp%n_kv_heads, &
@@ -749,6 +764,8 @@ contains
     real(real32), allocatable :: att_work_3d(:, :, :)
     integer(int8), allocatable :: q8_q(:, :), qk_q(:, :)
     integer(int32), allocatable :: qk_bs(:, :)
+    type(moe_scratch_t) :: moe
+    integer :: astat
 
     if (.not. model%loaded) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "model is not loaded")
@@ -789,19 +806,25 @@ contains
     do_all_logits = present(all_logits)
 
     tile = min(width,n_prompt)
-    allocate (x_blk(d, tile), xb_blk(d, tile), xb2_blk(d, tile))
-    allocate (q_blk(q_dim, tile), k_blk(kv_dim, tile), v_blk(kv_dim, tile))
-    allocate (att_blk(q_dim, tile))
-    allocate (hb_blk(n_ff, tile), hb2_blk(n_ff, tile), hbo_blk(n_ff, tile))
-    allocate (cs_blk(max(1, n_rot / 2), tile), sn_blk(max(1, n_rot / 2), tile))
-    allocate (q8_sc(n_q8_blk, tile), q8_q(max_dim, tile))
-    allocate (qk_sc(n_qk_sb, tile), qk_q(max_dim, tile))
-    allocate (qk_bs(16 * n_qk_sb, tile))
-    if (do_par .and. .not. do_det) then
-      allocate (att_work_3d(max(1, p0 + n_prompt), model%hp%n_heads, &
-                            tile))
+    allocate (x_blk(d, tile), xb_blk(d, tile), xb2_blk(d, tile), &
+              q_blk(q_dim, tile), k_blk(kv_dim, tile), v_blk(kv_dim, tile), att_blk(q_dim, tile), &
+              hb_blk(n_ff, tile), hb2_blk(n_ff, tile), hbo_blk(n_ff, tile), &
+              cs_blk(max(1, n_rot / 2), tile), sn_blk(max(1, n_rot / 2), tile), &
+              q8_sc(n_q8_blk, tile), q8_q(max_dim, tile), &
+              qk_sc(n_qk_sb, tile), qk_q(max_dim, tile), qk_bs(16 * n_qk_sb, tile), stat=astat)
+    if (astat /= 0) then
+      status = ft_status_err(FT_ERR_LIMIT, "not enough memory for prefill scratch, try a shorter prompt or tile")
+      return
     end if
-    if (do_all_logits) allocate (lm_blk(model%hp%n_vocab, tile))
+    if (do_par .and. .not. do_det) then
+      allocate (att_work_3d(max(1, p0 + n_prompt), model%hp%n_heads, tile), stat=astat)
+    end if
+    if (astat == 0 .and. do_all_logits) allocate (lm_blk(model%hp%n_vocab, tile), stat=astat)
+    if (astat == 0 .and. model%hp%n_experts > 0) call moe_scratch_init(moe, model%hp, tile, astat)
+    if (astat /= 0) then
+      status = ft_status_err(FT_ERR_LIMIT, "not enough memory for prefill scratch, try a shorter prompt or tile")
+      return
+    end if
 
     do start_idx = 1, n_prompt, tile
       nb = min(tile, n_prompt - start_idx + 1)
@@ -979,9 +1002,8 @@ contains
         end do
 
         if (model%layers(l)%is_moe) then
+          call moe_ffn_batch(model%layers(l), model%hp, xb_blk, xb2_blk, nb, ws, moe, do_opt, do_par, do_det)
           do t = 1, nb
-            call moe_ffn_token(model%layers(l), model%hp, xb_blk(:, t), xb2_blk(:, t), &
-                               ws, do_opt, do_par, do_det)
             if (allocated(model%layers(l)%ffn_post_norm)) then
               call rmsnorm_inplace(xb2_blk(:, t), d, model%layers(l)%ffn_post_norm, model%hp%rms_eps)
             end if
@@ -1744,30 +1766,21 @@ contains
     end do
   end subroutine rmsnorm_heads_inplace
 
-  !> Wave 14 Sparse Mixture-of-Experts FFN for one token (olmoe, qwen3moe):
-  !> router matvec -> real64 softmax -> stable top-k -> optional weight renorm
-  !> (with llama.cpp F16 min clamp 2^-14) -> active expert SwiGLU FFN weighted sum.
-  subroutine moe_ffn_token(layer, hp, x_in, x_out, ws, do_opt, do_par, do_det)
+  !> Route one token: router matvec, real64 softmax, stable top-k (lower expert
+  !> index wins ties), then optional weight renormalization with llama.cpp's
+  !> F16 min clamp 2^-14 and optional scaling.
+  subroutine moe_route(layer, hp, x_in, ws, do_opt, do_par, do_det)
     type(ft_layer_t), intent(in) :: layer
     type(ft_hparams_t), intent(in) :: hp
     real(real32), contiguous, intent(in) :: x_in(:)
-    real(real32), contiguous, intent(out) :: x_out(:)
     type(ft_workspace_t), intent(inout) :: ws
     logical, intent(in) :: do_opt, do_par, do_det
-    integer :: d, n_exp, k, n_ff_e, e, r, best_e, tg, tu, i
-    integer :: n_q8_b, n_qk_sb
-    integer, allocatable :: sel_idx(:)
-    real(real32), allocatable :: sel_w(:), x_q8_sc(:), x_qk_sc(:)
-    integer(int8), allocatable :: x_q8_q(:), x_qk_q(:)
-    integer(int32), allocatable :: x_qk_bs(:)
-    logical, allocatable :: picked(:)
-    real(real32) :: max_l, best_p, w_sum, w_e
+    integer :: n_exp, k, e, r, best_e
+    real(real32) :: max_l, best_p, w_sum
     real(real64) :: sum_p, ev
 
-    d = hp%n_embd
     n_exp = hp%n_experts
     k = hp%n_experts_used
-    n_ff_e = hp%n_ff_exp
 
     ! 1. Router logits [n_exp] = W_gate_inp^T * x_in
     call matvec_weight_dispatch(ws%moe_logits, layer%wmoe_gate, x_in, &
@@ -1797,61 +1810,76 @@ contains
     end if
 
     ! 3. Stable descending top-k expert selection (lower index wins ties)
-    allocate (sel_idx(k), sel_w(k), picked(n_exp))
-    picked = .false.
+    ws%moe_picked(1:n_exp) = .false.
     do r = 1, k
       best_e = -1
       best_p = -1.0_real32
       do e = 1, n_exp
-        if (.not. picked(e)) then
+        if (.not. ws%moe_picked(e)) then
           if (best_e < 0 .or. ws%moe_probs(e) > best_p) then
             best_e = e
             best_p = ws%moe_probs(e)
           end if
         end if
       end do
-      sel_idx(r) = best_e
-      sel_w(r) = best_p
-      picked(best_e) = .true.
+      ws%moe_sel(r) = best_e
+      ws%moe_sel_w(r) = best_p
+      ws%moe_picked(best_e) = .true.
     end do
 
     ! 4. Optional top-k weight normalization (qwen3moe) and scaling
     if (hp%moe_norm_weights) then
       w_sum = 0.0_real32
       do r = 1, k
-        w_sum = w_sum + sel_w(r)
+        w_sum = w_sum + ws%moe_sel_w(r)
       end do
       w_sum = max(w_sum, 6.103515625e-5_real32)
       do r = 1, k
-        sel_w(r) = sel_w(r) / w_sum
+        ws%moe_sel_w(r) = ws%moe_sel_w(r) / w_sum
       end do
     end if
     if (hp%moe_weights_scale > 0.0_real32 .and. &
         abs(hp%moe_weights_scale - 1.0_real32) > 1.0e-7_real32) then
       do r = 1, k
-        sel_w(r) = sel_w(r) * hp%moe_weights_scale
+        ws%moe_sel_w(r) = ws%moe_sel_w(r) * hp%moe_weights_scale
       end do
     end if
+  end subroutine moe_route
 
-    ! 5. Quantize x_in ONCE into dedicated buffers so expert wdown cannot clobber it
+  !> Sparse Mixture-of-Experts FFN for one token (olmoe, qwen3moe): route, then
+  !> accumulate the selected experts in rank order. Allocates nothing.
+  subroutine moe_ffn_token(layer, hp, x_in, x_out, ws, do_opt, do_par, do_det)
+    type(ft_layer_t), intent(in) :: layer
+    type(ft_hparams_t), intent(in) :: hp
+    real(real32), contiguous, intent(in) :: x_in(:)
+    real(real32), contiguous, intent(out) :: x_out(:)
+    type(ft_workspace_t), intent(inout) :: ws
+    logical, intent(in) :: do_opt, do_par, do_det
+    integer :: d, k, n_ff_e, e, r, tg, tu, i
+    real(real32) :: w_e
+
+    d = hp%n_embd
+    k = hp%n_experts_used
+    n_ff_e = hp%n_ff_exp
+
+    ! 1. Select experts and their weights
+    call moe_route(layer, hp, x_in, ws, do_opt, do_par, do_det)
+
+    ! 2. Quantize x_in ONCE into dedicated buffers so expert wdown cannot clobber it
     tg = ggml_to_qt(layer%wgate_exps(1)%ggml_type)
     tu = ggml_to_qt(layer%wup_exps(1)%ggml_type)
-    n_q8_b = max(1, (d + FT_QK8_0 - 1) / FT_QK8_0)
-    n_qk_sb = max(1, (d + FT_QK_K - 1) / FT_QK_K)
-    allocate (x_q8_sc(n_q8_b), x_q8_q(n_q8_b * FT_QK8_0))
-    allocate (x_qk_sc(n_qk_sb), x_qk_q(n_qk_sb * FT_QK_K), x_qk_bs(16 * n_qk_sb))
     if (needs_q8_0(tg) .or. needs_q8_0(tu)) then
-      call ft_quantize_q8_0_ref(x_in, d, x_q8_sc, x_q8_q)
+      call ft_quantize_q8_0_ref(x_in, d, ws%moe_x_q8_sc, ws%moe_x_q8_q)
     end if
     if (needs_q8_k(tg) .or. needs_q8_k(tu)) then
-      call ft_quantize_q8_k_ref(x_in, d, x_qk_sc, x_qk_q, x_qk_bs)
+      call ft_quantize_q8_k_ref(x_in, d, ws%moe_x_qk_sc, ws%moe_x_qk_q, ws%moe_x_qk_bs)
     end if
 
-    ! 6. Evaluate active experts and accumulate weighted outputs
+    ! 3. Evaluate active experts and accumulate weighted outputs
     x_out(1:d) = 0.0_real32
     do r = 1, k
-      e = sel_idx(r)
-      w_e = sel_w(r)
+      e = ws%moe_sel(r)
+      w_e = ws%moe_sel_w(r)
       if (do_par .and. layer%wgate_exps(e)%ggml_type == GGML_TYPE_F32 .and. &
           layer%wup_exps(e)%ggml_type == GGML_TYPE_F32) then
         call ft_matvec_gate_up_f32_dc(ws%hb(1:n_ff_e), ws%hb2(1:n_ff_e), &
@@ -1862,12 +1890,12 @@ contains
         call ft_matvec_gate_up_q_dc(ws%hb(1:n_ff_e), ws%hb2(1:n_ff_e), &
                                     layer%wgate_exps(e)%raw, layer%wup_exps(e)%raw, &
                                     tg, tu, d, n_ff_e, layer%wgate_exps(e)%is_le, x_in, &
-                                    x_q8_sc, x_q8_q, x_qk_sc, x_qk_q, x_qk_bs)
+                                    ws%moe_x_q8_sc, ws%moe_x_q8_q, ws%moe_x_qk_sc, ws%moe_x_qk_q, ws%moe_x_qk_bs)
       else
         call matvec_weight_prequant(ws%hb(1:n_ff_e), layer%wgate_exps(e), x_in, &
-                                    x_q8_sc, x_q8_q, x_qk_sc, x_qk_q, x_qk_bs, do_opt, do_par)
+                                    ws%moe_x_q8_sc, ws%moe_x_q8_q, ws%moe_x_qk_sc, ws%moe_x_qk_q, ws%moe_x_qk_bs, do_opt, do_par)
         call matvec_weight_prequant(ws%hb2(1:n_ff_e), layer%wup_exps(e), x_in, &
-                                    x_q8_sc, x_q8_q, x_qk_sc, x_qk_q, x_qk_bs, do_opt, do_par)
+                                    ws%moe_x_q8_sc, ws%moe_x_q8_q, ws%moe_x_qk_sc, ws%moe_x_qk_q, ws%moe_x_qk_bs, do_opt, do_par)
       end if
 
       if (do_det) then
@@ -1885,8 +1913,104 @@ contains
       end do
     end do
 
-    deallocate (sel_idx, sel_w, picked, x_q8_sc, x_q8_q, x_qk_sc, x_qk_q, x_qk_bs)
   end subroutine moe_ffn_token
+
+  !> Batched MoE FFN: route every column first, then visit each selected expert
+  !> once with all of its columns so its weights are read and unpacked once per
+  !> tile. Contributions are kept per rank and summed in each token's own rank
+  !> order, so grouping cannot change the result.
+  subroutine moe_ffn_batch(layer, hp, x, y, nb, ws, moe, do_opt, do_par, do_det)
+    type(ft_layer_t), intent(in) :: layer
+    type(ft_hparams_t), intent(in) :: hp
+    real(real32), contiguous, intent(in) :: x(:, :)
+    real(real32), contiguous, intent(inout) :: y(:, :)
+    integer, intent(in) :: nb
+    type(ft_workspace_t), intent(inout) :: ws
+    type(moe_scratch_t), intent(inout) :: moe
+    logical, intent(in) :: do_opt, do_par, do_det
+    integer :: d, k, n_ff, e, r, t, g, n_g, i, tg, tu
+
+    d = hp%n_embd
+    k = hp%n_experts_used
+    n_ff = hp%n_ff_exp
+    do t = 1, nb
+      call moe_route(layer, hp, x(:, t), ws, do_opt, do_par, do_det)
+      moe%sel(1:k, t) = ws%moe_sel(1:k)
+      moe%sel_w(1:k, t) = ws%moe_sel_w(1:k)
+    end do
+
+    do e = 1, hp%n_experts
+      n_g = 0
+      do t = 1, nb
+        do r = 1, k
+          if (moe%sel(r, t) /= e) cycle
+          n_g = n_g + 1
+          moe%col(n_g) = t
+          moe%rank(n_g) = r
+          moe%x(1:d, n_g) = x(1:d, t)
+        end do
+      end do
+      if (n_g == 0) cycle
+
+      tg = ggml_to_qt(layer%wgate_exps(e)%ggml_type)
+      tu = ggml_to_qt(layer%wup_exps(e)%ggml_type)
+      if (needs_q8_0(tg) .or. needs_q8_0(tu)) then
+        do g = 1, n_g
+          call ft_quantize_q8_0_ref(moe%x(:, g), d, moe%q8_sc(:, g), moe%q8_q(:, g))
+        end do
+      end if
+      if (needs_q8_k(tg) .or. needs_q8_k(tu)) then
+        do g = 1, n_g
+          call ft_quantize_q8_k_ref(moe%x(:, g), d, moe%qk_sc(:, g), moe%qk_q(:, g), moe%qk_bs(:, g))
+        end do
+      end if
+      call matmul_weight_prequant(moe%hb, layer%wgate_exps(e), moe%x, moe%q8_sc, moe%q8_q, &
+                                  moe%qk_sc, moe%qk_q, moe%qk_bs, n_g)
+      call matmul_weight_prequant(moe%hb2, layer%wup_exps(e), moe%x, moe%q8_sc, moe%q8_q, &
+                                  moe%qk_sc, moe%qk_q, moe%qk_bs, n_g)
+      do g = 1, n_g
+        if (do_det) then
+          call ft_swiglu_portable(moe%hbo(:, g), moe%hb(:, g), moe%hb2(:, g), n_ff)
+        else
+          call ft_swiglu_f32_ref(moe%hbo(:, g), moe%hb(:, g), moe%hb2(:, g), n_ff)
+        end if
+      end do
+      call matmul_weight_dispatch(moe%out, layer%wdown_exps(e), moe%hbo, moe%q8_sc, moe%q8_q, &
+                                  moe%qk_sc, moe%qk_q, moe%qk_bs, n_g)
+      do g = 1, n_g
+        moe%part(1:d, moe%rank(g), moe%col(g)) = moe%out(1:d, g)
+      end do
+    end do
+
+    do t = 1, nb
+      y(1:d, t) = 0.0_real32
+      do r = 1, k
+        do i = 1, d
+          y(i, t) = y(i, t) + moe%sel_w(r, t) * moe%part(i, r, t)
+        end do
+      end do
+    end do
+  end subroutine moe_ffn_batch
+
+  !> Allocate the bounded scratch for one prompt tile of grouped experts.
+  subroutine moe_scratch_init(moe, hp, tile, astat)
+    type(moe_scratch_t), intent(out) :: moe
+    type(ft_hparams_t), intent(in) :: hp
+    integer, intent(in) :: tile
+    integer, intent(out) :: astat
+    integer :: d, f, k, n8, nk
+
+    d = hp%n_embd
+    f = hp%n_ff_exp
+    k = hp%n_experts_used
+    n8 = (max(d, f) + FT_QK8_0 - 1) / FT_QK8_0
+    nk = (max(d, f) + FT_QK_K - 1) / FT_QK_K
+    allocate (moe%sel(k, tile), moe%col(tile), moe%rank(tile), moe%sel_w(k, tile), &
+              moe%x(d, tile), moe%hb(f, tile), moe%hb2(f, tile), moe%hbo(f, tile), &
+              moe%out(d, tile), moe%part(d, k, tile), moe%q8_sc(n8, tile), &
+              moe%q8_q(n8 * FT_QK8_0, tile), moe%qk_sc(nk, tile), moe%qk_q(nk * FT_QK_K, tile), &
+              moe%qk_bs(16 * nk, tile), stat=astat)
+  end subroutine moe_scratch_init
 
   pure function vec_l2_f64(v, n) result(norm)
     real(real32), contiguous, intent(in) :: v(:)

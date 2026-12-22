@@ -35,6 +35,7 @@ module ft_kernels_par
   public :: ft_matmul_q4_k_dc, ft_matmul_q5_k_dc, ft_matmul_q6_k_dc
   public :: ft_attention_gqa_f32_dc, ft_attention_gqa_f16kv_dc, &
             ft_attention_gqa_q8kv_dc
+  public :: ft_attention_gqa_f16kv_grouped_dc, ft_grouped_heads_fit
   public :: ft_attention_gqa_batch_f32_dc, ft_attention_gqa_batch_f16kv_dc, &
             ft_attention_gqa_batch_q8kv_dc
   public :: ft_repack_w_gpu_f32, ft_matvec_f32_gpu_dc
@@ -52,6 +53,8 @@ module ft_kernels_par
   integer, parameter :: FT_PREFILL_TBLK = 64
   ! Independent value channels, one FP64 accumulator per lane.
   integer, parameter :: VALUE_TILE = 32
+  ! Query heads that share one K and V row in the grouped decode kernels.
+  integer, parameter :: HEAD_LANES = 4, HEAD_DIM_MAX = 256, MIN_GROUP_TASKS = 8
 
   ! Same-module IEEE-754 binary16/binary32 constants for GPU-offload-pure decode
   integer(int32), parameter :: DC_F32_INF_BITS  = 2139095040_int32 ! 0x7f800000
@@ -630,9 +633,8 @@ contains
     end do
   end subroutine ft_matvec_q4_0_dc
 
-  !> Wave 20 GPU-offload-pure output-parallel Q4_K matvec: fused zero-tile
-  !> nibble unpack + exact scalar int32 inner reductions (zero stack scratch
-  !> arrays, zero int8 narrowing, T0 bit-identical to ft_matvec_q4_k_opt).
+  !> Output-parallel Q4_K matvec over the shared row function. Integer sums are
+  !> exact, so the result has the bits of ft_matvec_q4_k_opt.
   pure subroutine ft_matvec_q4_k_dc(y, w_raw, n_in, n_out, is_le, act_sc, act_q, act_bs)
     real(real32), contiguous, intent(out) :: y(:)
     integer(int8), contiguous, intent(in) :: w_raw(:), act_q(:)
@@ -640,58 +642,12 @@ contains
     integer(int32), contiguous, intent(in) :: act_bs(:)
     integer, intent(in) :: n_in, n_out
     logical, intent(in) :: is_le
-    integer :: n_sb, j, b, g, l, bs_base, act_base
-    integer(int64) :: row_bytes, row_off, off, qs_off
-    integer(int32) :: sc(0:7), mn(0:7), aux, s0, s1, sumi, ub, q0, q1, q2, sc0, sc1
-    real(real32) :: sumf, d_w, dmin_w, d_a
+    integer :: j
 
-    n_sb = n_in / FT_QK_K
-    row_bytes = int(n_sb, int64) * int(FT_Q4_K_BYTES, int64)
-
-    do concurrent (j = 1:n_out) default(none) &
-        shared(y, w_raw, act_sc, act_q, act_bs, n_sb, row_bytes, is_le) &
-        local(row_off, off, qs_off, sumf, d_w, dmin_w, d_a, &
-              sc, mn, aux, s0, s1, sumi, ub, q0, q1, q2, sc0, sc1, &
-              b, g, l, bs_base, act_base)
-      row_off = int(j - 1, int64) * row_bytes + 1_int64
-      sumf = 0.0_real32
-      do b = 0, n_sb - 1
-        off = row_off + int(b, int64) * int(FT_Q4_K_BYTES, int64)
-        d_w    = f16_decode_bytes_dc(w_raw, off, is_le)
-        dmin_w = f16_decode_bytes_dc(w_raw, off + 2_int64, is_le)
-        d_a    = act_sc(b + 1)
-        do g = 0, 3
-          q0 = iand(int(w_raw(off + 4_int64  + int(g, int64)), int32), 255_int32)
-          q1 = iand(int(w_raw(off + 8_int64  + int(g, int64)), int32), 255_int32)
-          q2 = iand(int(w_raw(off + 12_int64 + int(g, int64)), int32), 255_int32)
-          sc(g)     = iand(q0, 63_int32)
-          mn(g)     = iand(q1, 63_int32)
-          sc(g + 4) = ior(iand(q2, 15_int32), ishft(ishft(q0, -6), 4))
-          mn(g + 4) = ior(ishft(q2, -4),      ishft(ishft(q1, -6), 4))
-        end do
-        bs_base = b * 16
-        sumi = 0_int32
-        do g = 0, 7
-          sumi = sumi + (act_bs(bs_base + 2 * g + 1) + act_bs(bs_base + 2 * g + 2)) * mn(g)
-        end do
-        aux = 0_int32
-        do g = 0, 3
-          qs_off = off + 16_int64 + int(32 * g, int64)
-          act_base = b * FT_QK_K + 64 * g
-          sc0 = sc(2 * g)
-          sc1 = sc(2 * g + 1)
-          s0 = 0_int32
-          s1 = 0_int32
-          do l = 0, 31
-            ub = iand(int(w_raw(qs_off + int(l, int64)), int32), 255_int32)
-            s0 = s0 + iand(ub, 15_int32) * int(act_q(act_base + l + 1), int32)
-            s1 = s1 + ishft(ub, -4)      * int(act_q(act_base + l + 33), int32)
-          end do
-          aux = aux + sc0 * s0 + sc1 * s1
-        end do
-        sumf = sumf + (d_w * d_a) * real(aux, real32) - (dmin_w * d_a) * real(sumi, real32)
-      end do
-      y(j) = sumf
+    ! The Q8_0 and unquantized activation arguments are not read for Q4_K.
+    do concurrent (j = 1:n_out) default(none) shared(y, w_raw, act_sc, act_q, act_bs, n_in, is_le)
+      y(j) = row_dot_quant_any(FT_QT_Q4_K, w_raw, j, n_in, is_le, act_sc, &
+                               act_sc, act_q, act_sc, act_q, act_bs)
     end do
   end subroutine ft_matvec_q4_k_dc
 
@@ -1110,6 +1066,144 @@ contains
     end do
   end subroutine ft_attention_gqa_q8kv_dc
 
+  !> Stable softmax over one head's scores, shared by the grouped kernels.
+  pure subroutine softmax_head_dc(scores, probs, n)
+    real(real32), contiguous, intent(in) :: scores(:)
+    real(real32), contiguous, intent(inout) :: probs(:)
+    integer, intent(in) :: n
+    integer :: t, n4
+    real(real32) :: vmax, v0, v1, v2, v3, p01, p23, inv_sum
+    real(real64) :: total
+
+    n4 = n - mod(n, 4)
+    vmax = scores(1)
+    do t = 2, n
+      if (scores(t) > vmax) vmax = scores(t)
+    end do
+    total = 0.0_real64
+    do t = 1, n4, 4
+      v0 = v_expf_sse2_dc(scores(t) - vmax)
+      v1 = v_expf_sse2_dc(scores(t + 1) - vmax)
+      v2 = v_expf_sse2_dc(scores(t + 2) - vmax)
+      v3 = v_expf_sse2_dc(scores(t + 3) - vmax)
+      probs(t) = v0
+      probs(t + 1) = v1
+      probs(t + 2) = v2
+      probs(t + 3) = v3
+      p01 = v0 + v1
+      p23 = v2 + v3
+      total = total + real(p01 + p23, real64)
+    end do
+    do t = n4 + 1, n
+      v0 = real(exp(real(scores(t) - vmax, real64)), real32)
+      probs(t) = v0
+      total = total + real(v0, real64)
+    end do
+    inv_sum = real(1.0_real64 / total, real32)
+    do t = 1, n
+      probs(t) = probs(t) * inv_sum
+    end do
+  end subroutine softmax_head_dc
+
+  !> True where the grouped F16 kernel won at every measured thread count
+  !> (docs/attention-tiles.md). Fewer tasks than this can leave cores idle.
+  pure logical function ft_grouped_heads_fit(n_heads, n_kv_heads, d_h) result(fits)
+    integer, intent(in) :: n_heads, n_kv_heads, d_h
+    integer :: group_size
+
+    fits = .false.
+    if (n_heads <= 0 .or. n_kv_heads <= 0 .or. d_h <= 0 .or. d_h > HEAD_DIM_MAX) return
+    if (mod(n_heads, n_kv_heads) /= 0) return
+    group_size = n_heads / n_kv_heads
+    if (group_size < 2) return
+    fits = n_kv_heads * ((group_size - 1) / HEAD_LANES + 1) >= MIN_GROUP_TASKS
+  end function ft_grouped_heads_fit
+
+  !> Decode attention that reads each K and V row once for up to HEAD_LANES query
+  !> heads of one KV group. Bit-identical to ft_attention_gqa_f16kv_dc.
+  !> The caller must keep d_h within HEAD_DIM_MAX (see ft_grouped_heads_fit).
+  pure subroutine ft_attention_gqa_f16kv_grouped_dc(out, q, k_f16, v_f16, n_pos, &
+      n_heads, n_kv_heads, d_h, scores_2d, probs_2d, win_start)
+    real(real32), contiguous, intent(out) :: out(:)
+    real(real32), contiguous, intent(in) :: q(:)
+    integer(int16), contiguous, intent(in) :: k_f16(:, :, :), v_f16(:, :, :)
+    integer, intent(in) :: n_pos, n_heads, n_kv_heads, d_h
+    real(real32), contiguous, intent(inout) :: scores_2d(:, :), probs_2d(:, :)
+    integer, intent(in), optional :: win_start
+    integer :: group_size, per_kv, unit, kv_h, h0, n_lane, t, i, m, t0, n_win, base, lanes
+    real(real32) :: inv_sqrt_d, row(VALUE_TILE), qg(HEAD_LANES, HEAD_DIM_MAX), prod
+    real(real64) :: acc(HEAD_LANES), values(VALUE_TILE, HEAD_LANES)
+
+    if (n_pos <= 0 .or. n_heads <= 0 .or. n_kv_heads <= 0 .or. d_h <= 0) return
+    if (d_h > HEAD_DIM_MAX) return
+    t0 = 1
+    if (present(win_start)) t0 = max(1, min(n_pos, win_start))
+    n_win = n_pos - t0 + 1
+    group_size = n_heads / n_kv_heads
+    per_kv = (group_size + HEAD_LANES - 1) / HEAD_LANES
+    inv_sqrt_d = 1.0_real32 / sqrt(real(d_h, real32))
+
+    do concurrent (unit = 1:n_kv_heads * per_kv) default(none) &
+        shared(out, q, k_f16, v_f16, scores_2d, probs_2d, n_pos, t0, n_win, d_h, &
+               group_size, per_kv, inv_sqrt_d) &
+        local(kv_h, h0, n_lane, t, i, m, base, lanes, row, qg, prod, acc, values)
+      kv_h = (unit - 1) / per_kv + 1
+      h0 = (kv_h - 1) * group_size + mod(unit - 1, per_kv) * HEAD_LANES
+      n_lane = min(HEAD_LANES, kv_h * group_size - h0)
+
+      ! Interleave the queries so independent head sums advance side by side.
+      do i = 1, d_h
+        do m = 1, HEAD_LANES
+          qg(m, i) = 0.0_real32
+          if (m <= n_lane) qg(m, i) = q((h0 + m - 1) * d_h + i)
+        end do
+      end do
+      do t = t0, n_pos
+        acc = 0.0_real64
+        do base = 0, d_h - 1, VALUE_TILE
+          lanes = min(VALUE_TILE, d_h - base)
+          do i = 1, lanes
+            row(i) = ft_f16_bits_to_f32_dc(iand(int(k_f16(base + i, kv_h, t), int32), 65535_int32))
+          end do
+          do i = 1, lanes
+            do m = 1, HEAD_LANES
+              prod = qg(m, base + i) * row(i)
+              acc(m) = acc(m) + real(prod, real64)
+            end do
+          end do
+        end do
+        do m = 1, n_lane
+          scores_2d(t - t0 + 1, h0 + m) = real(acc(m), real32) * inv_sqrt_d
+        end do
+      end do
+
+      do m = 1, n_lane
+        call softmax_head_dc(scores_2d(:, h0 + m), probs_2d(:, h0 + m), n_win)
+      end do
+
+      do base = 0, d_h - 1, VALUE_TILE
+        lanes = min(VALUE_TILE, d_h - base)
+        values = 0.0_real64
+        do t = t0, n_pos
+          do i = 1, lanes
+            row(i) = ft_f16_bits_to_f32_dc(iand(int(v_f16(base + i, kv_h, t), int32), 65535_int32))
+          end do
+          do m = 1, n_lane
+            do i = 1, lanes
+              prod = row(i) * probs_2d(t - t0 + 1, h0 + m)
+              values(i, m) = values(i, m) + real(prod, real64)
+            end do
+          end do
+        end do
+        do m = 1, n_lane
+          do i = 1, lanes
+            out((h0 + m - 1) * d_h + base + i) = real(values(i, m), real32)
+          end do
+        end do
+      end do
+    end do
+  end subroutine ft_attention_gqa_f16kv_grouped_dc
+
   !> Wave 22 batched causal GQA attention (F32 KV): evaluates all nb prompt tokens
   !> and n_heads query heads in ONE single do concurrent launch (64x fewer GPU
   !> launches and 2x less scratch D2H than per-token calls; T0 bit-identical to
@@ -1468,6 +1562,7 @@ contains
     integer(int32) :: s_b, s0, s1, s2, s4, s6, ub, qlo, qhi, xh0, xh1, x0, x1
     integer(int32) :: sc(0:7), mn(0:7), aux, t1, t2, t3, t4
     integer(int32) :: sumi, q0, q1, q2, ql0, ql1, qhb, sc0, sc1
+    integer(int16) :: code(0:63), w16
     real(real32) :: a(0:7), sumf, d_w, dmin_w, d_a
 
     res = 0.0_real32
@@ -1586,16 +1681,21 @@ contains
         do g = 0, 3
           qs_off = off + 16_int64 + int(32 * g, int64)
           act_base = b * FT_QK_K + 64 * g
-          sc0 = sc(2 * g)
-          sc1 = sc(2 * g + 1)
+          do l = 0, 31
+            ! nvfortran calls its host runtime for int(..., int16) and 16-bit ishft.
+            w16 = w_raw(qs_off + int(l, int64))
+            code(l) = iand(w16, 15_int16)
+            code(l + 32) = iand(w16, 240_int16) / 16_int16
+          end do
           s0 = 0_int32
           s1 = 0_int32
           do l = 0, 31
-            ub = iand(int(w_raw(qs_off + int(l, int64)), int32), 255_int32)
-            s0 = s0 + iand(ub, 15_int32) * int(act_qk_q(act_base + l + 1), int32)
-            s1 = s1 + ishft(ub, -4)      * int(act_qk_q(act_base + l + 33), int32)
+            s0 = s0 + int(code(l), int32) * int(act_qk_q(act_base + l + 1), int32)
           end do
-          aux = aux + sc0 * s0 + sc1 * s1
+          do l = 32, 63
+            s1 = s1 + int(code(l), int32) * int(act_qk_q(act_base + l + 1), int32)
+          end do
+          aux = aux + sc(2 * g) * s0 + sc(2 * g + 1) * s1
         end do
         sumf = sumf + (d_w * d_a) * real(aux, real32) - (dmin_w * d_a) * real(sumi, real32)
       end do
@@ -2002,17 +2102,23 @@ contains
     logical, intent(in) :: is_le
     integer :: n_sb, j, b, g, l, bs_base, act_base, t
     integer(int64) :: row_bytes, row_off, off, qs_off
-    integer(int32) :: sc(0:7), mn(0:7), aux(FT_PREFILL_TBLK)
-    integer(int32) :: s0, s1, sumi, ub, q0, q1, q2, sc0, sc1
+    integer(int16) :: sc(0:7), mn(0:7), w16
+    integer(int32) :: sumi, acc
+    integer(int16) :: coeff(FT_QK_K), q0, q1, q2, sc0, sc1
     real(real32) :: sumf(FT_PREFILL_TBLK), d_w, dmin_w, d_a
 
     n_sb = n_in / FT_QK_K
     row_bytes = int(n_sb, int64) * int(FT_Q4_K_BYTES, int64)
 
+    ! A weight coefficient is a six-bit scale times a four-bit code, at most 945,
+    ! so 16 bits hold it and the 256-term total is exact in 32 bits. Decoding it
+    ! once per superblock leaves one short dot product for each token. Bytes widen
+    ! by assignment and divide, because nvfortran cannot offload int(..., int16)
+    ! or a 16-bit ishft.
     do concurrent (j = 1:n_out) default(none) &
         shared(y, w_raw, act_sc, act_q, act_bs, n_sb, row_bytes, is_le, nb) &
         local(row_off, off, qs_off, sumf, d_w, dmin_w, d_a, &
-              sc, mn, aux, s0, s1, sumi, ub, q0, q1, q2, sc0, sc1, &
+              sc, mn, coeff, acc, sumi, w16, q0, q1, q2, sc0, sc1, &
               b, g, l, bs_base, act_base, t)
       row_off = int(j - 1, int64) * row_bytes + 1_int64
       sumf(1:nb) = 0.0_real32
@@ -2021,39 +2127,38 @@ contains
         d_w    = f16_decode_bytes_dc(w_raw, off, is_le)
         dmin_w = f16_decode_bytes_dc(w_raw, off + 2_int64, is_le)
         do g = 0, 3
-          q0 = iand(int(w_raw(off + 4_int64  + int(g, int64)), int32), 255_int32)
-          q1 = iand(int(w_raw(off + 8_int64  + int(g, int64)), int32), 255_int32)
-          q2 = iand(int(w_raw(off + 12_int64 + int(g, int64)), int32), 255_int32)
-          sc(g)     = iand(q0, 63_int32)
-          mn(g)     = iand(q1, 63_int32)
-          sc(g + 4) = ior(iand(q2, 15_int32), ishft(ishft(q0, -6), 4))
-          mn(g + 4) = ior(ishft(q2, -4),      ishft(ishft(q1, -6), 4))
+          q0 = w_raw(off + 4_int64  + int(g, int64))
+          q1 = w_raw(off + 8_int64  + int(g, int64))
+          q2 = w_raw(off + 12_int64 + int(g, int64))
+          sc(g)     = iand(q0, 63_int16)
+          mn(g)     = iand(q1, 63_int16)
+          sc(g + 4) = ior(iand(q2, 15_int16), iand(q0, 192_int16) / 4_int16)
+          mn(g + 4) = ior(iand(q2, 240_int16) / 16_int16, iand(q1, 192_int16) / 4_int16)
         end do
-        aux(1:nb) = 0_int32
         do g = 0, 3
           qs_off = off + 16_int64 + int(32 * g, int64)
-          act_base = b * FT_QK_K + 64 * g
+          act_base = 64 * g
           sc0 = sc(2 * g)
           sc1 = sc(2 * g + 1)
-          do t = 1, nb
-            s0 = 0_int32
-            s1 = 0_int32
-            do l = 0, 31
-              ub = iand(int(w_raw(qs_off + int(l, int64)), int32), 255_int32)
-              s0 = s0 + iand(ub, 15_int32) * int(act_q(act_base + l + 1, t), int32)
-              s1 = s1 + ishft(ub, -4)      * int(act_q(act_base + l + 33, t), int32)
-            end do
-            aux(t) = aux(t) + sc0 * s0 + sc1 * s1
+          do l = 0, 31
+            w16 = w_raw(qs_off + int(l, int64))
+            coeff(act_base + l + 1) = sc0 * iand(w16, 15_int16)
+            coeff(act_base + l + 33) = sc1 * (iand(w16, 240_int16) / 16_int16)
           end do
         end do
+        act_base = b * FT_QK_K
         bs_base = b * 16
         do t = 1, nb
           d_a = act_sc(b + 1, t)
+          acc = 0_int32
+          do l = 1, FT_QK_K
+            acc = acc + int(coeff(l), int32) * int(act_q(act_base + l, t), int32)
+          end do
           sumi = 0_int32
           do g = 0, 7
             sumi = sumi + (act_bs(bs_base + 2 * g + 1, t) + act_bs(bs_base + 2 * g + 2, t)) * mn(g)
           end do
-          sumf(t) = sumf(t) + (d_w * d_a) * real(aux(t), real32) - (dmin_w * d_a) * real(sumi, real32)
+          sumf(t) = sumf(t) + (d_w * d_a) * real(acc, real32) - (dmin_w * d_a) * real(sumi, real32)
         end do
       end do
       do t = 1, nb
@@ -2149,7 +2254,7 @@ contains
     logical, intent(in) :: is_le
     integer :: n_sb, j, b, half, ig, l, act_base, t
     integer(int64) :: row_bytes, row_off, off, ql_off, qh_off, sc_off
-    integer(int32) :: ql0, ql1, qhb, s0, s2, s4, s6
+    integer(int16) :: ql0, ql1, qhb, s0, s2, s4, s6
     real(real32) :: sumf(FT_PREFILL_TBLK), d_w
     integer(int16) :: coeff(FT_QK_K)
     integer(int32) :: acc
@@ -2157,6 +2262,8 @@ contains
     n_sb = n_in / FT_QK_K
     row_bytes = int(n_sb, int64) * int(FT_Q6_K_BYTES, int64)
 
+    ! nvfortran cannot offload int(..., int16) or a 16-bit ishft, so bytes widen by
+    ! assignment and fields move by exact multiplication or division.
     do concurrent (j = 1:n_out) default(none) &
         shared(y, w_raw, act_sc, act_q, n_sb, row_bytes, is_le, nb) &
         local(coeff, acc, row_off, off, ql_off, qh_off, sc_off, sumf, d_w, &
@@ -2173,22 +2280,22 @@ contains
           sc_off = off + 192_int64 + int(8 * half, int64)
           act_base = 128 * half
           do ig = 0, 1
-            s0 = int(w_raw(sc_off + int(ig + 0, int64)), int32)
-            s2 = int(w_raw(sc_off + int(ig + 2, int64)), int32)
-            s4 = int(w_raw(sc_off + int(ig + 4, int64)), int32)
-            s6 = int(w_raw(sc_off + int(ig + 6, int64)), int32)
+            s0 = w_raw(sc_off + int(ig + 0, int64))
+            s2 = w_raw(sc_off + int(ig + 2, int64))
+            s4 = w_raw(sc_off + int(ig + 4, int64))
+            s6 = w_raw(sc_off + int(ig + 6, int64))
             do l = 0, 15
-              ql0 = iand(int(w_raw(ql_off + int(16 * ig + l, int64)), int32), 255_int32)
-              ql1 = iand(int(w_raw(ql_off + int(16 * ig + l + 32, int64)), int32), 255_int32)
-              qhb = iand(int(w_raw(qh_off + int(16 * ig + l, int64)), int32), 255_int32)
+              ql0 = w_raw(ql_off + int(16 * ig + l, int64))
+              ql1 = w_raw(ql_off + int(16 * ig + l + 32, int64))
+              qhb = w_raw(qh_off + int(16 * ig + l, int64))
               coeff(act_base + 16 * ig + l + 1) = &
-                int(s0 * (ior(iand(ql0, 15_int32), ishft(iand(qhb, 3_int32), 4)) - 32_int32), int16)
+                s0 * (ior(iand(ql0, 15_int16), iand(qhb, 3_int16) * 16_int16) - 32_int16)
               coeff(act_base + 16 * ig + l + 33) = &
-                int(s2 * (ior(iand(ql1, 15_int32), ishft(iand(qhb, 12_int32), 2)) - 32_int32), int16)
+                s2 * (ior(iand(ql1, 15_int16), iand(qhb, 12_int16) * 4_int16) - 32_int16)
               coeff(act_base + 16 * ig + l + 65) = &
-                int(s4 * (ior(ishft(ql0, -4), iand(qhb, 48_int32)) - 32_int32), int16)
+                s4 * (ior(iand(ql0, 240_int16) / 16_int16, iand(qhb, 48_int16)) - 32_int16)
               coeff(act_base + 16 * ig + l + 97) = &
-                int(s6 * (ior(ishft(ql1, -4), ishft(iand(qhb, 192_int32), -2)) - 32_int32), int16)
+                s6 * (ior(iand(ql1, 240_int16) / 16_int16, iand(qhb, 192_int16) / 4_int16) - 32_int16)
             end do
           end do
         end do

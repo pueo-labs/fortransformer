@@ -1799,6 +1799,7 @@ contains
     integer(int64), parameter :: CHUNK_ELEMS = 16384_int64
     integer(int8) :: chunk(4_int64 * CHUNK_ELEMS)
     integer(int64) :: n_elem, n_bytes, abs_off, end_off, pos_elem, take, k
+    integer :: astat
     logical :: ok
 
     if (.not. allocated(info%path) .or. .not. allocated(info%tensors)) then
@@ -1826,7 +1827,11 @@ contains
       return
     end if
 
-    allocate (values(n_elem))
+    allocate (values(n_elem), stat=astat)
+    if (astat /= 0) then
+      status = ft_status_err(FT_ERR_LIMIT, "not enough memory for F32 tensor")
+      return
+    end if
     if (n_elem == 0_int64) then
       status = ft_status_ok()
       return

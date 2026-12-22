@@ -29,11 +29,13 @@ module ft_model
 
   public :: ft_hparams_t, ft_weight_2d_t, ft_layer_t, ft_model_t, ft_workspace_t
   public :: ft_model_load, ft_model_load_f32, ft_model_free, &
-            ft_workspace_init, ft_workspace_free
+            ft_workspace_init, ft_workspace_free, ft_workspace_bytes
 
   integer(int64), parameter :: FT_MODEL_MAX_LAYERS = 1024_int64
   integer(int64), parameter :: FT_MODEL_MAX_DIM    = 1048576_int64
   integer(int64), parameter :: FT_MODEL_MAX_CTX    = 1048576_int64
+  ! Same ceiling as a single KV cache.
+  integer(int64), parameter :: FT_WORKSPACE_MAX_BYTES = 8589934592_int64
 
   type :: ft_hparams_t
     character(len=:), allocatable :: arch
@@ -114,6 +116,8 @@ module ft_model
 
   type :: ft_model_t
     logical :: loaded = .false.
+    integer(int64) :: weight_bytes = 0_int64    ! every tensor payload in the file
+    integer(int64) :: load_copy_bytes = 0_int64 ! largest temporary while loading
     type(ft_hparams_t) :: hp
     type(ft_tokenizer_t) :: tok
     type(ft_weight_2d_t) :: token_embd
@@ -156,16 +160,27 @@ module ft_model
     real(real32), allocatable :: moe_logits(:)
     real(real32), allocatable :: moe_probs(:)
     real(real32), allocatable :: moe_out(:)
+    integer, allocatable :: moe_sel(:)
+    real(real32), allocatable :: moe_sel_w(:)
+    logical, allocatable :: moe_picked(:)
+    real(real32), allocatable :: moe_x_q8_sc(:), moe_x_qk_sc(:)
+    integer(int8), allocatable :: moe_x_q8_q(:), moe_x_qk_q(:)
+    integer(int32), allocatable :: moe_x_qk_bs(:)
   end type ft_workspace_t
 
 contains
 
   !> Load a supported model (llama, qwen2, qwen3, smollm3, olmo2, olmoe, qwen3moe)
   !> and its tokenizer from a single or multi-shard split GGUF v3 file.
-  subroutine ft_model_load(path, model, status)
+  !> max_bytes refuses a file whose tensors plus the largest loading copy exceed
+  !> the budget, before any tensor is read. header_only stops at the same point
+  !> and returns hyperparameters and byte totals with model%loaded false.
+  subroutine ft_model_load(path, model, status, max_bytes, header_only)
     character(len=*), intent(in) :: path
     type(ft_model_t), intent(out) :: model
     type(ft_status_t), intent(out) :: status
+    integer(int64), intent(in), optional :: max_bytes
+    logical, intent(in), optional :: header_only
     type(ft_gguf_info_t) :: info0
     type(ft_gguf_split_t) :: split_info
     type(ft_gguf_info_t), allocatable :: shards(:)
@@ -432,6 +447,23 @@ contains
       kn_dim = model%hp%d_head
     end if
 
+    call tensor_totals(shards, model%weight_bytes, model%load_copy_bytes)
+    if (present(max_bytes)) then
+      if (max_bytes < model%load_copy_bytes .or. &
+          model%weight_bytes > max_bytes - model%load_copy_bytes) then
+        status = ft_status_err(FT_ERR_LIMIT, "model weights exceed the memory budget")
+        goto 900
+      end if
+    end if
+    if (present(header_only)) then
+      if (header_only) then
+        call close_streams(streams)
+        call free_shards(shards)
+        status = ft_status_ok()
+        return
+      end if
+    end if
+
     call load_weight_2d_shards(shards, streams, "token_embd.weight", model%hp%n_embd, model%hp%n_vocab, &
                                model%token_embd, status)
     if (.not. ft_is_ok(status)) goto 900
@@ -449,7 +481,11 @@ contains
       model%hp%tied_embeddings = .true.
     end if
 
-    allocate (model%layers(model%hp%n_layers))
+    allocate (model%layers(model%hp%n_layers), stat=s)
+    if (s /= 0) then
+      status = ft_status_err(FT_ERR_LIMIT, "not enough memory for the layer table")
+      goto 900
+    end if
     do l = 1, model%hp%n_layers
       write (lnum, '(i0)') l - 1
       prefix = "blk." // trim(lnum) // "."
@@ -633,8 +669,9 @@ contains
     integer :: l, e
 
     model%loaded = .false.
-    if (allocated(model%hp%arch)) deallocate (model%hp%arch)
-    if (allocated(model%hp%name)) deallocate (model%hp%name)
+    model%hp = ft_hparams_t()
+    model%weight_bytes = 0_int64
+    model%load_copy_bytes = 0_int64
     call ft_tokenizer_free(model%tok)
     call free_weight_2d(model%token_embd)
     if (allocated(model%output_norm)) deallocate (model%output_norm)
@@ -686,12 +723,65 @@ contains
     end if
   end subroutine ft_model_free
 
+  !> Sum tensor payloads and find the largest temporary the loader holds beside
+  !> its destination. Only F32 matrices are decoded through a second buffer.
+  subroutine tensor_totals(shards, total, largest_copy)
+    type(ft_gguf_info_t), intent(in) :: shards(:)
+    integer(int64), intent(out) :: total, largest_copy
+    integer(int64) :: i, copy
+    integer :: s
+
+    total = 0_int64
+    largest_copy = 0_int64
+    do s = 1, size(shards)
+      do i = 1_int64, shards(s)%tensor_count
+        associate (t => shards(s)%tensors(i))
+          total = total + t%n_bytes
+          if (t%ggml_type /= GGML_TYPE_F32 .or. t%n_dims < 2_int32) cycle
+          copy = t%n_bytes
+          if (t%n_dims == 3_int32) copy = copy / max(1_int64, t%dims(3))
+          largest_copy = max(largest_copy, copy)
+        end associate
+      end do
+    end do
+  end subroutine tensor_totals
+
+  !> Exact array payload of ft_workspace_init for this shape, or -1 when a
+  !> dimension is invalid or beyond the loader's own caps.
+  pure integer(int64) function ft_workspace_bytes(hp, n_ctx) result(nbytes)
+    type(ft_hparams_t), intent(in) :: hp
+    integer, intent(in) :: n_ctx
+    integer(int64) :: q, kv, d, f, n8, nk, e, k
+
+    nbytes = -1_int64
+    if (hp%n_embd <= 0 .or. hp%n_ff <= 0 .or. hp%n_vocab <= 0 .or. n_ctx <= 0 .or. &
+        hp%n_heads <= 0 .or. hp%n_kv_heads <= 0 .or. hp%d_head <= 0 .or. hp%n_rot <= 0) return
+    q = int(hp%n_heads, int64) * int(hp%d_head, int64)
+    kv = int(hp%n_kv_heads, int64) * int(hp%d_head, int64)
+    d = int(hp%n_embd, int64)
+    f = int(max(hp%n_ff, hp%n_ff_exp), int64)
+    if (max(q, kv, d, f) > FT_MODEL_MAX_DIM .or. int(n_ctx, int64) > FT_MODEL_MAX_CTX) return
+    n8 = (max(d, f, q) + FT_QK8_0 - 1) / FT_QK8_0
+    nk = (max(d, f, q) + FT_QK_K - 1) / FT_QK_K
+    e = int(max(1, hp%n_experts), int64)
+    k = int(max(1, hp%n_experts_used), int64)
+    ! Two activation buffer sets (decode and MoE input), then real32 vectors,
+    ! attention score pairs, and the selected-expert lists.
+    nbytes = 2_int64 * (n8 * (4_int64 + FT_QK8_0) + nk * (4_int64 + FT_QK_K + 64_int64))
+    nbytes = nbytes + 4_int64 * (4_int64 * d + 2_int64 * q + 2_int64 * kv + 3_int64 * f + &
+                                 int(hp%n_vocab, int64) + 2_int64 * int(hp%n_rot / 2, int64))
+    nbytes = nbytes + 8_int64 * int(n_ctx, int64) * (1_int64 + int(hp%n_heads, int64))
+    nbytes = nbytes + 12_int64 * e + 8_int64 * k
+  end function ft_workspace_bytes
+
   subroutine ft_workspace_init(ws, hp, status, max_ctx)
     type(ft_workspace_t), intent(out) :: ws
     type(ft_hparams_t), intent(in) :: hp
     type(ft_status_t), intent(out) :: status
     integer, intent(in), optional :: max_ctx
     integer :: q_dim, kv_dim, n_pairs, max_in, max_q8_blocks, max_qk_blocks, ctx_len
+    integer :: n_ff, n_exp, n_sel, astat
+    integer(int64) :: ws_bytes
 
     if (hp%n_embd <= 0 .or. hp%n_ff <= 0 .or. hp%n_vocab <= 0 .or. &
         hp%n_ctx <= 0 .or. hp%n_heads <= 0 .or. hp%n_kv_heads <= 0 .or. &
@@ -708,6 +798,11 @@ contains
       end if
       ctx_len = max_ctx
     end if
+    ws_bytes = ft_workspace_bytes(hp, ctx_len)
+    if (ws_bytes < 0_int64 .or. ws_bytes > FT_WORKSPACE_MAX_BYTES) then
+      status = ft_status_err(FT_ERR_LIMIT, "workspace shape exceeds safety limit")
+      return
+    end if
 
     q_dim   = hp%n_heads * hp%d_head
     kv_dim  = hp%n_kv_heads * hp%d_head
@@ -716,31 +811,28 @@ contains
     max_q8_blocks = max(1, (max_in + FT_QK8_0 - 1) / FT_QK8_0)
     max_qk_blocks = max(1, (max_in + FT_QK_K - 1) / FT_QK_K)
 
-    allocate (ws%x(hp%n_embd))
-    allocate (ws%xb(hp%n_embd))
-    allocate (ws%xb2(hp%n_embd))
-    allocate (ws%q(q_dim))
-    allocate (ws%k(kv_dim))
-    allocate (ws%v(kv_dim))
-    allocate (ws%att_out(q_dim))
-    allocate (ws%hb(max(hp%n_ff, hp%n_ff_exp)))
-    allocate (ws%hb2(max(hp%n_ff, hp%n_ff_exp)))
-    allocate (ws%hb_out(max(hp%n_ff, hp%n_ff_exp)))
-    allocate (ws%logits(hp%n_vocab))
-    allocate (ws%rope_cs(n_pairs))
-    allocate (ws%rope_sn(n_pairs))
-    allocate (ws%att_scores(ctx_len))
-    allocate (ws%att_probs(ctx_len))
-    allocate (ws%att_scores_2d(ctx_len, hp%n_heads))
-    allocate (ws%att_probs_2d(ctx_len, hp%n_heads))
-    allocate (ws%act_q8_scales(max_q8_blocks))
-    allocate (ws%act_q8_vals(max_q8_blocks * FT_QK8_0))
-    allocate (ws%act_qk_scales(max_qk_blocks))
-    allocate (ws%act_qk_vals(max_qk_blocks * FT_QK_K))
-    allocate (ws%act_qk_bsums(max_qk_blocks * 16))
-    allocate (ws%moe_logits(max(1, hp%n_experts)))
-    allocate (ws%moe_probs(max(1, hp%n_experts)))
-    allocate (ws%moe_out(hp%n_embd))
+    n_ff = max(hp%n_ff, hp%n_ff_exp)
+    n_exp = max(1, hp%n_experts)
+    n_sel = max(1, hp%n_experts_used)
+    allocate (ws%x(hp%n_embd), ws%xb(hp%n_embd), ws%xb2(hp%n_embd), &
+              ws%q(q_dim), ws%k(kv_dim), ws%v(kv_dim), ws%att_out(q_dim), &
+              ws%hb(n_ff), ws%hb2(n_ff), ws%hb_out(n_ff), ws%logits(hp%n_vocab), &
+              ws%rope_cs(n_pairs), ws%rope_sn(n_pairs), &
+              ws%att_scores(ctx_len), ws%att_probs(ctx_len), &
+              ws%att_scores_2d(ctx_len, hp%n_heads), ws%att_probs_2d(ctx_len, hp%n_heads), &
+              ws%act_q8_scales(max_q8_blocks), ws%act_q8_vals(max_q8_blocks * FT_QK8_0), &
+              ws%act_qk_scales(max_qk_blocks), ws%act_qk_vals(max_qk_blocks * FT_QK_K), &
+              ws%act_qk_bsums(max_qk_blocks * 16), stat=astat)
+    if (astat == 0) allocate (ws%moe_logits(n_exp), ws%moe_probs(n_exp), ws%moe_out(hp%n_embd), &
+              ws%moe_sel(n_sel), ws%moe_sel_w(n_sel), ws%moe_picked(n_exp), &
+              ws%moe_x_q8_sc(max_q8_blocks), ws%moe_x_q8_q(max_q8_blocks * FT_QK8_0), &
+              ws%moe_x_qk_sc(max_qk_blocks), ws%moe_x_qk_q(max_qk_blocks * FT_QK_K), &
+              ws%moe_x_qk_bs(max_qk_blocks * 16), stat=astat)
+    if (astat /= 0) then
+      call ft_workspace_free(ws)
+      status = ft_status_err(FT_ERR_LIMIT, "not enough memory for the inference workspace")
+      return
+    end if
 
     ws%n_embd  = hp%n_embd
     ws%n_ff    = hp%n_ff
@@ -782,6 +874,14 @@ contains
     if (allocated(ws%moe_logits)) deallocate (ws%moe_logits)
     if (allocated(ws%moe_probs)) deallocate (ws%moe_probs)
     if (allocated(ws%moe_out)) deallocate (ws%moe_out)
+    if (allocated(ws%moe_sel)) deallocate (ws%moe_sel)
+    if (allocated(ws%moe_sel_w)) deallocate (ws%moe_sel_w)
+    if (allocated(ws%moe_picked)) deallocate (ws%moe_picked)
+    if (allocated(ws%moe_x_q8_sc)) deallocate (ws%moe_x_q8_sc)
+    if (allocated(ws%moe_x_q8_q)) deallocate (ws%moe_x_q8_q)
+    if (allocated(ws%moe_x_qk_sc)) deallocate (ws%moe_x_qk_sc)
+    if (allocated(ws%moe_x_qk_q)) deallocate (ws%moe_x_qk_q)
+    if (allocated(ws%moe_x_qk_bs)) deallocate (ws%moe_x_qk_bs)
   end subroutine ft_workspace_free
 
   subroutine read_required_pos_i64(info, key, max_val, val, status)
@@ -953,7 +1053,7 @@ contains
     real(real32), allocatable :: flat(:)
     integer(int64) :: tidx, base, exp_bytes, blk_bytes
     integer(int32) :: gtype
-    integer :: i, j
+    integer :: i, j, astat
 
     tidx = ft_gguf_find_tensor(info, name)
     if (tidx == 0_int64) then
@@ -977,7 +1077,11 @@ contains
     case (GGML_TYPE_F32)
       call ft_gguf_read_tensor_f32_stream(info, stream, tidx, flat, status)
       if (.not. ft_is_ok(status)) return
-      allocate (w%f32(n0, n1))
+      allocate (w%f32(n0, n1), stat=astat)
+      if (astat /= 0) then
+        status = ft_status_err(FT_ERR_LIMIT, "not enough memory for tensor: " // name)
+        return
+      end if
       do j = 1, n1
         base = int(j - 1, int64) * int(n0, int64)
         do i = 1, n0
@@ -1051,7 +1155,7 @@ contains
     integer(int64) :: tidx, slice_bytes, blk_bytes, rel_off, elem_off
     integer(int32) :: gtype
     integer(int8), allocatable :: raw_slice(:)
-    integer :: e, i, j
+    integer :: e, i, j, astat
 
     tidx = ft_gguf_find_tensor(info, name)
     if (tidx == 0_int64) then
@@ -1111,7 +1215,11 @@ contains
       return
     end if
 
-    allocate (w_exps(n_exp))
+    allocate (w_exps(n_exp), stat=astat)
+    if (astat /= 0) then
+      status = ft_status_err(FT_ERR_LIMIT, "not enough memory for MoE tensor: " // name)
+      return
+    end if
     do e = 1, n_exp
       w_exps(e)%ggml_type = gtype
       w_exps(e)%n_in = n0
@@ -1122,7 +1230,11 @@ contains
       if (gtype == GGML_TYPE_F32) then
         call ft_gguf_read_tensor_range_stream(info, stream, tidx, rel_off, slice_bytes, raw_slice, status)
         if (.not. ft_is_ok(status)) return
-        allocate (w_exps(e)%f32(n0, n1))
+        allocate (w_exps(e)%f32(n0, n1), stat=astat)
+        if (astat /= 0) then
+          status = ft_status_err(FT_ERR_LIMIT, "not enough memory for MoE tensor: " // name)
+          return
+        end if
         do j = 1, n1
           elem_off = int(j - 1, int64) * int(n0, int64)
           do i = 1, n0

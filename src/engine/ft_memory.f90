@@ -1,0 +1,113 @@
+!> Array memory needed for one inference session, computed before allocation.
+!> Totals cover array payloads owned by the engine. Tokenizer tables, allocator
+!> overhead, code and the compiler runtime are extra, so leave headroom and treat
+!> resident memory as an observation rather than a guarantee.
+module ft_memory
+  use ft_kinds, only: int32, int64
+  use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, FT_ERR_INVALID_ARG, FT_ERR_LIMIT
+  use ft_quant_ref, only: FT_QK8_0
+  use ft_kquants_ref, only: FT_QK_K
+  use ft_kernels_par, only: FT_PREFILL_TBLK
+  use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_bytes, FT_KV_F32, FT_KV_F16, FT_KV_Q8_0
+  use ft_model, only: ft_hparams_t, ft_model_t, ft_workspace_bytes
+  implicit none
+  private
+
+  public :: ft_memory_plan_t, ft_memory_plan, ft_prefill_bytes
+
+  type :: ft_memory_plan_t
+    integer(int64) :: weights = 0_int64
+    integer(int64) :: load_copy = 0_int64
+    integer(int64) :: kv = 0_int64
+    integer(int64) :: workspace = 0_int64
+    integer(int64) :: prefill = 0_int64
+    integer(int64) :: steady = 0_int64 ! weights + kv + workspace
+    integer(int64) :: peak = 0_int64   ! steady or load, whichever is larger
+  end type ft_memory_plan_t
+
+contains
+
+  !> Scratch held during one batched prefill of n_prompt tokens ending at
+  !> position n_end. Released before decoding starts. Set all_logits when every
+  !> position is scored, as speculative checks and ft_forward_batch_logits do.
+  pure integer(int64) function ft_prefill_bytes(hp, n_prompt, n_end, all_logits) result(nbytes)
+    type(ft_hparams_t), intent(in) :: hp
+    integer, intent(in) :: n_prompt, n_end
+    logical, intent(in), optional :: all_logits
+    integer(int64) :: d, f, q, kv, dim, fe, k, tile, per_col
+
+    nbytes = 0_int64
+    if (n_prompt < 2) return
+    tile = int(min(n_prompt, FT_PREFILL_TBLK), int64)
+    d = int(hp%n_embd, int64)
+    f = int(hp%n_ff, int64)
+    q = int(hp%n_heads, int64) * int(hp%d_head, int64)
+    kv = int(hp%n_kv_heads, int64) * int(hp%d_head, int64)
+    dim = max(d, f, q)
+    per_col = 4_int64 * (3_int64 * d + 2_int64 * q + 2_int64 * kv + 3_int64 * f + &
+                         2_int64 * int(max(1, hp%n_rot / 2), int64))
+    per_col = per_col + 2_int64 * dim + 4_int64 * blocks(dim, FT_QK8_0) + 68_int64 * blocks(dim, FT_QK_K)
+    per_col = per_col + 4_int64 * int(max(1, n_end), int64) * int(hp%n_heads, int64)
+    if (hp%n_experts > 0) then
+      fe = int(hp%n_ff_exp, int64)
+      k = int(hp%n_experts_used, int64)
+      dim = max(d, fe)
+      per_col = per_col + 8_int64 * k + 8_int64 + 4_int64 * (2_int64 * d + 3_int64 * fe + d * k)
+      per_col = per_col + blocks(dim, FT_QK8_0) * (4_int64 + FT_QK8_0) + &
+                blocks(dim, FT_QK_K) * (68_int64 + FT_QK_K)
+    end if
+    if (present(all_logits)) then
+      if (all_logits) per_col = per_col + 4_int64 * int(hp%n_vocab, int64)
+    end if
+    nbytes = tile * per_col
+  end function ft_prefill_bytes
+
+  pure integer(int64) function blocks(n, width) result(count)
+    integer(int64), intent(in) :: n
+    integer, intent(in) :: width
+
+    count = max(1_int64, (n + int(width, int64) - 1_int64) / int(width, int64))
+  end function blocks
+
+  !> Plan a session from a loaded or header_only model. With budget present an
+  !> impossible request returns FT_ERR_LIMIT and still fills the plan.
+  subroutine ft_memory_plan(model, n_ctx, kv_type, plan, status, n_prompt, budget, all_logits)
+    type(ft_model_t), intent(in) :: model
+    integer, intent(in) :: n_ctx
+    integer(int32), intent(in) :: kv_type
+    type(ft_memory_plan_t), intent(out) :: plan
+    type(ft_status_t), intent(out) :: status
+    integer, intent(in), optional :: n_prompt
+    integer(int64), intent(in), optional :: budget
+    logical, intent(in), optional :: all_logits
+    type(ft_kv_cache_t) :: shape
+    integer :: prompt
+
+    prompt = n_ctx
+    if (present(n_prompt)) prompt = n_prompt
+    plan%workspace = ft_workspace_bytes(model%hp, n_ctx)
+    if (plan%workspace < 0_int64 .or. n_ctx > model%hp%n_ctx .or. model%hp%n_layers <= 0 .or. &
+        prompt < 1 .or. prompt > n_ctx .or. &
+        (kv_type /= FT_KV_F32 .and. kv_type /= FT_KV_F16 .and. kv_type /= FT_KV_Q8_0)) then
+      plan = ft_memory_plan_t()
+      status = ft_status_err(FT_ERR_INVALID_ARG, "memory plan needs a model header, valid context and prompt")
+      return
+    end if
+    shape%kv_type = kv_type
+    shape%n_layers = model%hp%n_layers
+    shape%n_kv_heads = model%hp%n_kv_heads
+    shape%d_h = model%hp%d_head
+    shape%n_ctx = n_ctx
+    plan%kv = ft_kv_cache_bytes(shape)
+    plan%weights = model%weight_bytes
+    plan%load_copy = model%load_copy_bytes
+    plan%prefill = ft_prefill_bytes(model%hp, prompt, n_ctx, all_logits)
+    plan%steady = plan%weights + plan%kv + plan%workspace
+    plan%peak = max(plan%steady + plan%prefill, plan%weights + plan%load_copy)
+    status = ft_status_ok()
+    if (present(budget)) then
+      if (plan%peak > budget) status = ft_status_err(FT_ERR_LIMIT, "session exceeds the memory budget")
+    end if
+  end subroutine ft_memory_plan
+
+end module ft_memory

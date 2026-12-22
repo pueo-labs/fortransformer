@@ -77,7 +77,8 @@ module fortransformer
                          ft_kv_radix_key, ft_kv_radix_save, ft_kv_radix_load_longest
   use ft_model, only: ft_hparams_t, ft_weight_2d_t, ft_layer_t, ft_model_t, &
                       ft_workspace_t, ft_model_load, ft_model_load_f32, &
-                      ft_model_free, ft_workspace_init, ft_workspace_free
+                      ft_model_free, ft_workspace_init, ft_workspace_free, ft_workspace_bytes
+  use ft_memory, only: ft_memory_plan_t, ft_memory_plan, ft_prefill_bytes
   use ft_forward, only: ft_token_trace_t, ft_gen_stats_t, ft_token_cb_iface, &
                         ft_forward_token_ref, ft_forward_batch_logits, &
                         ft_project_hidden_to_logits, &
@@ -159,6 +160,7 @@ module fortransformer
 
   public :: version, banner
   public :: int8, int16, int32, int64, real32, real64
+  public :: ft_memory_plan_t, ft_memory_plan, ft_prefill_bytes, ft_workspace_bytes
   public :: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, ft_status_name
   public :: FT_OK, FT_ERR_IO, FT_ERR_TRUNCATED, FT_ERR_FORMAT, &
             FT_ERR_UNSUPPORTED, FT_ERR_LIMIT, FT_ERR_INVALID_ARG, FT_ERR_CANCELLED
@@ -303,7 +305,7 @@ module fortransformer
             ft_ui_looks_like_model_path, ft_ui_ends_with_ci, &
             ft_ui_resolve_model_env
 
-  character(len=*), parameter :: version = "1.3.0"
+  character(len=*), parameter :: version = "1.4.0"
 
 contains
 
