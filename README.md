@@ -26,6 +26,7 @@ connections.
 | Connect local applications | `mcp` exposes tools and resources. `a2a` exchanges tasks and results. Both use JSON-RPC over standard input and output. |
 | Work with scientific data | [Route a request to a numerical procedure](example/route_numerics.f90) on an array already in memory. The values stay in the application. |
 | Run a large expert model | [`--expert-cache`](docs/expert-cache.md). Read mixture-of-experts weights from disk as needed, within a memory budget and with identical results. |
+| Use a fine-tune | [`--lora`](docs/lora.md). Apply a small GGUF adapter beside the base model, without merging or storing a second copy. |
 | Fill in typed fields | [`--schema`](docs/schema-output.md). Get JSON or a Fortran namelist with exactly the fields, types and ranges your program reads. |
 | Repeat a run | [`run --receipt` and `replay`](docs/receipts.md). Save a small record, then check every logit again on another compiler or machine. |
 | Evaluate and verify | `ppl`, `eval`, `bench` and `doctor`. Measure quality and throughput, check [numerical parity](docs/parity.md), and use `sign` and `verify` for model provenance. |

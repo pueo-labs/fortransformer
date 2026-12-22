@@ -47,7 +47,7 @@ program main
                             ft_choice_result_t, ft_generate_choices_constrained, &
                             ft_generate_json_constrained, ft_generate_namelist_constrained, &
                             ft_schema_t, ft_schema_compile, ft_generate_schema_constrained, &
-                            ft_expert_cache_init, &
+                            ft_expert_cache_init, ft_lora_load, ft_lora_state_id, &
                             ft_team_result_t, ft_team_run, ft_print_team_report, &
                             ft_team_format_json, ft_team_save_trace_md, &
                             ft_mcp_server_t, ft_mcp_serve_stdio, &
@@ -66,7 +66,7 @@ program main
                             ft_receipt_t, ft_receipt_diff_t, ft_receipt_begin, ft_receipt_read, &
                             ft_receipt_write, ft_receipt_compare, ft_receipt_replay, &
                             FT_RECEIPT_SAME_BITS, FT_RECEIPT_SAME_TOKENS, &
-                            ft_sha256_file, ft_sha512_file, ft_sha3_512_file, &
+                            ft_sha256_file, ft_sha256_string, ft_sha512_file, ft_sha3_512_file, &
                             FT_SLH_PK_BYTES, FT_SLH_SK_BYTES, FT_SLH_SIG_BYTES, &
                             ft_slh_keygen_from_passphrase, ft_slh_sign_file, ft_slh_verify_file, &
                             ft_slh_bytes_to_hex, ft_slh_hex_to_bytes, &
@@ -677,7 +677,7 @@ contains
     character(len=:), allocatable :: save_kv_path, load_kv_path, kv_dir_path, draft_path
     character(len=:), allocatable :: choices_csv, constrained_json, bias_csv, schema_path
     type(ft_schema_t) :: schema
-    character(len=64) :: model_sha
+    character(len=64) :: model_sha, kv_sha
     logical :: has_draft, has_lookup, json_mode, has_choices, json_obj_mode, nml_mode, has_kv_dir, did_stream
     integer :: draft_k, lookup_n, lookup_k, yarn_orig_override
     real(real32) :: yarn_scale_override
@@ -693,6 +693,8 @@ contains
     type(ft_receipt_t), allocatable :: receipt ! absent argument while unallocated
     type(ft_chat_msg_t), allocatable :: msgs(:)
     type(ft_status_t) :: st
+    character(len=:), allocatable :: lora_path
+    real(real32), allocatable :: lora_scale
     integer(int32), allocatable :: prompt_ids(:), gen_ids(:), all_ids(:), loaded_ids(:), delta_ids(:)
 
     bos_mode = -1
@@ -763,6 +765,8 @@ contains
         if (idx + 1 > total_args) call fail_usage("--schema requires a file", "run")
         call get_arg_alloc(idx + 1, schema_path)
         idx = idx + 2
+      else if (lora_option(a, idx, total_args, "run", lora_path, lora_scale)) then
+        continue
       else if (a == "--expert-cache") then
         if (idx + 1 > total_args) call fail_usage("--expert-cache requires a size in MiB", "run")
         call get_arg_alloc(idx + 1, val_s)
@@ -1037,7 +1041,7 @@ contains
 
     if (allocated(receipt_path)) then
       if (has_draft .or. has_lookup .or. has_choices .or. json_obj_mode .or. nml_mode .or. dump_ops .or. &
-          allocated(schema_path) .or. expert_mib > 0 .or. &
+          allocated(schema_path) .or. expert_mib > 0 .or. allocated(lora_path) .or. &
           has_load_kv .or. has_kv_dir .or. yarn_scale_override > 0.0_real32 .or. yarn_orig_override > 0) then
         call fail_usage("--receipt records plain generation from an empty cache only", "run")
       end if
@@ -1048,6 +1052,7 @@ contains
 
     call ft_model_load(model_path, model, st, experts_on_demand=expert_mib > 0)
     if (.not. ft_is_ok(st)) call fail_status(st)
+    call attach_lora(model, "run", lora_path, lora_scale)
     if (allocated(receipt_path) .and. model%hp%n_shards > 1) then
       call fail_usage("--receipt needs a single-file model", "run")
     end if
@@ -1059,6 +1064,7 @@ contains
       call ft_sha256_file(model_path, model_sha, st)
       if (.not. ft_is_ok(st)) call fail_status(st)
     end if
+    kv_sha = kv_state_id(model, model_sha, yarn_scale_override, yarn_orig_override)
 
     run_ctx = min(model%hp%n_ctx, ctx_cap)
     call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, &
@@ -1102,11 +1108,11 @@ contains
 
     start_p0 = 0
     if (has_kv_dir .and. size(prompt_ids) > 1) then
-      call ft_kv_radix_load_longest(kv_dir_path, kv, model_sha, prompt_ids(1:size(prompt_ids) - 1), &
+      call ft_kv_radix_load_longest(kv_dir_path, kv, kv_sha, prompt_ids(1:size(prompt_ids) - 1), &
                                     n_match, st)
       if (ft_is_ok(st)) start_p0 = n_match
     else if (has_load_kv) then
-      call ft_kv_cache_load(load_kv_path, kv, model_sha, loaded_ids, st)
+      call ft_kv_cache_load(load_kv_path, kv, kv_sha, loaded_ids, st)
       if (.not. ft_is_ok(st)) then
         call ft_workspace_free(ws); call ft_kv_cache_free(kv)
         call ft_model_free(model); call fail_status(st)
@@ -1151,6 +1157,8 @@ contains
         sp%temperature, "  top_k=", sp%top_k, "  top_p=", sp%top_p, "  seed=", seed
       if (has_draft) write (output_unit, '(a,a,a,i0)') "  speculative    draft=", draft_path, "   k=", draft_k
       if (do_sha) write (output_unit, '(a,a)') "  sha256         ", model_sha
+      if (model%has_lora) write (output_unit, '(a,a,a,g0.4,a,i0)') "  adapter        ", lora_path, &
+        "   scale=", model%lora_scale, "   projections=", model%lora_tensors
       write (output_unit, '(a,a)') "  compiler       ", ft_compiler_version_str()
       write (output_unit, '(a,a)') "  prompt         ", prompt_text
       write (output_unit, '(a)', advance='no') "  continuation   "
@@ -1288,7 +1296,7 @@ contains
     end if
 
     if (has_kv_dir .and. size(prompt_ids) > 1 .and. kv%n_used >= size(prompt_ids) - 1) then
-      call ft_kv_radix_save(kv_dir_path, kv, model_sha, prompt_ids, size(prompt_ids) - 1, st)
+      call ft_kv_radix_save(kv_dir_path, kv, kv_sha, prompt_ids, size(prompt_ids) - 1, st)
       if (.not. ft_is_ok(st)) then
         write (error_unit, '(a,a)') "warning: radix KV cache save failed: ", st%message
       end if
@@ -1298,7 +1306,7 @@ contains
       allocate (all_ids(size(prompt_ids) + size(gen_ids)))
       all_ids(1:size(prompt_ids)) = prompt_ids
       if (size(gen_ids) > 0) all_ids(size(prompt_ids) + 1:) = gen_ids
-      call ft_kv_cache_save(save_kv_path, kv, model_sha, all_ids, st)
+      call ft_kv_cache_save(save_kv_path, kv, kv_sha, all_ids, st)
       deallocate (all_ids)
       if (.not. ft_is_ok(st)) then
         call ft_workspace_free(ws); call ft_kv_cache_free(kv)
@@ -1437,6 +1445,8 @@ contains
     type(ft_choice_result_t) :: ch_res
     type(ft_chat_msg_t), allocatable :: msgs(:)
     type(ft_status_t) :: st
+    character(len=:), allocatable :: lora_path
+    real(real32), allocatable :: lora_scale
     integer(int32), allocatable :: prompt_ids(:), gen_ids(:)
     character(len=128), allocatable :: choice_items(:)
     integer :: n_ch, p0, pc, k_ch, expert_mib
@@ -1496,6 +1506,8 @@ contains
           if (idx + 1 > total_args) call fail_usage("--schema requires a file", "ask")
           call get_arg_alloc(idx + 1, schema_path)
           idx = idx + 2
+        else if (lora_option(a, idx, total_args, "ask", lora_path, lora_scale)) then
+          continue
         else if (a == "--expert-cache") then
           if (idx + 1 > total_args) call fail_usage("--expert-cache requires a size in MiB", "ask")
           call get_arg_alloc(idx + 1, val_s)
@@ -1616,6 +1628,7 @@ contains
 
     call ft_model_load(model_path, model, st, experts_on_demand=expert_mib > 0)
     if (.not. ft_is_ok(st)) call fail_status(st)
+    call attach_lora(model, "ask", lora_path, lora_scale)
 
     run_ctx = min(model%hp%n_ctx, ctx_cap)
     call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, &
@@ -1794,6 +1807,8 @@ contains
     type(ft_gen_stats_t) :: gstats, last_stats
     type(ft_chat_msg_t), allocatable :: history(:), tmp_h(:)
     type(ft_status_t) :: st
+    character(len=:), allocatable :: lora_path
+    real(real32), allocatable :: lora_scale
     integer(int32), allocatable :: prompt_ids(:), gen_ids(:), cached_ids(:), delta_ids(:)
 
     chat_fmt = FT_CHAT_AUTO
@@ -1821,7 +1836,9 @@ contains
       idx = 2
       do while (idx <= total_args)
         call get_arg_alloc(idx, a)
-        if (a == "--kv-f16") then
+        if (lora_option(a, idx, total_args, "chat", lora_path, lora_scale)) then
+          continue
+        else if (a == "--kv-f16") then
           kv_mode = FT_KV_F16; idx = idx + 1
         else if (a == "--kv-q8") then
           kv_mode = FT_KV_Q8_0; idx = idx + 1
@@ -1953,6 +1970,7 @@ contains
 
     call ft_model_load(model_path, model, st)
     if (.not. ft_is_ok(st)) call fail_status(st)
+    call attach_lora(model, "chat", lora_path, lora_scale)
     if (yarn_scale_override > 1.0_real32) model%hp%yarn_scale = yarn_scale_override
     if (yarn_orig_override > 0) model%hp%yarn_orig_ctx = yarn_orig_override
     if (chat_fmt == FT_CHAT_AUTO) then
@@ -2172,6 +2190,7 @@ contains
             write (error_unit, '(a,a)') "save error: ", st%message
             cycle
           end if
+          model_sha = kv_state_id(model, model_sha, yarn_scale_override, yarn_orig_override)
           call ft_kv_cache_save(save_target, kv, model_sha, cached_ids, st)
           if (ft_is_ok(st)) then
             write (output_unit, '(a,a,a,i0,a)') "  [saved KV snapshot to ", save_target, &
@@ -2598,6 +2617,8 @@ contains
     type(ft_workspace_t) :: ws
     type(ft_ppl_result_t) :: res
     type(ft_status_t) :: st
+    character(len=:), allocatable :: lora_path
+    real(real32), allocatable :: lora_scale
     integer(int32), allocatable :: ids(:)
 
     ctx_cap = 2048
@@ -2613,6 +2634,8 @@ contains
         if (idx + 1 > total_args) call fail_usage("--file requires a path", "ppl")
         call get_arg_alloc(idx + 1, file_path)
         from_file = .true.; idx = idx + 2
+      else if (lora_option(a, idx, total_args, "ppl", lora_path, lora_scale)) then
+        continue
       else if (a == "--ctx") then
         if (idx + 1 > total_args) call fail_usage("--ctx requires a value", "ppl")
         call get_arg_alloc(idx + 1, v)
@@ -2659,6 +2682,7 @@ contains
 
     call ft_model_load(model_path, model, st)
     if (.not. ft_is_ok(st)) call fail_status(st)
+    call attach_lora(model, "ppl", lora_path, lora_scale)
     ctx_cap = min(ctx_cap, model%hp%n_ctx)
     call ft_kv_cache_init(kv, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, ctx_cap, st, kv_type)
     if (.not. ft_is_ok(st)) call fail_status(st)
@@ -4562,7 +4586,7 @@ contains
     print '(a)', "                     [--kv-f16|--kv-q8] [--ref|--opt|--par] [--no-color] [model.gguf] <prompt>"
     print '(a)', "  fortransformer chat [--chat auto|chatml|llama3] [--system MSG] [--no-think] [--ctx C]"
     print '(a)', "                      [--max-tokens N] [--temp T] [--kv-f16|--kv-q8] [--ref|--opt|--par]"
-    print '(a)', "                      [--deterministic] [--plain] [--no-color] [--seed S] [model.gguf]"
+    print '(a)', "                      [--deterministic] [--plain] [--no-color] [--seed S] [--lora FILE] [model.gguf]"
     print '(a)', "  fortransformer run [--max-tokens N] [--ctx C] [--temp T] [--top-k K] [--top-p P] [--min-p M]"
     print '(a)', "                     [--repeat-penalty R] [--presence-penalty P] [--frequency-penalty F]"
     print '(a)', "                     [--dry-multiplier M] [--xtc-prob P] [--top-n-sigma N] [--typical-p P]"
@@ -4573,7 +4597,8 @@ contains
     print '(a)', "                     [--chat auto|chatml|llama3] [--system MSG] [--no-think] [--stop S]"
     print '(a)', "                     [--save-kv NEW_FILE] [--load-kv F] [--kv-dir DIR] [--kv-f16|--kv-q8]"
     print '(a)', "                     [--opt|--par] [--deterministic] [--stream] [--plain|--json]"
-    print '(a)', "                     [--receipt NEW_FILE] [--expert-cache MIB] <model.gguf> <prompt>"
+    print '(a)', "                     [--receipt NEW_FILE] [--expert-cache MIB] [--lora FILE [--lora-scale S]]"
+    print '(a)', "                     <model.gguf> <prompt>"
     print '(a)', "  fortransformer replay [--ref|--opt|--par] [--deterministic] <model.gguf> <receipt>"
     print '(a)', "  fortransformer tokenize [--bos|--no-bos] [--special] [--ids|--count|--file|--decode|--vocab] <model.gguf> <arg>"
     print '(a)', ""
@@ -4586,7 +4611,8 @@ contains
     print '(a)', ""
     print '(a)', ft_ui_bold("Math/AI Workbench & Evaluation:", cli_color)
     print '(a)', "  fortransformer bench [--pp N] [--tg M] [--reps R] [--kv-f16|--kv-q8] [--opt|--par|--compare] <model.gguf>"
-    print '(a)', "  fortransformer ppl [--file PATH] [--stride N] [--ctx C] [--kv-f16|--kv-q8] [--opt|--par] <model.gguf> [text]"
+    print '(a)', "  fortransformer ppl [--file PATH] [--stride N] [--ctx C] [--kv-f16|--kv-q8] [--opt|--par]"
+    print '(a)', "                     [--lora FILE] <model.gguf> [text]"
     print '(a)', "  fortransformer lava [--svg [--still]]"
     print '(a)', "  fortransformer probs [--lava [--still|--plain]] [--top-k K] [--logit-lens] [--ctx C] <model.gguf> <prompt>"
     print '(a)', "  fortransformer embed [--pooling last|mean] [--ctx C] [--opt|--par] <model.gguf> <text1> [text2 ...]"
@@ -4618,6 +4644,7 @@ contains
       print '(a)', "           --schema FILE   fill a JSON Schema; add --namelist for a Fortran namelist"
       print '(a)', "           --kv-f16 --kv-q8 --ref --opt --par --deterministic --seed S"
       print '(a)', "           --expert-cache MIB   read mixture-of-experts weights from the file as needed"
+      print '(a)', "           --lora FILE --lora-scale S   apply a GGUF LoRA adapter without merging it"
       print '(a)', ft_ui_bold("Examples:", cli_color)
       print '(a)', "  fortransformer model.gguf ""Explain RMSNorm concisely."""
       print '(a)', "  FORTRANSFORMER_MODEL=model.gguf fortransformer ask --choices ""Yes,No"" " // &
@@ -4698,6 +4725,76 @@ contains
       call print_full_help()
     end select
   end subroutine print_subcmd_help
+
+  !> Read --lora or --lora-scale at idx and step past it.
+  logical function lora_option(a, idx, total_args, cmd, path, scale) result(taken)
+    character(len=*), intent(in) :: a, cmd
+    integer, intent(inout) :: idx
+    integer, intent(in) :: total_args
+    character(len=:), allocatable, intent(inout) :: path
+    real(real32), allocatable, intent(inout) :: scale
+    character(len=:), allocatable :: text
+    real(real64) :: value
+    integer :: ios, i
+
+    taken = a == "--lora" .or. a == "--lora-scale"
+    if (.not. taken) return
+    if (idx + 1 > total_args) call fail_usage(a // " requires a value", cmd)
+    call get_arg_alloc(idx + 1, text)
+    idx = idx + 2
+    if (a == "--lora") then
+      if (allocated(path)) call fail_usage("one --lora file at a time", cmd)
+      path = text
+      return
+    end if
+    if (.not. allocated(scale)) allocate (scale)
+    value = 0.0_real64
+    read (text, *, iostat=ios) value
+    if (len(text) == 0 .or. verify(text, "0123456789+-.eE") > 0) ios = 1
+    ! Fortran reads 1+2 as 1e2. A sign belongs at the start or after an e.
+    do i = 2, len(text)
+      if (scan(text(i:i), "+-") > 0 .and. scan(text(i-1:i-1), "eE") == 0) ios = 1
+    end do
+    if (ios /= 0) call fail_usage("--lora-scale must be a number", cmd)
+    if (abs(value) > real(huge(1.0_real32), real64) .or. &
+        (abs(value) > 0.0_real64 .and. abs(value) < real(tiny(1.0_real32), real64))) &
+      call fail_usage("--lora-scale is out of range", cmd)
+    scale = real(value, real32)
+  end function lora_option
+
+  subroutine attach_lora(model, cmd, path, scale)
+    type(ft_model_t), intent(inout) :: model
+    character(len=*), intent(in) :: cmd
+    character(len=:), allocatable, intent(in) :: path
+    real(real32), allocatable, intent(in) :: scale
+    type(ft_status_t) :: st
+    real(real32) :: factor
+
+    if (.not. allocated(path)) then
+      if (allocated(scale)) call fail_usage("--lora-scale needs --lora", cmd)
+      return
+    end if
+    factor = 1.0_real32
+    if (allocated(scale)) factor = scale
+    call ft_lora_load(model, path, factor, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+  end subroutine attach_lora
+
+  !> The digest saved KV state is bound to. An adapter or a rope setting changes
+  !> the state, so each gives another digest.
+  function kv_state_id(model, model_sha, yarn_scale, yarn_orig) result(id)
+    type(ft_model_t), intent(in) :: model
+    character(len=64), intent(in) :: model_sha
+    real(real32), intent(in) :: yarn_scale
+    integer, intent(in) :: yarn_orig
+    character(len=64) :: id
+    character(len=24) :: text
+
+    id = ft_lora_state_id(model, model_sha)
+    if (yarn_scale <= 1.0_real32 .and. yarn_orig <= 0) return
+    write (text, '(z8.8,1x,i0)') transfer(max(yarn_scale, 1.0_real32), 0_int32), max(yarn_orig, 0)
+    call ft_sha256_string("fortransformer-yarn-1 " // id // " " // trim(text), id)
+  end function kv_state_id
 
   subroutine fail_status(st)
     type(ft_status_t), intent(in) :: st

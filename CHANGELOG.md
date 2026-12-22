@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Run [expert models larger than memory](docs/expert-cache.md) with `--expert-cache MIB`. Experts are read from the file when needed, and every logit keeps the same bits at any budget.
+- Apply a [LoRA adapter](docs/lora.md) with `--lora FILE` in `run`, `ask`, `chat` and `ppl`. The base weights are not changed or copied. An adapter that does not fit the base file's normalization vectors is refused.
+- Saved KV state now depends on `--yarn-scale` and `--yarn-orig-ctx`. State saved under one setting used to load under another. Files saved with either option must be made again.
 
 ## 1.5.0
 
@@ -492,6 +494,13 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - Decode Q4_K coefficients once, group experts per tile and share cache rows between query heads. Bits stay the same.
 - Plan session memory and return a status when an allocation fails.
 - Test with threaded Flang and with address and undefined behavior checks on every change. Compile for NVIDIA GPUs when source files change.
+
+## Wave 54. LoRA adapters beside the base weights
+
+- Add `scale * B (A x)` to every adapted projection on all compute paths, with the same bits alone and in a batch. Scale 0 and `ft_lora_free` give the base model's bits.
+- Check names, shapes, types and values of the whole file before attaching anything. Give the embedding and the output separate factors when they share a matrix.
+- Match llama.cpp within 4e-5 on 151,936 logits with a public rank 64 adapter. Find that the adapter does not fit the publisher's own GGUF files, whose normalization vectors were rescaled.
+- Tie saved KV state to the adapter, its scale and the YaRN options.
 
 ## Wave 53. Expert models larger than memory
 

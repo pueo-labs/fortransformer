@@ -459,7 +459,7 @@ contains
     if (len_trim(expected_sha256) > 0 .and. expected_sha256 /= repeat("0", 64) .and. &
         file_sha /= expected_sha256) then
       close (u)
-      status = ft_status_err(FT_ERR_FORMAT, "KV snapshot model SHA-256 mismatch")
+      status = ft_status_err(FT_ERR_FORMAT, "KV snapshot is from another model, adapter or rope setting")
       return
     end if
     if (kv_t /= cache%kv_type .or. int(n_lay32) /= cache%n_layers .or. &

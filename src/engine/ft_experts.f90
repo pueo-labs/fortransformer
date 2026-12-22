@@ -30,6 +30,15 @@ module ft_experts
     logical :: is_le = .true.
     real(real32), allocatable :: f32(:, :)
     integer(int8), allocatable :: raw(:)
+    ! An attached adapter adds lora_scale * B (A x) to this projection.
+    real(real32), allocatable :: lora_a(:, :) !! (n_in, rank)
+    real(real32), allocatable :: lora_b(:, :) !! (rank, n_out)
+    real(real32) :: lora_scale = 0.0_real32
+    ! The same for reading a row of the token embedding, which a tied model also
+    ! multiplies by. The two uses have separate factors.
+    real(real32), allocatable :: embd_a(:, :) !! (rank, n_vocab)
+    real(real32), allocatable :: embd_b(:, :) !! (rank, n_embd)
+    real(real32) :: embd_scale = 0.0_real32
   end type ft_weight_2d_t
 
   !> One model file as it was when the model was loaded.

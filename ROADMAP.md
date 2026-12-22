@@ -47,13 +47,11 @@ Every wave from 3 onward is checked up the same ladder, in this order. Comparing
 
 ## Completed waves
 
-Waves 0 through 53 are recorded in the [development history](CHANGELOG.md#development-history).
+Waves 0 through 54 are recorded in the [development history](CHANGELOG.md#development-history).
 
 ## Next waves
 
-Each of these has a measurable goal and a reason to stop in its issue.
-
-1. **[LoRA adapters](https://github.com/pueo-labs/fortransformer/issues/128).** Apply a fine-tune without merging weights.
+The planned waves are done. The open items below need hardware, outside users or a new measurement.
 
 ## Open items
 
