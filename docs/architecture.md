@@ -50,6 +50,7 @@ fortransformer/
       ft_qwen4_ref.f90         # Isolated qwen4exp text kernels, not wired into the engine
     engine/
       ft_kv_cache.f90          # K10: F32 / F16 / Q8_0 KV cache, FTKV0001 snapshots, SHA3-256 radix cache
+      ft_experts.f90           # Expert weights read on demand into a bounded cache
       ft_model.f90             # Dense & Sparse MoE model weights, YaRN config, persistent stream loader
       ft_rng.f90               # K15: cross-compiler deterministic xoshiro128** RNG
       ft_receipt.f90           # Bounded text records of a run and step-by-step comparison
@@ -187,7 +188,8 @@ Mandatory safety rules on all untrusted input:
 scratch, plus the peak while loading, before the session allocates them. Load a
 model with `header_only=.true.` to plan from its header alone. A `budget`
 argument turns an oversized plan into `FT_ERR_LIMIT`. `ft_model_load` takes
-`max_bytes` for the same check on weights. Pass `all_logits=.true.` when prompt
+`max_bytes` for the same check on weights. With [experts read on
+demand](expert-cache.md), pass the cache size as `expert_cache`. Pass `all_logits=.true.` when prompt
 lookup or `ft_forward_batch_logits` will score every position. The plan counts
 array payloads. It
 does not include the tokenizer, allocator overhead, thread stacks or the
@@ -203,7 +205,8 @@ broken programs must fail first, which shows that both checks work. The checks
 cover only paths the tests reach.
 
 A loaded model is read-only during inference, so sessions can share it. Each
-session needs its own cache and workspace. The library does not lock anything
+session needs its own cache and workspace. With experts read on demand, only one
+session at a time can use the model file. The library does not lock anything
 and does not support two threads using one session.
 
 ### Cache and export boundaries
