@@ -195,6 +195,11 @@ contains
     call ft_tokenizer_detokenize(tok, ids, detok, status)
     if (.not. ft_is_ok(status) .or. detok /= " hello  world ") error stop "spaces round-trip"
 
+    ! Text that follows other text keeps its first space.
+    call ft_tokenizer_encode(tok, "abc", .false., .false., ids, status)
+    call ft_tokenizer_detokenize(tok, ids, detok, status, continuation=.true.)
+    if (.not. ft_is_ok(status) .or. detok /= " abc" .or. len(detok) /= 4) error stop "continuation lost its space"
+
     ! 5. Literal U+2581 maps to space on detok
     call ft_tokenizer_encode(tok, SP, .false., .false., ids, status)
     call assert_ids(ids, [259_int32, 259_int32], "literal U+2581")

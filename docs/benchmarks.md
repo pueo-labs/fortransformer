@@ -43,7 +43,7 @@ The [native CPU comparison](inference-comparison.md) measures the revised Q8_K c
 ## 1. Measurement rules (K18, docs/math/05-cost.md)
 
 1. **No speed number without parity status:** `ft_bench_print_table` rejects any row whose `parity_status` is empty, and `fortransformer bench --compare` computes live full-vocabulary `max|dlogit|`, `RMS(dlogit)`, `1 - cos(u,v)`, `KL(p_ref || p_test)`, and `top-1` margin for the last prompt position. Uncompared rows, including decode, say `not checked`. Treat the older screenshots as historical, not as evidence of measured parity.
-2. **Matching `llama-bench` statistics:** Each repetition records `rate_r = n_tokens / t_seconds`. Published tables report the arithmetic mean of repetition rates and sample standard deviation (divisor `n - 1`), excluding warm-up passes. Rows with fewer than 5 repetitions are tagged `[n5]`.
+2. **Matching `llama-bench` statistics:** Each repetition records `rate_r = n_tokens / t_seconds`. Published tables report the arithmetic mean of repetition rates and sample standard deviation (divisor `n - 1`), excluding warm-up passes. Rows with fewer than 5 repetitions are tagged `[n<5]`. Older tables show it as `[n5]`.
 3. **Roofline accounting:** Every run prints exact parameter count `P`, weights read per token, effective bits-per-weight (BPW), exact `F(t) = 2M + 4*L*H*d_h*t` FLOPs/token, `B(t) = B_weights + B_kv*(t+1)` bytes/token, arithmetic intensity `I = F(t)/B(t)` (FLOP/B), attention crossover `t*(FLOP)`, KV crossover `t*(KV)`, achieved memory bandwidth (GB/s), and fraction of the hand-written Fortran STREAM copy/triad bandwidth probe.
 4. **Clock validation:** Uses standard Fortran `system_clock` with `int64` `count_rate`; zero or negative deltas abort cleanly.
 

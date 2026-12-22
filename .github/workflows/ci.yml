@@ -339,6 +339,23 @@ jobs:
           grep -q 'step_tokens=8' resumed.log
           grep -q 'No pending task' resumed.log
           grep -q 'files=1 .*model_file_tools=F' resumed.log
+          # Output belongs on one stream, mistakes get a hint, and defaults agree.
+          "$bin" ask --raw --max-tokens 2 "$model" he > answer.txt 2> speed.txt
+          grep -q 'par-dc' speed.txt
+          if grep -q 'tok/s' answer.txt; then exit 1; fi
+          "$bin" embed --json "$model" he "hello world" | python3 -c \
+            'import json, sys; d = json.load(sys.stdin); assert [len(e["embedding"]) for e in d["embeddings"]] == [d["dim"]] * 2'
+          "$bin" probs --json --logit-lens --top-k 3 "$model" he | python3 -c \
+            'import json, sys; d = json.load(sys.stdin); assert len(d["top"]) == 3 and d["layers"]'
+          FORTRANSFORMER_MODEL="$model" "$bin" run -q -n 2 he > quiet.txt
+          cmp quiet.txt <("$bin" run --plain --max-tokens 2 "$model" he)
+          cmp quiet.txt <("$bin" run --ref --plain --max-tokens 2 "$model" he)
+          hint() { local rc=0 want=$1; shift; "$@" > hint.log 2>&1 || rc=$?; test "$rc" = 2; grep -Fq -- "$want" hint.log; }
+          hint 'Did you mean --max-tokens' "$bin" run --max-token 2 "$model" he
+          hint 'move --max-tokens' "$bin" run "$model" he --max-tokens 2
+          hint 'needs a prompt' env FORTRANSFORMER_MODEL="$model" "$bin" ask "$model"
+          hint 'needs a goal' "$bin" agent "$model"
+          hint 'do not fit the context' "$bin" run -n 999999 "$model" he
           # Options that used to be ignored or half read now stop with status 2.
           refused() { local rc=0; "$bin" run "$@" "$model" he > refused.log 2>&1 || rc=$?; test "$rc" = 2; }
           refused --temp 1.5 --lookup

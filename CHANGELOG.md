@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+Everyday use is faster and clearer.
+
+- Every command now uses the parallel path by default. Only `ask` and `chat` did, and the `agent` line of the quickstart took minutes. Choose with `--par`, `--opt` or `--ref`, which every model command now accepts. `run --receipt` keeps the reference path unless you choose one.
+- `embed --json` prints every value and `probs --json` the distribution, with `--logit-lens` too.
+- `agent` and `team` report each step on standard error. `--quiet` turns that off.
+- `<command> --help` lists every option with its default. A mistyped option gets a suggestion, and an option after the model an explanation.
+- `FORTRANSFORMER_MODEL` works for every command that needs one model. `ask model.gguf` without a prompt used to send the path as a prompt when it was set.
+- `ask` writes its speed line to standard error, so `ask ... > file` holds only the answer.
+- `run` and `ask --raw` keep the first space of a continuation with SentencePiece models. "Once" used to continue as "upon a time".
+- `--namelist` output now starts with a name and a value.
+- Say how many tokens do not fit the context, and tell you when `--ctx` is more than the model allows.
+- Refuse text that is not valid UTF-8 in every command.
+- Add [chat_reply.f90](example/chat_reply.f90), a short program for the library.
 - The threaded x86_64 builds process Q4_K_M prompts 1.7 to 2.2 times and generate 1.1 to 1.3 times as fast on hosted runners, with the same bits. See [whole registers](docs/inference-comparison.md#whole-registers).
 
 ## 1.6.1

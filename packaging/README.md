@@ -50,7 +50,7 @@ that built each file. Check one with
 
 If a threaded file stops with an illegal instruction, use the plain one. Set
 `OMP_NUM_THREADS` to limit the cores. On Linux, unpack the archive and keep
-`libomp.so.5` beside the program. `ask` and `chat` use the parallel kernels already. Add `--par` to other commands.
+`libomp.so.5` beside the program. Every command uses the parallel kernels. In 1.6.0, add `--par` to commands other than `ask` and `chat`.
 
 The plain Linux build is static. macOS uses system libraries and static compiler
 runtimes. Windows uses the UCRT64 build and Windows system DLLs. Match the

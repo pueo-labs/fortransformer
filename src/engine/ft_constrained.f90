@@ -45,6 +45,8 @@ module ft_constrained
   integer, parameter :: NM_IN_SQUOTE     = 3
   integer, parameter :: NM_IN_DQUOTE     = 4
   integer, parameter :: NM_DONE          = 5
+  integer, parameter :: NM_NAME          = 6
+  integer, parameter :: NM_EQUALS        = 7
 
   integer, parameter :: RULE_JSON = 1, RULE_NAMELIST = 2, RULE_SCHEMA = 3
 
@@ -530,10 +532,39 @@ contains
           next_fsm%group_len = next_fsm%group_len + 1
           if (next_fsm%group_len > 63) return
         else if (is_ws(ch)) then
-          next_fsm%state = NM_BODY
+          next_fsm%state = NM_NAME
+          next_fsm%group_len = 0
         else if (ch == '/') then
           next_fsm%state = NM_DONE
         else
+          return
+        end if
+
+      ! The first thing in a group is a name and an equals sign, or its end.
+      case (NM_NAME)
+        if (next_fsm%group_len == 0) then
+          if (is_nml_alpha(ch)) then
+            next_fsm%group_len = 1
+          else if (ch == '/') then
+            next_fsm%state = NM_DONE
+          else if (.not. is_ws(ch)) then
+            return
+          end if
+        else if (ch == '=') then
+          next_fsm%state = NM_BODY
+        else if (is_ws(ch)) then
+          next_fsm%state = NM_EQUALS
+        else if (is_nml_ident(ch)) then
+          next_fsm%group_len = next_fsm%group_len + 1
+          if (next_fsm%group_len > 63) return
+        else if (scan(ch, "()%,:") == 0) then
+          return
+        end if
+
+      case (NM_EQUALS)
+        if (ch == '=') then
+          next_fsm%state = NM_BODY
+        else if (.not. is_ws(ch)) then
           return
         end if
 
@@ -604,8 +635,9 @@ contains
                          gen_ids, out_json, status, use_opt, use_par, deterministic, gen_stats)
   end subroutine ft_generate_json_constrained
 
-  !> Generate text shaped like &group ... /. Quotes, the group name and the
-  !> characters outside quotes are checked, but not that each name has a value.
+  !> Generate text shaped like &group name = ... /. Quotes, the group name, the
+  !> first name and the characters outside quotes are checked, but not that every
+  !> later name has a value.
   !> Use a schema when a program reads the result.
   subroutine ft_generate_namelist_constrained(model, kv, ws, prompt_ids, max_new_tokens, &
                                               sampler, rng, gen_ids, out_nml, status, &

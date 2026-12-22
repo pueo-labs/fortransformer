@@ -33,8 +33,8 @@ fpm build --compiler flang --flag "-O3 -ffp-contract=off -fopenmp -fdo-concurren
 
 Release downloads with `-threads` in the name use every core. The others use
 one. See [which download to use](../packaging/README.md#which-download-to-use).
-`--par` selects the `do concurrent` kernels, and the compiler decides whether
-they run on several cores. Flang also builds on macOS and Windows. The flags
+The default `--par` path uses `do concurrent` loops, and the compiler decides
+whether they run on several cores. Flang also builds on macOS and Windows. The flags
 are in [release.yml](../.github/workflows/release.yml). For streaming
 callbacks there, pass a module procedure, because Flang can crash with an internal
 one. For repeated research sessions on Gorgon Halo use the
@@ -59,7 +59,7 @@ fortransformer verify /path/to/model.gguf /path/to/model.gguf.ftsig <expected_pk
 fortransformer /path/to/model.gguf
 fortransformer /path/to/model.gguf "Explain Fortran column-major layout."
 
-# Set FORTRANSFORMER_MODEL once, then omit the path across ask, chat, and info:
+# Set FORTRANSFORMER_MODEL once, then omit the path:
 export FORTRANSFORMER_MODEL=/path/to/model.gguf
 fortransformer ask --no-think "Explain RMSNorm in two sentences."
 fortransformer ask --choices "1957,1972,1995" --json "What year was Fortran first released?"
@@ -69,41 +69,42 @@ fortransformer ask --choices "1957,1972,1995" --json "What year was Fortran firs
 fortransformer chat --no-think /path/to/model.gguf
 
 # Low-level parity/repro controls with explicit KV snapshots (FTKV0001) or SHA3-256 radix cache:
-fortransformer run --par --save-kv prefix.ftkv --max-tokens 16 /path/to/model.gguf "Long system prompt..."
-fortransformer run --par --load-kv prefix.ftkv --max-tokens 32 /path/to/model.gguf "Long system prompt... Follow-up question:"
-fortransformer run --par --kv-dir ./kv_cache --max-tokens 32 /path/to/model.gguf "Shared system prompt... Question:"
+fortransformer run --save-kv prefix.ftkv --max-tokens 16 /path/to/model.gguf "Long system prompt..."
+fortransformer run --load-kv prefix.ftkv --max-tokens 32 /path/to/model.gguf "Long system prompt... Follow-up question:"
+mkdir -p kv_cache   # the directory must exist
+fortransformer run --kv-dir ./kv_cache --max-tokens 32 /path/to/model.gguf "Shared system prompt... Question:"
 ```
 
 ### Pure-Fortran Math and AI Evaluation Workbench
 
 ```sh
 # Teacher-forced perplexity, mean NLL, bits-per-byte, and top-1/top-5 accuracy:
-fortransformer ppl --par --ctx 512 --file passage.txt /path/to/model.gguf
+fortransformer ppl --ctx 512 --file passage.txt /path/to/model.gguf
 
 # Top-K next-token probabilities, Shannon entropy H(bits), and layer-by-layer logit lens:
-fortransformer probs --par --top-k 10 --logit-lens /path/to/model.gguf "The capital of France is"
+fortransformer probs --top-k 10 --logit-lens /path/to/model.gguf "The capital of France is"
 
 # L2-normalized hidden-state embeddings and pairwise cosine similarity matrix:
-fortransformer embed --par --pooling mean /path/to/model.gguf \
+fortransformer embed --pooling mean /path/to/model.gguf \
   "Fortran numerical linear algebra" \
   "Matrix multiplication in scientific computing" \
   "Chocolate cake baking recipe"
 
 # Model-vs-model live logit divergence (max|d|, RMS, 1-cos, KL, symmetric JS, top-5 overlap):
-fortransformer diff --par /path/to/model-Q8_0.gguf /path/to/model-Q4_K_M.gguf "The capital of France is"
+fortransformer diff /path/to/model-Q8_0.gguf /path/to/model-Q4_K_M.gguf "The capital of France is"
 
 # Exact causal attention weight heatmap and attention-sink inspector:
-fortransformer attn --par --layer 23 /path/to/model.gguf "The capital of France is"
+fortransformer attn --layer 23 /path/to/model.gguf "The capital of France is"
 
 # Exact speculative decoding (draft model or draft-free --lookup n-gram self-speculation):
-fortransformer run --par --draft /path/to/draft.gguf --draft-k 4 --temp 0 --json /path/to/target.gguf "The capital of France is"
-fortransformer run --par --lookup --lookup-n 3 --lookup-k 4 --temp 0 /path/to/model.gguf "Repeated context..."
+fortransformer run --draft /path/to/draft.gguf --draft-k 4 --temp 0 --json /path/to/target.gguf "The capital of France is"
+fortransformer run --lookup --lookup-n 3 --lookup-k 4 --temp 0 /path/to/model.gguf "Repeated context..."
 
 # Per-layer activation energy & massive-activation outlier calibration (imatrix):
-fortransformer imatrix --par --ctx 512 /path/to/model.gguf "Calibration passage..."
+fortransformer imatrix --ctx 512 /path/to/model.gguf "Calibration passage..."
 
 # Modern 2026 sampler chain (Top-N-Sigma, DRY, XTC, Typical-P, Mirostat v2, logit bias, YaRN, Q8_0 KV):
-fortransformer run --par --kv-q8 --temp 1.2 --top-n-sigma 1.5 --dry-multiplier 0.8 --xtc-prob 0.3 /path/to/model.gguf "Write a story:"
+fortransformer run --kv-q8 --temp 1.2 --top-n-sigma 1.5 --dry-multiplier 0.8 --xtc-prob 0.3 /path/to/model.gguf "Write a story:"
 
 # Roofline throughput benchmark + live KL divergence against reference path:
 fortransformer bench --compare --pp 32 --tg 32 --reps 5 /path/to/model.gguf
@@ -123,25 +124,25 @@ unchecked. For an independent reference, use the [matched prompt example](gorgon
 # Multi-step ReAct agent loop with sandboxed local tools (calculator, integrate,
 # solve, fft, units, token_count, memory_store, memory_recall, read_file, model_info),
 # discrete epoch compaction, head+tail tool output capping, and KV prefix reuse:
-fortransformer agent --par --no-think --ctx 2048 /path/to/model.gguf \
+fortransformer agent --no-think --ctx 2048 /path/to/model.gguf \
   "Use the integrate tool to compute sin(x) from 0 to 3.141592653589793."
 
 # Logit-level constrained decoding (closed-set enum, JSON-object FSM, Fortran &namelist FSM):
-fortransformer run --par --choices "Paris,London,Berlin,Tokyo" --json /path/to/model.gguf "The capital of France is "
-fortransformer run --par --json-object --max-tokens 64 /path/to/model.gguf "Return JSON: "
-fortransformer run --par --namelist --max-tokens 64 /path/to/model.gguf "Return Fortran namelist: "
+fortransformer run --choices "Paris,London,Berlin,Tokyo" --json /path/to/model.gguf "The capital of France is "
+fortransformer run --json-object --max-tokens 64 /path/to/model.gguf "Return JSON: "
+fortransformer run --namelist --max-tokens 64 /path/to/model.gguf "Return Fortran namelist: "
 # Named fields with types and ranges, as JSON or a namelist (see schema-output.md):
-fortransformer run --par --schema fields.json /path/to/model.gguf "Fill in the run card: "
+fortransformer run --schema fields.json /path/to/model.gguf "Fill in the run card: "
 
 # Isolated-context Planner -> Executor -> Verifier blackboard bot team (+ Markdown trace):
-fortransformer team --par --no-think --max-rounds 2 --save-trace trace.md /path/to/model.gguf \
+fortransformer team --no-think --max-rounds 2 --save-trace trace.md /path/to/model.gguf \
   "Compute and verify sqrt(1957^2 + 2026^2)."
 
 # Pure-Fortran CSR Ontology & Knowledge Graph engine (auto-indexes .f90 modules/types/procs):
 fortransformer graph --hops 2 --query ft_model src/engine/*.f90
 
 # Branching chat with /add, /index, /find, /grounded on, /team and /board:
-fortransformer pi --ctx 4096 --par --no-think /path/to/model.gguf
+fortransformer pi --ctx 4096 --no-think /path/to/model.gguf
 
 # Zero-socket, zero-daemon stdio JSON-RPC 2.0 MCP & A2A servers:
 fortransformer mcp [/path/to/model.gguf]
@@ -149,22 +150,18 @@ fortransformer a2a --card [/path/to/model.gguf]
 fortransformer a2a --serve [/path/to/model.gguf]
 ```
 
-### Complete CLI Flag Reference
+### Commands and options
 
-- Direct shorthand: `fortransformer <model.gguf>` (interactive chat), `fortransformer <model.gguf> "<prompt>"` (streamed one-shot `ask`), `fortransformer <model.safetensors>` (inspector)
-- `ask [--raw] [--no-think] [--system MSG] [--temp T] [--top-p P] [--top-k K] [--min-p M] [--max-tokens N] [--ctx C] [--choices A,B,C | --json-object | --namelist | --schema FILE [--namelist]] [--expert-cache MIB] [--lora FILE] [--lora-scale S] [--json] [--quiet] [--no-color] [--kv-f16|--kv-q8] [--ref|--opt|--par] [--deterministic] [--seed S] [model.gguf] <prompt | --prompt-file FILE>`
-- `info [--split] [--sha256] [--sha512] [--sha3-512] [--json] [model.gguf|model.safetensors]`
-- `sign [--passphrase S|--passphrase-stdin] <file> <sig.ftsig>` / `verify <file> <sig.ftsig> <expected_pk_hex>` (or `verify --trust-embedded-key <file> <sig.ftsig>`)
-- `models [--sha256|--sha512|--sha3-512] <model1.gguf> [model2.gguf ...]`
-- `tokenize [--bos|--no-bos] [--special] [--ids|--count] [--file] <model.gguf> <text|file>`
-- `tokenize --decode [--special] <model.gguf> <id1,id2,...>` / `tokenize --vocab <model.gguf> <id|substring>`
-- `run [--max-tokens N] [--ctx C] [--temp T] [--top-k K] [--top-p P] [--min-p M] [--repeat-penalty R] [--presence-penalty P] [--frequency-penalty F] [--dry-multiplier M] [--dry-base B] [--dry-allowed-length L] [--xtc-prob P] [--xtc-threshold T] [--top-n-sigma N] [--typical-p P] [--mirostat-tau T] [--mirostat-eta E] [--logit-bias ID:VAL,...] [--yarn-scale S] [--yarn-orig-ctx N] [--seed S] [--gumbel] [--draft M] [--draft-k K] [--lookup] [--lookup-n N] [--lookup-k K] [--choices A,B,C] [--json-object] [--namelist] [--schema FILE] [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--stop S] [--save-kv NEW_FILE] [--load-kv F] [--kv-dir DIR] [--kv-f16|--kv-q8] [--opt|--par] [--deterministic] [--stream] [--plain|--json] [--receipt NEW_FILE] [--expert-cache MIB] [--lora FILE] [--lora-scale S] <model.gguf> <prompt | --prompt-file FILE>`
-- `replay [--ref|--opt|--par] [--deterministic] <model.gguf> <receipt>` repeats a [recorded run](receipts.md)
-- `chat [--chat auto|chatml|llama3] [--no-think] [--system MSG] [--ctx C] [--max-tokens N] [--temp T] [--dry-multiplier M] [--xtc-prob P] [--yarn-scale S] [--yarn-orig-ctx N] [--stop S] [--seed S] [--kv-f16|--kv-q8] [--ref|--opt|--par] [--deterministic] [--plain] [--no-color] [--lora FILE] [--lora-scale S] [model.gguf]`
-- `bench [--pp N] [--tg M] [--reps R] [--kv-f16|--kv-q8] [--opt|--par|--compare] <model.gguf>`
-- `ppl [--file PATH] [--stride N] [--ctx C] [--kv-f16|--kv-q8] [--lora FILE] [--lora-scale S]`, `probs [--top-k K] [--logit-lens]`, `embed [--pooling last|mean]` (the default is the file's own choice, or `last`), `diff`, `attn [--layer L] [--head H]`, `imatrix [--file PATH] [--ctx C]`, `eval [--suite FILE]`, `doctor`
-- `agent [--json]`, `team [--max-rounds R] [--save-trace FILE] [--json]`, `pi [--ctx C] [--max-tokens M] [--no-think] [--opt|--par] <model.gguf>`, `graph [--hops H] [--query Q] [--json] <file1.f90|triples.tsv> [...]`, `mcp [--allow-files] [--kv-f16|--kv-q8]`, `a2a [--card|--serve] [--allow-files] [--kv-f16|--kv-q8] [--opt|--par]`
-- Every subcommand supports `-h` / `--help` (and `--` to separate options from positional filenames); global `-v` / `-V` / `--version` prints the version banner; `NO_COLOR=1` or `--no-color` disables ANSI styling; `FORTRANSFORMER_MODEL=<path>` supplies a default model path for `ask`, `chat`, and `info`.
+`fortransformer --help` lists the commands and `fortransformer <command> --help`
+lists every option of one, with its default. These rules hold for all of them.
+
+- Options go before the model. Text after the model is never read as an option (only `--help` and `-h` alone are), so a script can pass a prompt as it is. Put `--` before the first argument if that one starts with a dash.
+- `--par` is the default and uses every core if the build supports it. `--opt` uses one core and `--ref` the plain reference loops. `run --receipt` uses `--ref` unless you choose a path, and `replay` uses the recorded one.
+- `FORTRANSFORMER_MODEL=<path>` supplies the model when you leave it out. `mcp`, `a2a`, `diff` and `models` need it on the command line.
+- `-n`, `-s` and `-q` are short for `--max-tokens`, `--system` and `--quiet`.
+- `ask`, `run`, `embed`, `probs`, `agent`, `team`, `info` and `graph` can print `--json`. Results go to standard output. Errors, notes, the speed line of `ask` and the progress of `agent` and `team` go to standard error.
+- `NO_COLOR=1` or `--no-color` turns off terminal colors.
+- Exit status 0 means success, 1 a failure and 2 a mistake on the command line. `replay` also uses 3 and 4.
 
 ### Options that do not combine
 
@@ -227,7 +224,7 @@ frame. For motion, redirect the SVG and open the file in a browser.
 ```sh
 fortransformer lava --no-color
 fortransformer lava --svg > demo.svg
-fortransformer probs --par --lava model.gguf "Once upon a time" > model.svg
+fortransformer probs --lava model.gguf "Once upon a time" > model.svg
 fortransformer probs --lava --still model.gguf "Once upon a time" > still.svg
 fortransformer probs --lava --plain model.gguf "Once upon a time"
 ```
@@ -253,16 +250,28 @@ Add `fortransformer` to your project's `fpm.toml`:
 fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.6.1" }
 ```
 
-Two complete runnable examples ship in `example/`:
+Build your own program with `--profile release`. In one test the default fpm
+profile, which is for debugging, was 14 times slower.
+
+Start from [chat_reply.f90](../example/chat_reply.f90). It loads a model and
+prints a chat reply as it is generated, in about 40 statements. Four things to know:
+
+- Every call returns an `ft_status_t`. The library never stops your program.
+- Generation uses the reference loops unless you pass `use_par=.true.`.
+- `ft_rng_seed` takes an `int64` seed.
+- A token callback has the arguments `token_id`, `piece` and `cancel`, and `cancel` is `intent(inout)`. Use a module procedure.
+
+More examples:
 - [example/minimal_generate.f90](../example/minimal_generate.f90): load a GGUF, tokenize, run greedy decode, and detokenize.
 - [example/decision_model.f90](../example/decision_model.f90) fits a small classifier on labeled prompt features. Use `--stdin --head-only` for repeated decisions without vocabulary scores or `--eval` to [compare probabilities and deferrals](decisions.md).
 - [example/measure_routing.f90](../example/measure_routing.f90) emits JSON Lines with prompts, IDs, decisions and timings. Use a Qwen3 GGUF and add `--long` for a 512-token continuation trial. See the [service comparison](runtime-trial.md) and [shorter prompts and KV options](attention-tiles.md#reproduction-and-boundary-checks).
 - [example/route_numerics.f90](../example/route_numerics.f90) checks prefix reuse, optional proposal review and scale-safe signal statistics. See [measured tradeoffs](inference-comparison.md#reviewing-numerical-requests).
 - [example/stream_and_probs.f90](../example/stream_and_probs.f90): inspect next-token probabilities (`ft_eval_probs`) and stream generated tokens via the `on_token` callback (`ft_generate_sampled_ref`).
 
-Run either example directly with:
+Run them with:
 
 ```sh
+fpm run --profile release --example chat_reply -- /path/to/model.gguf "Why is the sky blue?"
 fpm run --profile release --example minimal_generate -- /path/to/model.gguf "Once upon a time"
 fpm run --profile release --example stream_and_probs -- /path/to/model.gguf "The capital of France is"
 ```

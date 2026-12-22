@@ -12,12 +12,14 @@ program test_ui
                             ft_ui_human_bytes, ft_ui_edit_distance, &
                             ft_ui_suggest_command, ft_ui_looks_like_model_path, &
                             ft_ui_ends_with_ci
+  use ft_cli_help, only: cli_help_text, cli_has_option, cli_closest_option
   implicit none
 
   call test_sgr_and_no_color()
   call test_meter_and_human_bytes()
   call test_model_path_detection()
   call test_command_suggestions()
+  call test_help_text()
 
   print '(a)', "test_ui: all Wave 21 CLI UI/X, NO_COLOR, meter, and suggestion checks passed"
 
@@ -90,5 +92,39 @@ contains
     if (len_trim(ft_ui_suggest_command("completelyunrelated", CMDS)) /= 0) &
       error stop "FAIL: unrelated input should not suggest"
   end subroutine test_command_suggestions
+
+  subroutine test_help_text()
+    character(len=8), parameter :: ALL_CMDS(25) = [character(len=8) :: &
+      "ask", "chat", "run", "info", "models", "tokenize", "bench", "ppl", "probs", "embed", "diff", &
+      "attn", "imatrix", "agent", "team", "pi", "graph", "eval", "mcp", "a2a", "sign", "verify", &
+      "doctor", "lava", "replay"]
+    character(len=:), allocatable :: text
+    integer :: k, at, length
+
+    do k = 1, size(ALL_CMDS)
+      text = cli_help_text(trim(ALL_CMDS(k)))
+      if (index(text, "Usage: fortransformer " // trim(ALL_CMDS(k))) /= 1) &
+        error stop "FAIL: a command has no help page"
+      at = 1
+      do while (at <= len(text))
+        length = index(text(at:), achar(10)) - 1
+        if (length < 0 .or. length > 90) error stop "FAIL: a help line is too long"
+        at = at + length + 1
+      end do
+    end do
+    if (len(cli_help_text("nothing")) /= 0) error stop "FAIL: help for an unknown command"
+
+    if (.not. cli_has_option("run", "--max-tokens")) error stop "FAIL: run --max-tokens"
+    if (.not. cli_has_option("run", "-n")) error stop "FAIL: run -n"
+    if (.not. cli_has_option("probs", "--json")) error stop "FAIL: probs --json"
+    if (cli_has_option("run", "--max-token")) error stop "FAIL: a prefix is not an option"
+    if (cli_has_option("run", "--serve")) error stop "FAIL: run has no --serve"
+    if (cli_has_option("run", "FILE") .or. cli_has_option("run", "") .or. cli_has_option("run", "-")) &
+      error stop "FAIL: plain words are not options"
+    if (cli_closest_option("run", "--max-token") /= "--max-tokens") error stop "FAIL: --max-token"
+    if (cli_closest_option("run", "--tepm") /= "--temp") error stop "FAIL: --tepm"
+    if (cli_closest_option("doctor", "--temp") /= "") error stop "FAIL: doctor has no options"
+    if (cli_closest_option("run", "--something-else") /= "") error stop "FAIL: far from every option"
+  end subroutine test_help_text
 
 end program test_ui

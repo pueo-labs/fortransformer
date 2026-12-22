@@ -378,7 +378,7 @@ contains
     open (newunit=u, file=path, access="stream", form="unformatted", &
           status=trim(merge("replace", "new    ", over)), action="write", iostat=ios)
     if (ios /= 0) then
-      status = ft_status_err(FT_ERR_IO, "cannot create KV snapshot, choose a new writable path: " // trim(path))
+      status = ft_status_err(FT_ERR_IO, "cannot create a new file (does its directory exist?): " // trim(path))
       return
     end if
 
