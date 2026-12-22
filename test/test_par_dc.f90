@@ -36,7 +36,7 @@ program test_par_dc
                             ft_matvec_q4_k_dc, ft_matvec_q5_k_dc, ft_matvec_q6_k_dc, &
                             ft_matmul_f32_dc, ft_matmul_f16_dc, ft_matmul_bf16_dc, &
                             ft_matmul_q8_0_dc, ft_matmul_q4_0_dc, ft_matmul_q5_0_dc, &
-                            ft_matmul_q4_k_dc, ft_matmul_q5_k_dc, ft_matmul_q6_k_dc, &
+                            ft_matmul_q4_k_dc, ft_matmul_q5_k_dc, ft_matmul_q6_k_dc, ft_quantize_q8_k_wide, &
                             ft_attention_gqa_f32_dc, ft_attention_gqa_f16kv_dc, ft_attention_gqa_q8kv_dc, &
                             ft_attention_gqa_batch_f32_dc, ft_attention_gqa_batch_f16kv_dc, &
                             ft_attention_gqa_batch_q8kv_dc, &
@@ -177,15 +177,19 @@ contains
   end subroutine test_dc_matvecs_bit_identical_to_opt
 
   subroutine test_projection_tiles()
-    integer, parameter :: n = 2 * FT_QK_K, rows = 3, count = 64
+    integer, parameter :: blocks = 9, n = blocks * FT_QK_K, rows = 3, count = 64
     integer, parameter :: widths(*) = [1, 2, 3, 4, 5, 7, 8, 15, 16, 31, 32, 63, 64]
-    integer(int8) :: q4(2*rows*FT_Q4_K_BYTES), q6(2*rows*FT_Q6_K_BYTES), a(n, count)
-    integer(int32) :: sums(32, count)
-    real(real32) :: scale(2, count), y(rows, count), ref(rows), values(n)
+    ! Nine superblocks and more than 56 tokens make the kernels split the tile.
+    integer(int8), allocatable :: q4(:), q5(:), q6(:), a(:, :)
+    integer(int16), allocatable :: wide(:, :)
+    integer(int32) :: sums(16 * blocks, count), wide_sums(16 * blocks, count)
+    real(real32) :: scale(blocks, count), wide_scale(blocks, count), y(rows, count), ref(rows), values(n)
     integer :: b, i, t, nb, idx, order
-    integer(int64) :: off4, off6
+    integer(int64) :: off4, off5, off6
     logical :: le
 
+    allocate (q4(blocks*rows*FT_Q4_K_BYTES), q5(blocks*rows*FT_Q5_K_BYTES), q6(blocks*rows*FT_Q6_K_BYTES))
+    allocate (a(n, count), wide(n, count))
     do t = 1, count
       do i = 1, n
         values(i) = real(mod(37*i+19*t, 255)-127, real32)
@@ -193,34 +197,49 @@ contains
       if (t == 1) values = 0.0_real32
       if (t == 2) values = 1.0_real32
       call ft_quantize_q8_k_ref(values, n, scale(:,t), a(:,t), sums(:,t))
+      call ft_quantize_q8_k_wide(values, n, wide_scale(:,t), wide(:,t), wide_sums(:,t))
+      call assert_bits_eq(scale(:,t), wide_scale(:,t), "Q8_K wide scales mismatch")
     end do
+    if (any(int(a, int32) /= int(wide, int32)) .or. any(sums /= wide_sums)) error stop "FAIL: Q8_K wide codes mismatch"
     do order = 1, 2
       le = order == 1
-      do b = 0, 2*rows-1
+      do b = 0, blocks*rows-1
         off4 = 1_int64 + int(b,int64)*FT_Q4_K_BYTES
+        off5 = 1_int64 + int(b,int64)*FT_Q5_K_BYTES
         off6 = 1_int64 + int(b,int64)*FT_Q6_K_BYTES
         do i = 1, FT_QK_K
           values(i) = sin(real(31*i+17*b, real32)) * real(b+1, real32)
         end do
         call ft_pack_q4_k_block_ref(values(1:FT_QK_K), q4, off4, le)
+        call ft_pack_q5_k_block_ref(values(1:FT_QK_K), q5, off5, le)
         call ft_pack_q6_k_block_ref(values(1:FT_QK_K), q6, off6, le)
       end do
       ! All bits set for the largest Q4 subscales and quants. The Q6
       ! block pairs -32 codes with -128 scales. Preserve the F16 factors.
       q4(5:FT_Q4_K_BYTES) = -1_int8
+      q5(5:FT_Q5_K_BYTES) = -1_int8
       q6(1:192) = 0_int8
       q6(193:208) = int(-128,int8)
       do idx = 1, size(widths)
         nb = widths(idx)
-        call ft_matmul_q4_k_dc(y, q4, n, rows, le, scale, a, sums, nb)
+        call ft_matmul_q4_k_dc(y, q4, n, rows, le, scale, wide, sums, nb)
         do t = 1, nb
           call ft_matvec_q4_k_opt(ref, q4, n, rows, le, scale(:,t), a(:,t), sums(:,t))
           call assert_bits_eq(ref, y(:,t), "Q4_K batched tile mismatch")
+          call ft_matvec_q4_k_dc(ref, q4, n, rows, le, scale(:,t), a(:,t), sums(:,t))
+          call assert_bits_eq(ref, y(:,t), "Q4_K row mismatch")
         end do
-        call ft_matmul_q6_k_dc(y, q6, n, rows, le, scale, a, nb)
+        call ft_matmul_q5_k_dc(y, q5, n, rows, le, scale, wide, sums, nb)
+        do t = 1, nb
+          call ft_matvec_q5_k_opt(ref, q5, n, rows, le, scale(:,t), a(:,t), sums(:,t))
+          call assert_bits_eq(ref, y(:,t), "Q5_K batched tile mismatch")
+        end do
+        call ft_matmul_q6_k_dc(y, q6, n, rows, le, scale, wide, nb)
         do t = 1, nb
           call ft_matvec_q6_k_opt(ref, q6, n, rows, le, scale(:,t), a(:,t))
           call assert_bits_eq(ref, y(:,t), "Q6_K batched tile mismatch")
+          call ft_matvec_q6_k_dc(ref, q6, n, rows, le, scale(:,t), a(:,t))
+          call assert_bits_eq(ref, y(:,t), "Q6_K row mismatch")
         end do
       end do
     end do
@@ -330,19 +349,19 @@ contains
       call assert_bits_eq(y1, ym(:, t), "FAIL: batched Q5_0 matmul != dc")
     end do
 
-    call ft_matmul_q4_k_dc(ym, w_q4k, N_IN, N_OUT, .true., ak_sc, ak_q, ak_bs, NB)
+    call ft_matmul_q4_k_dc(ym, w_q4k, N_IN, N_OUT, .true., ak_sc, int(ak_q, int16), ak_bs, NB)
     do t = 1, NB
       call ft_matvec_q4_k_dc(y1, w_q4k, N_IN, N_OUT, .true., ak_sc(:, t), ak_q(:, t), ak_bs(:, t))
       call assert_bits_eq(y1, ym(:, t), "FAIL: batched Q4_K matmul != dc")
     end do
 
-    call ft_matmul_q5_k_dc(ym, w_q5k, N_IN, N_OUT, .true., ak_sc, ak_q, ak_bs, NB)
+    call ft_matmul_q5_k_dc(ym, w_q5k, N_IN, N_OUT, .true., ak_sc, int(ak_q, int16), ak_bs, NB)
     do t = 1, NB
       call ft_matvec_q5_k_dc(y1, w_q5k, N_IN, N_OUT, .true., ak_sc(:, t), ak_q(:, t), ak_bs(:, t))
       call assert_bits_eq(y1, ym(:, t), "FAIL: batched Q5_K matmul != dc")
     end do
 
-    call ft_matmul_q6_k_dc(ym, w_q6k, N_IN, N_OUT, .true., ak_sc, ak_q, NB)
+    call ft_matmul_q6_k_dc(ym, w_q6k, N_IN, N_OUT, .true., ak_sc, int(ak_q, int16), NB)
     do t = 1, NB
       call ft_matvec_q6_k_dc(y1, w_q6k, N_IN, N_OUT, .true., ak_sc(:, t), ak_q(:, t))
       call assert_bits_eq(y1, ym(:, t), "FAIL: batched Q6_K matmul != dc")
