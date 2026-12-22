@@ -233,7 +233,6 @@ contains
 
   !> Change one number in the file and expect a refusal.
   subroutine bad_files()
-    type(ft_model_t) :: model
     character(len=*), parameter :: keys(*) = [character(len=30) :: "qwen35.full_attention_interval", &
       "qwen35.full_attention_interval", "qwen35.ssm.state_size", "qwen35.ssm.inner_size", "qwen35.ssm.group_count", &
       "qwen35.ssm.time_step_rank", "qwen35.ssm.conv_kernel", "qwen35.nextn_predict_layers", "qwen35.ssm.conv_kernel"]
@@ -243,16 +242,23 @@ contains
     do m = 1, size(keys)
       call ft_gen_synthetic_qwen35_gguf(path, 4, 4, 8, 64, st)
       call patch(trim(keys(m)) // i32(4), i32(values(m)))
-      call ft_model_load(path, model, st)
-      call check(.not. ft_is_ok(st), "refused: " // trim(keys(m)))
+      call refused(trim(keys(m)))
     end do
 
     call ft_gen_synthetic_qwen35_gguf(path, 4, 4, 8, 64, st)
     call patch("blk.0.", "attn_q.weight", "ffn_up.weight")
-    call ft_model_load(path, model, st)
-    call check(.not. ft_is_ok(st), "refused: a layer of both kinds")
+    call refused("a layer of both kinds")
     if (.not. ft_is_ok(st)) call check(index(st%message, "both full and linear") > 0, "and says so")
   end subroutine bad_files
+
+  subroutine refused(what)
+    character(len=*), intent(in) :: what
+    type(ft_model_t), allocatable :: model
+
+    allocate (model)
+    call ft_model_load(path, model, st)
+    call check(.not. ft_is_ok(st), "refused: " // what)
+  end subroutine refused
 
   pure function i32(v) result(b)
     integer, intent(in) :: v
