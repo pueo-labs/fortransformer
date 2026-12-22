@@ -83,7 +83,10 @@ module fortransformer
                         ft_forward_token_ref, ft_forward_batch_logits, &
                         ft_project_hidden_to_logits, &
                         ft_prefill_ref, ft_prefill_features, ft_generate_greedy_ref, &
-                        ft_generate_sampled_ref, ft_print_token_trace
+                        ft_generate_sampled_ref, ft_print_token_trace, ft_receipt_replay
+  use ft_receipt, only: ft_receipt_t, ft_receipt_step_t, ft_receipt_diff_t, ft_receipt_begin, &
+                        ft_receipt_write, ft_receipt_read, ft_receipt_compare, ft_receipt_flags, &
+                        FT_RECEIPT_SAME_BITS, FT_RECEIPT_SAME_TOKENS, FT_RECEIPT_DIFFERENT
   use ft_speculative, only: ft_spec_stats_t, ft_generate_speculative, &
                             ft_generate_prompt_lookup
   use ft_agent, only: FT_AGENT_MAX_MEM, FT_AGENT_MAX_STEPS, &
@@ -160,6 +163,9 @@ module fortransformer
 
   public :: version, banner
   public :: int8, int16, int32, int64, real32, real64
+  public :: ft_receipt_t, ft_receipt_step_t, ft_receipt_diff_t, ft_receipt_begin, ft_receipt_replay, &
+            ft_receipt_write, ft_receipt_read, ft_receipt_compare, ft_receipt_flags, &
+            FT_RECEIPT_SAME_BITS, FT_RECEIPT_SAME_TOKENS, FT_RECEIPT_DIFFERENT
   public :: ft_memory_plan_t, ft_memory_plan, ft_prefill_bytes, ft_workspace_bytes
   public :: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, ft_status_name
   public :: FT_OK, FT_ERR_IO, FT_ERR_TRUNCATED, FT_ERR_FORMAT, &

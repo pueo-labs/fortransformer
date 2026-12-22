@@ -1,5 +1,11 @@
 # Release notes
 
+## Unreleased
+
+- [Save a receipt and repeat a run](docs/receipts.md) with `run --receipt` and `replay`. The result says whether every logit matched and names the first difference.
+- Make `--deterministic` give the same bits on Windows, Linux and macOS. The rotary table used each system's own sine, cosine and power functions, so logits could differ in the last bit. Deterministic logits change slightly from 1.4.0.
+- Turn off fused multiply-add contraction in the `release` profile. Results on arm64 change slightly and now follow the same rounding as x86_64.
+
 ## 1.4.0
 
 - Process prompts faster. In [whole-model runs](docs/inference-comparison.md#whole-models-before-and-after-140) with equal logits, Qwen3-0.6B Q4_K_M rose from 15 to 33 tokens/s with the same kind of single-core GNU build as the downloads, and OLMoE-1B-7B from 14 to 32 with four Flang threads. Q4_K weights are now unpacked once per block.
@@ -479,3 +485,10 @@ Completed five live hardware validation and refinement rounds on an **NVIDIA GeF
 - Decode Q4_K coefficients once, group experts per tile and share cache rows between query heads. Bits stay the same.
 - Plan session memory and return a status when an allocation fails.
 - Test with threaded Flang and with address and undefined behavior checks on every change. Compile for NVIDIA GPUs when source files change.
+
+## Wave 51. Repeat a run
+
+- Record a generation in a bounded text file and replay it on another build. Compare digests of every logit.
+- Replace the last system math calls on the greedy deterministic path and pin its logits for every platform.
+- Point the package recipes at the 1.4.0 source archive.
+- Close batched decisions ([#124](https://github.com/pueo-labs/fortransformer/issues/124)) after measuring at most 1.3x to gain on CPU.

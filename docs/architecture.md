@@ -52,6 +52,7 @@ fortransformer/
       ft_kv_cache.f90          # K10: F32 / F16 / Q8_0 KV cache, FTKV0001 snapshots, SHA3-256 radix cache
       ft_model.f90             # Dense & Sparse MoE model weights, YaRN config, persistent stream loader
       ft_rng.f90               # K15: cross-compiler deterministic xoshiro128** RNG
+      ft_receipt.f90           # Bounded text records of a run and step-by-step comparison
       ft_sampler.f90           # K14: DRY, XTC, Top-N-Sigma, Typical-P, Mirostat v2, logit bias, top-k/p/min-p
       ft_forward.f90           # Dense & Sparse MoE prefill/decode forward pass + trace hooks
       ft_speculative.f90       # Exact lossless draft+target & draft-free --lookup n-gram speculative decoding
