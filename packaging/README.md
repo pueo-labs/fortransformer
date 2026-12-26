@@ -8,7 +8,7 @@ with the same compiler and version as the consumer. Module files are compiler-sp
 
 ```toml
 [dependencies]
-fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.7.0" }
+fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.8.0" }
 ```
 
 To install the CLI, static archive and compiler modules to a private prefix,
@@ -102,7 +102,7 @@ The official Linux executable runs without the ROCm toolchain.
 
 ## Local registry preview on main
 
-The 1.7.0 tag is usable directly and declares the `ft_` module prefix for registry checks. Availability of that custom
+The 1.8.0 tag is usable directly and declares the `ft_` module prefix for registry checks. Availability of that custom
 prefix is subject to the [registry naming rules](https://fpm.fortran-lang.org/registry/naming.html).
 The [fpm 0.14 publisher](https://github.com/fortran-lang/fpm/blob/v0.14.0/src/fpm/cmd/publish.f90)
 archives the model before dumping it. In a clean disposable Git checkout with
@@ -122,19 +122,20 @@ description or the archive. Prefix allocation and actual listing are separate.
 
 This directory contains draft recipes for external package ecosystems
 that require review against upstream requirements. The conda and Homebrew
-templates use the named [1.7.0 source archive](https://github.com/pueo-labs/fortransformer/releases/download/v1.7.0/fortransformer-source.tar.gz)
-with SHA-256 `c7e5d773adc4c312e24d6702cba1c60f629b38fb384e23e7eb6a4ade1ae9163b`.
+templates use the named [1.8.0 source archive](https://github.com/pueo-labs/fortransformer/releases/download/v1.8.0/fortransformer-source.tar.gz)
+with SHA-256 `71d66b2293492c742bca94b30d65e5685e8def180ffb6a4247a5847d244f0ae8`.
 The automatically generated GitHub source links have different archive bytes.
 No external package listing is implied.
 
-The [1.7.0 release run](https://github.com/pueo-labs/fortransformer/actions/runs/51036715116)
+The [1.8.0 release run](https://github.com/pueo-labs/fortransformer/actions/runs/51882400515)
 tested the offline workbench and ran each CLI on a fresh host, including
 synthetic inference, selective retrieval, abstention, checkpoint restore,
 source reattachment and still SVG export. All ten
 asset digests matched GitHub. The nine entries in `SHA256SUMS.txt`
-matched their downloads and all 272 archived files matched their Git
-blobs at `85e0b01fcd2385e85bb7e5fcaf3406dc087dbb15`. The tag contains the
-previous draft package digests. Use the recipes on main for 1.7.0.
+matched their downloads. All nine attestations verified against the tagged
+release workflow and all 274 archived files matched their Git
+blobs at `d88357bec0d6335c5f2969be172a1d62f96a6ebf`. The tag contains the
+previous draft package digests. Use the recipes on main for 1.8.0.
 The named source digest becomes available only after publication.
 An offline CI check compares the draft formula, recipe and registry pins.
 It cannot confirm upstream availability.
