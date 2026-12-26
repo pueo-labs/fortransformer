@@ -51,6 +51,7 @@ program test_phase_e
   call test_json_fsm()
   call test_tool_capping_and_epoch_compaction()
   call test_constrained_choices_team_and_mcp()
+  call test_graph_use_statements()
   call test_graph_a2a_and_pi_tree()
 
   write (output_unit, '(a)') &
@@ -325,6 +326,41 @@ contains
     call delete_file("pi-tree.tmp")
     call delete_file("pi-trace.tmp")
   end subroutine
+
+  subroutine test_graph_use_statements()
+    character(len=*), parameter :: path = "test_phase_e_use.tmp"
+    character(len=*), parameter :: expected(*) = [character(len=24) :: &
+      "intrinsic_helpers", "math_api", "Project_IO", "local_types", "grid", "intrinsic"]
+    type(ft_kg_t) :: kg
+    type(ft_status_t) :: st
+    integer :: u, i
+
+    open (newunit=u, file=path, status="replace", action="write")
+    write (u, '(a)') "module demo", &
+      "  use intrinsic_helpers", &
+      "  use math_api, only: intrinsic_sum => total", &
+      "  USE, Non_Intrinsic :: Project_IO, only: read_data", &
+      "  use ,non_intrinsic::local_types", &
+      "  use :: grid", &
+      "  use::intrinsic", &
+      "  use, intrinsic :: iso_fortran_env", &
+      "  use , INTRINSIC :: ieee_arithmetic", &
+      "  use, non_intrinsic", "  use ::", "  use, bogus :: invalid", &
+      "  use,::invalid", "  use, non_intrinsic ::", "  use :: 123", &
+      "  use :: , only: invalid", "  use_count = 1", "end module demo"
+    close (u)
+    call ft_kg_init(kg)
+    call ft_kg_index_fortran_file(kg, path, st)
+    call delete_file(path)
+    call assert_true(ft_is_ok(st), "index USE statements")
+    call assert_true(kg%n_edges == size(expected), "only project USE edges")
+    do i = 1, size(expected)
+      call assert_true(kg%edges(i)%predicate == "uses" .and. kg%nodes(kg%edges(i)%src)%id == "demo", "USE source")
+      call assert_true(kg%nodes(kg%edges(i)%dst)%id == expected(i), "USE destination " // expected(i))
+    end do
+    call assert_true(kg%edges(3)%source_ref == path // ":4", "qualified USE line number")
+    call ft_kg_free(kg)
+  end subroutine test_graph_use_statements
 
   subroutine test_graph_a2a_and_pi_tree()
     character(len=*), parameter :: jpath = "test_phase_e_pi.jsonl.tmp"
