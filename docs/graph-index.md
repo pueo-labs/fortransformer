@@ -12,6 +12,27 @@ substring matches, so `ft_model`'s dependencies no longer come first.
 A partial query such as `model_loa` still works. The grounded whole-identifier
 search in [agent sessions](agent-sessions.md) keeps its existing semantics.
 
+## Distinguish a declaration from a definition
+
+```sh
+fpm run -- graph --hops 1 --query ft_progress_iface src/engine/ft_agent.f90
+```
+
+The `ft_agent` module **declares** its progress callback inside an abstract
+interface. The first edge points at the callback header. Ordinary and named
+interface blocks also produce `declares` edges for explicit subroutine and
+function headers. A generic list such as `module procedure work` inside an
+interface produces no edge. The reader does not resolve generic dispatch.
+
+A submodule uses the ID `ancestor:child`. Its `extends` edge points to its
+immediate parent. For example, `submodule (root:child) leaf` connects
+`root:leaf` to `root:child`. A separate `module procedure reset` body there
+adds `root:leaf --implements--> reset`. A full procedure header outside
+an interface still produces a definition. Querying `reset` can show both
+the prototype and body when both files are indexed. These are syntactic
+relationships. Check the file and line on each edge before inferring that
+same-named procedures belong together.
+
 ## Reader contract
 
 The free-form reader joins lines ending in `&`, skips intervening blank and
@@ -26,7 +47,8 @@ An edge alone cannot disambiguate two helpers of the same name.
 Source and TSV readers return `FT_ERR_LIMIT` above 10,000 characters per record,
 2,048 distinct nodes or 8,192 distinct edges. A repeated edge still fits a full
 table. The source reader also limits a normalized statement to 65,536 characters.
-An unfinished continuation or character literal returns `FT_ERR_FORMAT`.
+An unfinished continuation, character literal or interface block returns
+`FT_ERR_FORMAT`.
 Check status before using results. A failed library call may have added earlier
 entries. Discard that candidate as the session loader does. The optional
 `integer(int64)` output `statement_count` on `ft_kg_index_fortran_file` counts
@@ -118,7 +140,8 @@ preprocessor lines read as text. On Windows x64 with a Ryzen 9 5950X and
 GFortran 16.2 strict profile, one warm run took 0.99 seconds wall time
 including startup. The largest sampled process peak working set was 6.73 MiB
 (5 ms polling). The example builds the index only, without CSR traversal.
-These figures describe one machine and the current edge types.
+These figures describe one machine and the edge types before interface and
+submodule indexing.
 
 As a feasibility check, [GCC call graph output](https://gcc.gnu.org/onlinedocs/gcc/Developer-Options.html)
 from `-O0 -fcallgraph-info -c` on `ft_agent`, `ft_pi` and `ft_session_store`

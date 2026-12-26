@@ -54,6 +54,7 @@ program test_phase_e
   call test_constrained_choices_team_and_mcp()
   call test_graph_use_statements()
   call test_graph_statements()
+  call test_graph_interfaces()
   call test_graph_limits()
   call test_graph_a2a_and_pi_tree()
 
@@ -401,6 +402,59 @@ contains
     call assert_true(matches == 1 .and. index(context, "[" // path // ":1]") > 0, "query cites first physical line")
     call ft_kg_free(kg)
   end subroutine test_graph_statements
+
+  subroutine test_graph_interfaces()
+    character(len=*), parameter :: path = "test_graph_interfaces.tmp"
+    type(ft_kg_t) :: kg
+    type(ft_status_t) :: st
+    integer :: u, matches, i
+    character(:), allocatable :: context
+
+    open (newunit=u, file=path, status="replace", action="write")
+    write (u, '(a)') "module root", "abstract   interface", "subroutine notify()", &
+      "end   subroutine notify", "endinterface", "interface", "module &", "  subroutine reset()", &
+      "end subroutine", "module integer(kind=4) function value()", "endfunction value", &
+      "10 end  interface", "interface run", "module   procedure work", "end interface run", &
+      "contains", "subroutine work()", "interface = 1", "end subroutine", "end module", &
+      "submodule (root) child", "contains", "module procedure reset", "end procedure", "end submodule", &
+      "submodule(root : child) leaf", "contains", "module integer function value()", &
+      "end function", "end submodule"
+    close (u)
+    call ft_kg_init(kg)
+    call ft_kg_index_fortran_file(kg, path, st)
+    call delete_file(path)
+    call assert_true(ft_is_ok(st) .and. kg%n_edges == 8, "interface and submodule graph size")
+    do i = 1, 3
+      call assert_true(kg%edges(i)%predicate == "declares", "interface headers are declarations")
+    end do
+    call assert_true(kg%nodes(kg%edges(1)%dst)%id == "notify", "abstract interface")
+    call assert_true(kg%nodes(kg%edges(2)%src)%id == "root" .and. &
+                     kg%edges(2)%source_ref == path // ":7", "module subroutine retains its owner and first line")
+    call assert_true(kg%nodes(kg%edges(3)%dst)%kind == "function", "typed module function")
+    call assert_true(kg%edges(4)%predicate == "defines_subroutine" .and. &
+                     kg%nodes(kg%edges(4)%src)%id == "root", "resume definitions after named interface")
+    call assert_true(kg%edges(5)%predicate == "extends" .and. kg%nodes(kg%edges(5)%dst)%id == "root", &
+                     "child points at ancestor")
+    call assert_true(kg%edges(6)%predicate == "implements" .and. &
+                     kg%nodes(kg%edges(6)%src)%id == "root:child", "separate procedure implementation")
+    call assert_true(kg%edges(7)%predicate == "extends" .and. kg%nodes(kg%edges(7)%dst)%id == "root:child", &
+                     "descendant points at immediate parent")
+    call assert_true(kg%edges(8)%predicate == "defines_function" .and. &
+                     kg%nodes(kg%edges(8)%src)%id == "root:leaf", "full procedure header in a descendant")
+    call ft_kg_query_context(kg, "reset", 1, 1024, context, matches)
+    call assert_true(matches == 2 .and. index(context, path // ":7]") > 0 .and. &
+                     index(context, path // ":23]") > 0, "find both declaration and implementation")
+    call ft_kg_free(kg)
+
+    open (newunit=u, file=path, status="replace", action="write")
+    write (u, '(a)') "module broken", "interface", "subroutine missing()"
+    close (u)
+    call ft_kg_init(kg)
+    call ft_kg_index_fortran_file(kg, path, st)
+    call delete_file(path)
+    call assert_true(st%code == FT_ERR_FORMAT, "reject unclosed interface")
+    call ft_kg_free(kg)
+  end subroutine test_graph_interfaces
 
   subroutine test_graph_limits()
     character(len=*), parameter :: path = "test_graph_limits.tmp", tab = achar(9)
