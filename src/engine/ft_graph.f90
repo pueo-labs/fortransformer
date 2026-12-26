@@ -263,6 +263,45 @@ contains
     end if
   end subroutine graph_record
 
+  ! Match a free-form keyword at a word boundary, including the last word.
+  pure logical function starts_word(text, word)
+    character(len=*), intent(in) :: text, word
+    integer :: n
+
+    n = len(word)
+    starts_word = index(text, word) == 1
+    if (starts_word .and. len(text) > n) starts_word = .not. is_ident_char(text(n + 1:n + 1))
+  end function starts_word
+
+  ! Locate a procedure keyword after optional prefixes. Do not match a suffix
+  ! of another identifier, or a keyword in an assignment or argument list.
+  pure integer function procedure_keyword(text, word) result(pos)
+    character(len=*), intent(in) :: text, word
+    integer :: i, depth
+
+    pos = 0
+    depth = 0
+    do i = 1, len(text) - len(word)
+      select case (text(i:i))
+      case ("(")
+        depth = depth + 1
+      case (")")
+        depth = depth - 1
+      case ("=", ":", "%")
+        if (depth == 0) return
+      case default
+        if (depth /= 0) cycle
+        if (i > 1) then
+          if (text(i - 1:i - 1) /= " ") cycle
+        end if
+        if (text(i:i + len(word)) == word // " ") then
+          pos = i
+          return
+        end if
+      end select
+    end do
+  end function procedure_keyword
+
   !> Scan free-form source, retaining the first physical line of each statement.
   !> Literal contents are masked before matching declarations. No preprocessing.
   subroutine ft_kg_index_fortran_file(kg, path, status, statement_count)
@@ -270,10 +309,10 @@ contains
     character(len=*), intent(in) :: path
     type(ft_status_t), intent(out) :: status
     integer(int64), optional, intent(out) :: statement_count
-    integer :: u, ios, i, j, n, used
+    integer :: u, ios, i, j, n, used, interface_depth
     integer(int64) :: lno, first_line
     character(len=max_record + 1) :: raw
-    character(len=:), allocatable :: statement, cur_mod
+    character(len=:), allocatable :: statement, cur_mod, owner_kind
     character :: quote, ch
     logical :: eof, continued
 
@@ -285,6 +324,8 @@ contains
     end if
 
     allocate (character(len=max_statement) :: statement)
+    interface_depth = 0
+    owner_kind = "module"
     cur_mod = trim(path)
     lno = 0
     used = 0
@@ -363,63 +404,124 @@ contains
       if (.not. ft_is_ok(status)) exit
     end do records
     close (u)
+    if (ft_is_ok(status) .and. interface_depth > 0) status = ft_status_err(FT_ERR_FORMAT, "unfinished Fortran interface")
     if (ft_is_ok(status) .and. continued) status = ft_status_err(FT_ERR_FORMAT, "unfinished Fortran continuation")
 
   contains
 
     subroutine emit_statement()
-      character(len=:), allocatable :: s, sl, nm, prov
+      character(len=:), allocatable :: s, sl, nm, prov, tail, parent, ancestor, pred, kind
       character(len=24) :: lnum
-      integer :: p, p_col
+      integer :: p, p_col, sub_pos, fun_pos
       logical :: full
 
       s = trim(adjustl(statement(:used)))
       used = 0
       if (len(s) == 0) return
       if (present(statement_count)) statement_count = statement_count + 1
-      sl = to_lower(s)
+      ! A free-form statement label is separated by a blank.
+      p = verify(s, "0123456789")
+      if (p > 1 .and. p <= 6) then
+        if (s(p:p) == " ") s = adjustl(s(p:))
+      end if
+      sl = to_lower(trim(s))
       write (lnum, '(i0)') first_line
       prov = trim(path) // ":" // trim(lnum)
       full = .false.
-      if (index(sl, "module ") == 1 .and. index(sl, "module procedure") /= 1) then
-        call next_ident(s, 8, nm)
-        if (len(nm) > 0) then
-          cur_mod = nm
-          call ft_kg_add_node(kg, cur_mod, "module", prov, p)
-          full = p == 0
+      ! Keep interface prototypes distinct from executable definitions.
+      ! END and INTERFACE may be written together or with multiple spaces.
+      tail = ""
+      if (starts_word(sl, "end")) tail = adjustl(sl(4:))
+      if (starts_word(sl, "endinterface") .or. starts_word(tail, "interface")) then
+        interface_depth = max(0, interface_depth - 1)
+        return
+      end if
+      if (starts_word(sl, "end")) return
+      if (starts_word(sl, "abstract")) then
+        if (trim(adjustl(sl(9:))) == "interface") then
+          interface_depth = interface_depth + 1
+          return
+        end if
+      end if
+      if (starts_word(sl, "interface")) then
+        tail = adjustl(sl(10:))
+        if (len_trim(tail) == 0) then
+          interface_depth = interface_depth + 1
+        else if (index("abcdefghijklmnopqrstuvwxyz", tail(1:1)) > 0) then
+          interface_depth = interface_depth + 1
+        end if
+        return
+      end if
+
+      sub_pos = procedure_keyword(sl, "subroutine")
+      fun_pos = procedure_keyword(sl, "function")
+      if (starts_word(sl, "submodule")) then
+        tail = adjustl(sl(10:))
+        p = index(tail, ")")
+        if (index(tail, "(") /= 1 .or. p <= 2) return
+        call next_ident(tail, p + 1, nm)
+        tail = tail(2:p - 1)
+        call next_ident(tail, 1, ancestor)
+        if (len(nm) == 0 .or. len(ancestor) == 0) return
+        cur_mod = ancestor // ":" // nm
+        owner_kind = "submodule"
+        p = index(tail, ":")
+        if (p > 0) then
+          call next_ident(tail, p + 1, parent)
+          if (len(parent) == 0) return
+          call ft_kg_add_triple(kg, cur_mod, owner_kind, "extends", ancestor // ":" // parent, "submodule", prov, full)
+        else
+          call ft_kg_add_triple(kg, cur_mod, owner_kind, "extends", ancestor, "module", prov, full)
+        end if
+      else if (index(sl, "module ") == 1 .and. sub_pos == 0 .and. fun_pos == 0) then
+        tail = trim(adjustl(sl(8:)))
+        if (starts_word(tail, "procedure") .and. tail /= "procedure") then
+          if (interface_depth == 0 .and. owner_kind == "submodule") then
+            call next_ident(tail, 10, nm)
+            call ft_kg_add_triple(kg, cur_mod, owner_kind, "implements", nm, "entity", prov, full)
+          end if
+        else
+          call next_ident(s, 8, nm)
+          if (len(nm) > 0) then
+            cur_mod = nm
+            owner_kind = "module"
+            call ft_kg_add_node(kg, cur_mod, owner_kind, prov, p)
+            full = p == 0
+          end if
         end if
       else if (index(sl, "program ") == 1) then
         call next_ident(s, 9, nm)
         if (len(nm) > 0) then
           cur_mod = nm
-          call ft_kg_add_node(kg, cur_mod, "program", prov, p)
+          owner_kind = "program"
+          call ft_kg_add_node(kg, cur_mod, owner_kind, prov, p)
           full = p == 0
         end if
       else if (index(sl, "use ") == 1 .or. index(sl, "use,") == 1 .or. index(sl, "use::") == 1) then
         call use_module_name(s, nm)
         if (len(nm) > 0) then
-          call ft_kg_add_triple(kg, cur_mod, "module", "uses", nm, "module", prov, full)
+          call ft_kg_add_triple(kg, cur_mod, owner_kind, "uses", nm, "module", prov, full)
         end if
       else if (index(sl, "type ") == 1 .or. index(sl, "type,") == 1 .or. index(sl, "type::") == 1) then
         p_col = index(s, "::")
         if (p_col > 0) then
           call next_ident(s, p_col + 2, nm)
           if (len(nm) > 0) then
-            call ft_kg_add_triple(kg, cur_mod, "module", "defines_type", nm, "type", prov, full)
+            call ft_kg_add_triple(kg, cur_mod, owner_kind, "defines_type", nm, "type", prov, full)
           end if
         end if
-      else if (index(sl, "end subroutine") == 0 .and. index(sl, "subroutine ") > 0) then
-        p = index(sl, "subroutine ")
-        call next_ident(s, p + 11, nm)
-        if (len(nm) > 0) then
-          call ft_kg_add_triple(kg, cur_mod, "module", "defines_subroutine", nm, "subroutine", prov, full)
+      else if (sub_pos > 0 .or. fun_pos > 0) then
+        if (sub_pos > 0 .and. (fun_pos == 0 .or. sub_pos < fun_pos)) then
+          kind = "subroutine"
+          p = sub_pos
+        else
+          kind = "function"
+          p = fun_pos
         end if
-      else if (index(sl, "end function") == 0 .and. index(sl, "function ") > 0) then
-        p = index(sl, "function ")
-        call next_ident(s, p + 9, nm)
-        if (len(nm) > 0) then
-          call ft_kg_add_triple(kg, cur_mod, "module", "defines_function", nm, "function", prov, full)
-        end if
+        call next_ident(s, p + len(kind) + 1, nm)
+        pred = "defines_" // kind
+        if (interface_depth > 0) pred = "declares"
+        call ft_kg_add_triple(kg, cur_mod, owner_kind, pred, nm, kind, prov, full)
       end if
       if (full) status = ft_status_err(FT_ERR_LIMIT, "graph node or edge capacity exceeded")
     end subroutine emit_statement
