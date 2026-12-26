@@ -210,6 +210,30 @@ contains
     ident = line(i:j - 1)
   end subroutine next_ident
 
+  !> Index the module name only. INTRINSIC has special meaning only in
+  !> the optional module nature between the comma after USE and the ::.
+  pure subroutine use_module_name(line, name)
+    character(len=*), intent(in) :: line
+    character(len=:), allocatable, intent(out) :: name
+    character(len=:), allocatable :: rest
+    integer :: sep
+
+    name = ""
+    rest = adjustl(line(4:))
+    if (index(rest, ",") == 1) then
+      sep = index(rest, "::")
+      if (sep == 0) return
+      if (to_lower(adjustl(rest(2:sep - 1))) /= "non_intrinsic") return
+      rest = adjustl(rest(sep + 2:))
+    else if (index(rest, "::") == 1) then
+      rest = adjustl(rest(3:))
+    end if
+    if (len_trim(rest) == 0) return
+    ! A missing name must not turn a later ONLY or rename into a module.
+    if (index("abcdefghijklmnopqrstuvwxyz", to_lower(rest(1:1))) == 0) return
+    call next_ident(rest, 1, name)
+  end subroutine use_module_name
+
   !> Parse a standard Fortran .f90 file into typed ontology triples:
   !>   (module, uses, dep_module), (module, defines_type, T),
   !>   (module, defines_subroutine, S), (module, defines_function, F).
@@ -255,12 +279,10 @@ contains
           cur_mod = nm
           call ft_kg_add_node(kg, cur_mod, "program", prov, p)
         end if
-      else if (index(sl, "use ") == 1) then
-        if (index(sl, "intrinsic") == 0) then
-          call next_ident(s, 5, nm)
-          if (len(nm) > 0) then
-            call ft_kg_add_triple(kg, cur_mod, "module", "uses", nm, "module", prov)
-          end if
+      else if (index(sl, "use ") == 1 .or. index(sl, "use,") == 1 .or. index(sl, "use::") == 1) then
+        call use_module_name(s, nm)
+        if (len(nm) > 0) then
+          call ft_kg_add_triple(kg, cur_mod, "module", "uses", nm, "module", prov)
         end if
       else if (index(sl, "type ") == 1 .or. index(sl, "type,") == 1 .or. index(sl, "type::") == 1) then
         p_col = index(s, "::")
