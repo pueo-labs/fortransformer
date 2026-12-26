@@ -4,8 +4,8 @@
 class Fortransformer < Formula
   desc "Zero-dependency transformer inference engine in 100% standard Fortran 2018"
   homepage "https://github.com/pueo-labs/fortransformer"
-  url "https://github.com/pueo-labs/fortransformer/releases/download/v1.7.0/fortransformer-source.tar.gz"
-  sha256 "c7e5d773adc4c312e24d6702cba1c60f629b38fb384e23e7eb6a4ade1ae9163b"
+  url "https://github.com/pueo-labs/fortransformer/releases/download/v1.8.0/fortransformer-source.tar.gz"
+  sha256 "71d66b2293492c742bca94b30d65e5685e8def180ffb6a4247a5847d244f0ae8"
   license "Apache-2.0"
   head "https://github.com/pueo-labs/fortransformer.git", branch: "main"
 
