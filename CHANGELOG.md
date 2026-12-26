@@ -1,5 +1,17 @@
 # Release notes
 
+## 1.8.0
+
+The Fortran source graph follows declarations across line breaks and points to the first line of each statement.
+
+- Try `fortransformer graph --hops 1 --query ft_model_load src/engine/ft_model.f90`. Exact connected names now take priority over partial matches. A shorter query such as `model_loa` still works.
+- Index free-form continuations and separate statements on one line. Quoted text and comments no longer create false procedures or hide later statements.
+- Keep project dependencies in `use :: m` and `use, non_intrinsic :: m`, including names and renames containing `intrinsic`. Explicitly intrinsic modules stay out of the graph.
+- Source and TSV readers now report input and graph limits. Check the returned status and discard a failed index. Rebuild library consumers with the new module files.
+- Count statements with the optional `statement_count` argument to `ft_kg_index_fortran_file`. The optional `full` argument to `ft_kg_add_triple` reports capacity failures. See the [measurement example](example/measure_graph.f90) and [indexing limits and results](docs/graph-index.md).
+
+Calls and individual imported names still have no edges. Model loading and inference are unchanged.
+
 ## 1.7.0
 
 Prompts run about twice as fast on x86_64, more model files load, typed output can hold lists, and everyday use is clearer.
