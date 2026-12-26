@@ -552,6 +552,11 @@ jobs:
         run: |
           (cd samples/maintenance_extract && fpm test --profile strict && fpm run -- --benchmark)
 
+      - name: Measurement citation consumer (Issue #163)
+        shell: bash
+        run: |
+          (cd samples/measurement_evidence && fpm test --profile strict && fpm run --profile strict)
+
       - name: Offline corpus preflight companion (Issue #52)
         shell: bash
         run: |
