@@ -5,10 +5,10 @@
 !>     derived types, subroutines, and functions with file:line provenance
 !>   - Graph-guided semantic neighborhood injection for zero-rot context engineering
 module ft_graph
-  use, intrinsic :: iso_fortran_env, only: output_unit, iostat_end
-  use ft_kinds, only: int32, real64
+  use, intrinsic :: iso_fortran_env, only: output_unit, iostat_end, iostat_eor
+  use ft_kinds, only: int32, int64, real64
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
-                       FT_ERR_IO, FT_ERR_LIMIT
+                       FT_ERR_IO, FT_ERR_LIMIT, FT_ERR_FORMAT
   use ft_eval, only: ft_json_escape
   implicit none
   private
@@ -21,6 +21,8 @@ module ft_graph
 
   integer, parameter :: FT_KG_MAX_NODES = 2048
   integer, parameter :: FT_KG_MAX_EDGES = 8192
+
+  integer, parameter :: max_record = 10000, max_statement = 65536
 
   type :: ft_kg_node_t
     character(len=:), allocatable :: id
@@ -124,22 +126,30 @@ contains
     kg%csr_ready = .false.
   end subroutine ft_kg_add_node
 
-  subroutine ft_kg_add_triple(kg, subj, subj_kind, pred, obj, obj_kind, source_ref)
+  subroutine ft_kg_add_triple(kg, subj, subj_kind, pred, obj, obj_kind, source_ref, full)
     type(ft_kg_t), intent(inout) :: kg
     character(len=*), intent(in) :: subj, subj_kind, pred, obj, obj_kind, source_ref
+    logical, optional, intent(out) :: full
     integer :: u, v, i
 
+    if (present(full)) full = .false.
     if (len_trim(subj) == 0 .or. len_trim(pred) == 0 .or. len_trim(obj) == 0) return
     call ft_kg_add_node(kg, subj, subj_kind, source_ref, u)
     call ft_kg_add_node(kg, obj, obj_kind, "", v)
-    if (u == 0 .or. v == 0) return
+    if (u == 0 .or. v == 0) then
+      if (present(full)) full = .true.
+      return
+    end if
 
     ! Deduplicate identical (u, pred, v)
     do i = 1, kg%n_edges
       if (kg%edges(i)%src == u .and. kg%edges(i)%dst == v .and. &
           kg%edges(i)%predicate == trim(pred)) return
     end do
-    if (kg%n_edges >= FT_KG_MAX_EDGES) return
+    if (kg%n_edges >= FT_KG_MAX_EDGES) then
+      if (present(full)) full = .true.
+      return
+    end if
 
     kg%n_edges = kg%n_edges + 1
     kg%edges(kg%n_edges)%src = u
@@ -234,80 +244,185 @@ contains
     call next_ident(rest, 1, name)
   end subroutine use_module_name
 
-  !> Parse a standard Fortran .f90 file into typed ontology triples:
-  !>   (module, uses, dep_module), (module, defines_type, T),
-  !>   (module, defines_subroutine, S), (module, defines_function, F).
-  subroutine ft_kg_index_fortran_file(kg, path, status)
+  ! One extra character distinguishes an exact fit from silent record truncation.
+  subroutine graph_record(u, raw, n, eof, status)
+    integer, intent(in) :: u
+    character(len=max_record + 1), intent(out) :: raw
+    integer, intent(out) :: n
+    logical, intent(out) :: eof
+    type(ft_status_t), intent(out) :: status
+    integer :: ios
+
+    read (u, '(a)', advance="no", size=n, iostat=ios) raw
+    eof = ios == iostat_end .and. n == 0
+    status = ft_status_ok()
+    if (ios == 0) then
+      status = ft_status_err(FT_ERR_LIMIT, "graph input line exceeds 10000 characters")
+    else if (ios /= iostat_eor .and. ios /= iostat_end) then
+      status = ft_status_err(FT_ERR_IO, "cannot read graph input")
+    end if
+  end subroutine graph_record
+
+  !> Scan free-form source, retaining the first physical line of each statement.
+  !> Literal contents are masked before matching declarations. No preprocessing.
+  subroutine ft_kg_index_fortran_file(kg, path, status, statement_count)
     type(ft_kg_t), intent(inout) :: kg
     character(len=*), intent(in) :: path
     type(ft_status_t), intent(out) :: status
-    integer :: u, ios, lno, p, p_col, p_bang
-    character(len=512) :: raw
-    character(len=16) :: lnum
-    character(len=:), allocatable :: s, sl, cur_mod, nm, prov
+    integer(int64), optional, intent(out) :: statement_count
+    integer :: u, ios, i, j, n, used
+    integer(int64) :: lno, first_line
+    character(len=max_record + 1) :: raw
+    character(len=:), allocatable :: statement, cur_mod
+    character :: quote, ch
+    logical :: eof, continued
 
+    if (present(statement_count)) statement_count = 0
     open (newunit=u, file=path, status="old", action="read", iostat=ios)
     if (ios /= 0) then
       status = ft_status_err(FT_ERR_IO, "cannot open Fortran file for KG indexing: " // trim(path))
       return
     end if
 
+    allocate (character(len=max_statement) :: statement)
     cur_mod = trim(path)
     lno = 0
-    do
-      read (u, '(a)', iostat=ios) raw
-      if (ios == iostat_end) exit
-      if (ios /= 0) exit
+    used = 0
+    quote = " "
+    continued = .false.
+    records: do
+      call graph_record(u, raw, n, eof, status)
+      if (.not. ft_is_ok(status) .or. eof) exit
       lno = lno + 1
-      s = trim(adjustl(raw))
-      p_bang = index(s, '!')
-      if (p_bang > 0) s = trim(s(1:p_bang - 1))
-      if (len(s) == 0) cycle
-      sl = to_lower(s)
-      write (lnum, '(i0)') lno
-      prov = trim(path) // ":" // trim(lnum)
+      do i = 1, n
+        if (raw(i:i) == achar(9)) raw(i:i) = " "
+      end do
+      n = len_trim(raw(:n))
+      i = verify(raw(:n), " ")
+      if (i == 0) cycle
+      if (raw(i:i) == "!") cycle
+      if (continued) then
+        if (raw(i:i) == "&") then
+          i = i + 1
+        else if (quote /= " ") then
+          status = ft_status_err(FT_ERR_FORMAT, "missing & before continued character literal")
+          exit
+        else
+          ! Without a leading &, indentation can separate two tokens.
+          i = 1
+        end if
+      end if
+      continued = .false.
+      do while (i <= n)
+        ch = raw(i:i)
+        i = i + 1
+        if (ch == "&") then
+          ! Inside a literal the ampersand must end the physical line.
+          if (i > n) then
+            continued = .true.
+          else if (quote == " ") then
+            j = verify(raw(i:n), " ")
+            if (j > 0) continued = raw(i + j - 1:i + j - 1) == "!"
+          end if
+          if (continued) cycle records
+        end if
+        if (quote /= " ") then
+          if (ch == quote) then
+            quote = " "
+            if (i <= n) then
+              if (raw(i:i) == ch) then
+                quote = ch
+                i = i + 1
+              end if
+            end if
+          end if
+          ch = " "
+        else if (ch == "!") then
+          exit
+        else if (ch == ";") then
+          call emit_statement()
+          if (.not. ft_is_ok(status)) exit records
+          cycle
+        else if (ch == "'" .or. ch == '"') then
+          quote = ch
+          ch = " "
+        end if
+        if (used == 0) first_line = lno
+        if (used == max_statement) then
+          status = ft_status_err(FT_ERR_LIMIT, "graph statement exceeds 65536 characters")
+          exit records
+        end if
+        used = used + 1
+        statement(used:used) = ch
+      end do
+      if (quote /= " ") then
+        status = ft_status_err(FT_ERR_FORMAT, "unterminated character literal in graph source")
+        exit
+      end if
+      call emit_statement()
+      if (.not. ft_is_ok(status)) exit
+    end do records
+    close (u)
+    if (ft_is_ok(status) .and. continued) status = ft_status_err(FT_ERR_FORMAT, "unfinished Fortran continuation")
 
+  contains
+
+    subroutine emit_statement()
+      character(len=:), allocatable :: s, sl, nm, prov
+      character(len=24) :: lnum
+      integer :: p, p_col
+      logical :: full
+
+      s = trim(adjustl(statement(:used)))
+      used = 0
+      if (len(s) == 0) return
+      if (present(statement_count)) statement_count = statement_count + 1
+      sl = to_lower(s)
+      write (lnum, '(i0)') first_line
+      prov = trim(path) // ":" // trim(lnum)
+      full = .false.
       if (index(sl, "module ") == 1 .and. index(sl, "module procedure") /= 1) then
         call next_ident(s, 8, nm)
         if (len(nm) > 0) then
           cur_mod = nm
           call ft_kg_add_node(kg, cur_mod, "module", prov, p)
+          full = p == 0
         end if
       else if (index(sl, "program ") == 1) then
         call next_ident(s, 9, nm)
         if (len(nm) > 0) then
           cur_mod = nm
           call ft_kg_add_node(kg, cur_mod, "program", prov, p)
+          full = p == 0
         end if
       else if (index(sl, "use ") == 1 .or. index(sl, "use,") == 1 .or. index(sl, "use::") == 1) then
         call use_module_name(s, nm)
         if (len(nm) > 0) then
-          call ft_kg_add_triple(kg, cur_mod, "module", "uses", nm, "module", prov)
+          call ft_kg_add_triple(kg, cur_mod, "module", "uses", nm, "module", prov, full)
         end if
       else if (index(sl, "type ") == 1 .or. index(sl, "type,") == 1 .or. index(sl, "type::") == 1) then
         p_col = index(s, "::")
         if (p_col > 0) then
           call next_ident(s, p_col + 2, nm)
           if (len(nm) > 0) then
-            call ft_kg_add_triple(kg, cur_mod, "module", "defines_type", nm, "type", prov)
+            call ft_kg_add_triple(kg, cur_mod, "module", "defines_type", nm, "type", prov, full)
           end if
         end if
       else if (index(sl, "end subroutine") == 0 .and. index(sl, "subroutine ") > 0) then
         p = index(sl, "subroutine ")
         call next_ident(s, p + 11, nm)
         if (len(nm) > 0) then
-          call ft_kg_add_triple(kg, cur_mod, "module", "defines_subroutine", nm, "subroutine", prov)
+          call ft_kg_add_triple(kg, cur_mod, "module", "defines_subroutine", nm, "subroutine", prov, full)
         end if
       else if (index(sl, "end function") == 0 .and. index(sl, "function ") > 0) then
         p = index(sl, "function ")
         call next_ident(s, p + 9, nm)
         if (len(nm) > 0) then
-          call ft_kg_add_triple(kg, cur_mod, "module", "defines_function", nm, "function", prov)
+          call ft_kg_add_triple(kg, cur_mod, "module", "defines_function", nm, "function", prov, full)
         end if
       end if
-    end do
-    close (u)
-    status = ft_status_ok()
+      if (full) status = ft_status_err(FT_ERR_LIMIT, "graph node or edge capacity exceeded")
+    end subroutine emit_statement
   end subroutine ft_kg_index_fortran_file
 
   !> Load arbitrary TSV ontology triples (subject<TAB>predicate<TAB>object[<TAB>source]).
@@ -315,8 +430,9 @@ contains
     type(ft_kg_t), intent(inout) :: kg
     character(len=*), intent(in) :: path
     type(ft_status_t), intent(out) :: status
-    integer :: u, ios, p1, p2, p3
-    character(len=512) :: raw
+    integer :: u, ios, p1, p2, p3, n
+    logical :: eof, full
+    character(len=max_record + 1) :: raw
     character(len=:), allocatable :: s, s1, s2, s3, s4
 
     open (newunit=u, file=path, status="old", action="read", iostat=ios)
@@ -325,10 +441,9 @@ contains
       return
     end if
     do
-      read (u, '(a)', iostat=ios) raw
-      if (ios == iostat_end) exit
-      if (ios /= 0) exit
-      s = trim(raw)
+      call graph_record(u, raw, n, eof, status)
+      if (.not. ft_is_ok(status) .or. eof) exit
+      s = trim(raw(:n))
       do while (len(s) > 0)
         if (s(len(s):len(s)) == char(13)) then
           s = trim(s(1:len(s) - 1))
@@ -352,10 +467,13 @@ contains
         s3 = trim(s(p2 + 1:))
         s4 = trim(path)
       end if
-      call ft_kg_add_triple(kg, s1, "entity", s2, s3, "entity", s4)
+      call ft_kg_add_triple(kg, s1, "entity", s2, s3, "entity", s4, full)
+      if (full) then
+        status = ft_status_err(FT_ERR_LIMIT, "graph node or edge capacity exceeded")
+        exit
+      end if
     end do
     close (u)
-    status = ft_status_ok()
   end subroutine ft_kg_load_tsv
 
   !> Graph-guided k-hop BFS retrieval over CSR adjacency arrays.
@@ -369,7 +487,7 @@ contains
     logical, optional, intent(in) :: whole_ids
     character(:), allocatable, optional, intent(out) :: seed_terms
     logical :: exact, found
-    integer :: depth
+    integer :: depth, direct
     integer, allocatable :: dist(:), q(:), edge_seen(:)
     integer :: qh, qt, i, u, v, k, ei, hops_lim, char_lim
     character(len=:), allocatable :: ql, line_s
@@ -394,14 +512,27 @@ contains
 
     exact = .false.
     if (present(whole_ids)) exact = whole_ids
+    direct = 0
     if (exact) then
       do i = 1, len(ql)
         if (.not. is_ident_char(ql(i:i))) ql(i:i) = " "
       end do
       ql = " "//ql//" "
+    else
+      ! Start ft_model_load at its definition. A shorter module name such as
+      ! ft_model otherwise fills the first results with unrelated dependencies.
+      do i = 1, kg%n_nodes
+        if (kg%row_ptr(i) == kg%row_ptr(i + 1)) cycle
+        if (to_lower(kg%nodes(i)%id) == ql) then
+          direct = i
+          exit
+        end if
+      end do
     end if
     do i = 1, kg%n_nodes
-      if (exact) then
+      if (direct /= 0) then
+        found = i == direct
+      else if (exact) then
         found = index(ql," "//to_lower(kg%nodes(i)%id)//" ") > 0
       else
         found = index(ql,to_lower(kg%nodes(i)%id)) > 0 .or. index(to_lower(kg%nodes(i)%id),ql) > 0
