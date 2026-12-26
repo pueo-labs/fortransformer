@@ -128,6 +128,7 @@ program test_language_rule
     call check_file("test/test_language_rule.f90", "src", violations, files_checked)
     call check_file("example/minimal_generate.f90", "src", violations, files_checked)
     call check_file("example/stream_and_probs.f90", "src", violations, files_checked)
+    call check_file("example/measure_graph.f90", "src", violations, files_checked)
     call check_file("example/measure_projection.f90", "src", violations, files_checked)
     call check_file("example/route_numerics.f90", "src", violations, files_checked)
     call check_file("example/measure_prompt.f90", "src", violations, files_checked)

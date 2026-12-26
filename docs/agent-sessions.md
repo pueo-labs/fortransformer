@@ -96,10 +96,14 @@ Use a new path for each export.
   then `/find ft_model_load`. Direct edges precede two-hop neighbors.
   `[G1]` identifies the first edge for that turn. Read its file and line
   in `/evidence`. The lightweight source index recognizes common Fortran
-  declarations and single-line `USE` statements. It records the module in
-  `use m`, `use :: m` and `use, non_intrinsic :: m`. It skips explicitly
-  intrinsic modules. Names in an `only:` list and renames do not create
-  separate edges. `/kg ft_model` previews the broader graph neighborhood.
+  declarations and `USE` statements. It joins free-form continuations,
+  splits statements at semicolons outside quotes and cites the first line.
+  It records the module in `use m`, `use :: m` and `use, non_intrinsic :: m`.
+  It skips explicitly intrinsic modules. Names in an `only:` list, renames
+  and calls do not create separate edges. `/kg ft_model` previews the broader
+  neighborhood. For identifier queries, `/kg` and `graph` start at an exact
+  connected name when available and fall back to substring matches.
+  See [source indexing limits and measurements](graph-index.md).
 - **Budget.** `/context` shows the context limit, file permissions and
   evidence allowance. The byte cap is half the remaining token count after
   reserving generation, rounded down, between 0 and 1,536 bytes. This is

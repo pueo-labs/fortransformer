@@ -23,7 +23,7 @@ program test_phase_e
   use ft_test_phase_e_notes, only: n_roles, n_steps, count_notes
   use, intrinsic :: iso_fortran_env, only: error_unit, output_unit
   use ft_kinds, only: int32, int64, real64
-  use ft_status, only: ft_status_t, ft_is_ok
+  use ft_status, only: ft_status_t, ft_is_ok, FT_ERR_LIMIT, FT_ERR_FORMAT
   use ft_kv_cache, only: FT_KV_F32, ft_kv_cache_t, ft_kv_cache_init, ft_kv_cache_free
   use ft_model, only: ft_model_t, ft_workspace_t, ft_model_load, ft_model_free, &
                       ft_workspace_init, ft_workspace_free
@@ -40,7 +40,8 @@ program test_phase_e
                      ft_team_save_trace_md
   use ft_mcp, only: ft_mcp_server_t, ft_mcp_handle_line
   use ft_graph, only: ft_kg_t, ft_kg_init, ft_kg_free, ft_kg_index_fortran_file, &
-                      ft_kg_build_csr, ft_kg_query_context, ft_kg_format_json
+                      ft_kg_build_csr, ft_kg_query_context, ft_kg_format_json, ft_kg_load_tsv, &
+                      FT_KG_MAX_NODES, FT_KG_MAX_EDGES
   use ft_a2a, only: ft_a2a_agent_card_json, ft_a2a_handle_line
   use ft_pi, only: ft_session_tree_t, ft_tree_init, ft_tree_append, ft_tree_fork, &
                    ft_tree_checkout, ft_tree_lineage, ft_tree_save_jsonl, ft_pi_repl
@@ -52,6 +53,8 @@ program test_phase_e
   call test_tool_capping_and_epoch_compaction()
   call test_constrained_choices_team_and_mcp()
   call test_graph_use_statements()
+  call test_graph_statements()
+  call test_graph_limits()
   call test_graph_a2a_and_pi_tree()
 
   write (output_unit, '(a)') &
@@ -362,6 +365,114 @@ contains
     call ft_kg_free(kg)
   end subroutine test_graph_use_statements
 
+  subroutine test_graph_statements()
+    character(len=*), parameter :: path = "test_graph_statements.tmp"
+    type(ft_kg_t) :: kg
+    type(ft_status_t) :: st
+    integer :: u, matches
+    character(:), allocatable :: context
+    integer(int64) :: count
+
+    open (newunit=u, file=path, status="replace", action="write")
+    write (u, '(a)') "module demo; use, & ! continue", "! intervening comment", "", &
+      "  &non_intrinsic :: dep&", "  &endency; ; use second ! ; use hidden", &
+      "print *, 'it''s !; function fake() &", "  & ; use ghost'; use third", &
+      'print *, "a""; subroutine fake() !"; contains', &
+      "pure subrou&", "&tine actual()", "end subroutine actual", "end module demo", &
+      "module more", "use&", achar(9) // "fourth", "end module more"
+    close (u)
+    call ft_kg_init(kg)
+    call ft_kg_index_fortran_file(kg, path, st, count)
+    call delete_file(path)
+    call assert_true(ft_is_ok(st) .and. count == 13, "count complete statements, including shared lines")
+    call assert_true(kg%n_edges == 5, "ignore quoted and commented declarations")
+    call assert_true(kg%nodes(kg%edges(1)%dst)%id == "dependency" .and. &
+                     kg%edges(1)%source_ref == path // ":1", "continued module name starts at USE")
+    call assert_true(kg%nodes(kg%edges(2)%dst)%id == "second" .and. &
+                     kg%edges(2)%source_ref == path // ":5", "second statement has its own line")
+    call assert_true(kg%nodes(kg%edges(3)%dst)%id == "third" .and. &
+                     kg%edges(3)%source_ref == path // ":7", "resume after continued character literal")
+    call assert_true(kg%edges(4)%predicate == "defines_subroutine" .and. &
+                     kg%nodes(kg%edges(4)%dst)%id == "actual" .and. &
+                     kg%edges(4)%source_ref == path // ":9", "continued subroutine keyword")
+    call assert_true(kg%nodes(kg%edges(5)%dst)%id == "fourth" .and. &
+                     kg%nodes(kg%edges(5)%src)%id == "more", "whitespace on implicit continuation")
+    call ft_kg_query_context(kg, "dependency", 1, 512, context, matches, whole_ids=.true.)
+    call assert_true(matches == 1 .and. index(context, "[" // path // ":1]") > 0, "query cites first physical line")
+    call ft_kg_free(kg)
+  end subroutine test_graph_statements
+
+  subroutine test_graph_limits()
+    character(len=*), parameter :: path = "test_graph_limits.tmp", tab = achar(9)
+    type(ft_kg_t) :: kg
+    type(ft_status_t) :: st
+    integer :: u, i
+
+    call ft_kg_init(kg)
+    open (newunit=u, file=path, status="replace", action="write")
+    write (u, '(a)') repeat(" ", 9992) // "use last"
+    close (u)
+    call ft_kg_index_fortran_file(kg, path, st)
+    call assert_true(ft_is_ok(st) .and. kg%n_edges == 1, "exact record limit includes late declarations")
+    open (newunit=u, file=path, status="replace", action="write")
+    write (u, '(a)') "use cut !" // repeat("x", 9992)
+    close (u)
+    call ft_kg_index_fortran_file(kg, path, st)
+    call assert_true(st%code == FT_ERR_LIMIT .and. kg%n_edges == 1, "no truncated source edge")
+    call ft_kg_load_tsv(kg, path, st)
+    call assert_true(st%code == FT_ERR_LIMIT, "no truncated TSV input")
+    open (newunit=u, file=path, status="replace", action="write")
+    do i = 1, 7
+      write (u, '(a)') repeat("x", 9900) // "&"
+    end do
+    close (u)
+    call ft_kg_index_fortran_file(kg, path, st)
+    call assert_true(st%code == FT_ERR_LIMIT, "bound continued input")
+    open (newunit=u, file=path, status="replace", action="write")
+    write (u, '(a)') "use &", "! no next line"
+    close (u)
+    call ft_kg_index_fortran_file(kg, path, st)
+    call assert_true(st%code == FT_ERR_FORMAT, "reject unfinished continuation")
+    open (newunit=u, file=path, status="replace", action="write")
+    write (u, '(a)') "print *, 'unterminated"
+    close (u)
+    call ft_kg_index_fortran_file(kg, path, st)
+    call assert_true(st%code == FT_ERR_FORMAT, "reject unfinished literal")
+
+    open (newunit=u, file=path, status="replace", action="write")
+    write (u, '(a)') "print *, 'start&", "end'"
+    close (u)
+    call ft_kg_index_fortran_file(kg, path, st)
+    call assert_true(st%code == FT_ERR_FORMAT, "require leading ampersand inside a literal")
+
+    ! Duplicate entries at capacity still fit. A distinct one must report a limit.
+    do i = 3, FT_KG_MAX_NODES
+      kg%nodes(i)%id = "occupied"
+    end do
+    kg%n_nodes = FT_KG_MAX_NODES
+    open (newunit=u, file=path, status="replace", action="write")
+    write (u, '(a)') "use last", "module fails_to_fit"
+    close (u)
+    call ft_kg_index_fortran_file(kg, path, st)
+    call assert_true(st%code == FT_ERR_LIMIT, "module capacity")
+    do i = 2, FT_KG_MAX_EDGES
+      kg%edges(i) = kg%edges(1)
+    end do
+    kg%n_edges = FT_KG_MAX_EDGES
+    open (newunit=u, file=path, status="replace", action="write")
+    write (u, '(a)') path // tab // "uses" // tab // "last"
+    close (u)
+    call ft_kg_load_tsv(kg, path, st)
+    call assert_true(ft_is_ok(st), "duplicate edge at capacity")
+    open (newunit=u, file=path, status="replace", action="write")
+    write (u, '(a)') path // tab // "calls" // tab // "last"
+    close (u)
+    call ft_kg_load_tsv(kg, path, st)
+    call assert_true(st%code == FT_ERR_LIMIT, "TSV edge capacity")
+    call delete_file(path)
+    call ft_kg_free(kg)
+  end subroutine test_graph_limits
+
   subroutine test_graph_a2a_and_pi_tree()
     character(len=*), parameter :: jpath = "test_phase_e_pi.jsonl.tmp"
     type(ft_kg_t) :: kg
@@ -383,6 +494,11 @@ contains
                      "CSR ontology graph built from real Fortran modules")
     call ft_kg_query_context(kg, "ft_model", 2, 2048, ctx_s, n_m)
     call assert_true(n_m >= 5 .and. index(ctx_s, "ft_gguf") > 0, "2-hop BFS retrieves ft_gguf dependency")
+    call ft_kg_query_context(kg, "FT_MODEL_LOAD", 1, 256, ctx_s, n_m)
+    call assert_true(n_m == 1 .and. index(ctx_s, "--defines_subroutine--> (ft_model_load ") > 0, &
+                     "an exact identifier wins over a shorter module name")
+    call ft_kg_query_context(kg, "model_loa", 1, 512, ctx_s, n_m)
+    call assert_true(index(ctx_s, "ft_model_load") > 0, "partial identifier fallback")
     call ft_kg_query_context(kg,"not_ft_model_load",2,200,ctx_s,n_m,whole_ids=.true.)
     call assert_true(n_m == 0,"partial graph identifier")
     call ft_kg_query_context(kg,"Where is FT_MODEL_LOAD defined?",2,200,ctx_s,n_m,whole_ids=.true.,seed_terms=seeds)
