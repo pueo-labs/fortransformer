@@ -9,7 +9,7 @@ tokenizers, generation loop, retrieval, tools and agent protocols are
 all Fortran. The core has no package dependencies and opens no network
 connections.
 
-**[Version 1.7.0](https://github.com/pueo-labs/fortransformer/releases/tag/v1.7.0)** includes single-core and [threaded](packaging/README.md#which-download-to-use) binaries for Linux x86_64, macOS arm64 and Windows x86_64, source archives and SHA-256 checksums. Read the [release notes](CHANGELOG.md) and [numerical review](docs/review.md).
+**[Version 1.8.0](https://github.com/pueo-labs/fortransformer/releases/tag/v1.8.0)** includes single-core and [threaded](packaging/README.md#which-download-to-use) binaries for Linux x86_64, macOS arm64 and Windows x86_64, source archives and SHA-256 checksums. Read the [release notes](CHANGELOG.md) and [numerical review](docs/review.md).
 
 ![Terminal session showing the command overview, typo suggestions and interactive chat](docs/screenshots/wave21-modern-cli-rc6.svg)
 
@@ -80,7 +80,7 @@ Embed directly as a zero-dependency `fpm` library in any Fortran codebase (start
 
 ```toml
 [dependencies]
-fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.7.0" }
+fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.8.0" }
 ```
 
 Try a [source review](samples/chat_workbench/README.md) without downloading weights. The lead proposes a draft, a verifier checks the original record, and you decide how to resolve the challenge.
