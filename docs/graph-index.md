@@ -33,6 +33,35 @@ the prototype and body when both files are indexed. These are syntactic
 relationships. Check the file and line on each edge before inferring that
 same-named procedures belong together.
 
+## Trace a named import
+
+To find the module supplying a local name, use the importing module or
+program followed by two colons and the local spelling.
+
+```sh
+fpm run -- graph --imports --hops 1 --query ft_agent::ft_json_extract_string src/engine/ft_agent.f90
+```
+
+The first edge is from `ft_agent::ft_json_extract_string` to
+`ft_eval::ft_json_extract_string`, with the first line of the USE statement
+as evidence. With `use io, only: read => fetch` inside module `demo`, query
+`demo::read` to see `io::fetch`. In the library, pass `imports=.true.` to
+`ft_kg_index_fortran_file`.
+
+Only the leading block of USE statements in a named module or program
+contributes these edges. The reader handles continued lists, plain names
+and name-to-name renames in ONLY lists. It skips explicit intrinsic modules,
+operators, assignments, wildcard imports and procedure-local imports.
+It does not resolve re-exports, host association or calls. Qualified symbols
+consume additional nodes. Index fewer files if the reader returns a limit
+error. Default indexing and pi keep the existing graph.
+
+The four supply questions below were replayed on the source at `93f9132`.
+Qualified queries found the expected first edge at ft_agent.f90 lines 24
+and 19 and ft_pi.f90 lines 10 and 23. These are four targeted checks. The
+historical table uses the original queries and remains unchanged. Call-site
+questions and the independent two-project comparison remain open.
+
 ## Reader contract
 
 The free-form reader joins lines ending in `&`, skips intervening blank and

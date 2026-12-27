@@ -163,6 +163,7 @@ fortransformer team --no-think --max-rounds 2 --save-trace trace.md /path/to/mod
 
 # Pure-Fortran CSR Ontology & Knowledge Graph engine (auto-indexes .f90 modules/types/procs):
 fortransformer graph --hops 2 --query ft_model src/engine/*.f90
+fortransformer graph --imports --query ft_pi::ft_pi_attach src/engine/ft_pi.f90
 
 # Branching chat with /add, /index, /find, /grounded on, /team and /board:
 fortransformer pi --ctx 4096 --no-think /path/to/model.gguf
