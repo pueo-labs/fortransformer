@@ -372,8 +372,8 @@ contains
     type(ft_kg_t) :: kg
     type(ft_status_t) :: st
     integer :: u, i, n
-    character(32), parameter :: local(*) = [character(32) :: "demo::read", "demo::second", "other::read"]
-    character(32), parameter :: remote(*) = [character(32) :: "io::fetch", "io::second", "alt::read"]
+    character(32), parameter :: local(*) = [character(32) :: "Demo::Read", "Demo::second", "Other::read"]
+    character(32), parameter :: remote(*) = [character(32) :: "IO::Fetch", "IO::second", "alt::read"]
 
     open (newunit=u, file=path, status="replace", action="write")
     write (u, '(a)') "module Demo", &

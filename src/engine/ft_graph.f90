@@ -224,11 +224,9 @@ contains
   !> the optional module nature between the comma after USE and the ::.
   pure subroutine use_module_name(line, name, suffix)
     character(len=*), intent(in) :: line
-    character(len=:), allocatable, intent(out) :: name
-    character(len=:), allocatable :: rest
+    character(:), allocatable, intent(out) :: name, suffix
+    character(:), allocatable :: rest
     integer :: sep
-
-    character(:), allocatable, intent(out) :: suffix
 
     name = ""
     suffix = ""
@@ -253,7 +251,7 @@ contains
     integer :: i
     simple_name = .false.
     if (len(s) < 1 .or. len(s) > 63) return
-    if (index("abcdefghijklmnopqrstuvwxyz", s(:1)) == 0) return
+    if (index("abcdefghijklmnopqrstuvwxyz", to_lower(s(:1))) == 0) return
     do i = 2, len(s)
       if (.not. is_ident_char(s(i:i))) return
     end do
@@ -269,11 +267,10 @@ contains
     integer :: pos, stop_at, arrow
 
     if (index(suffix, ",") /= 1) return
-    list = to_lower(trim(adjustl(suffix(2:))))
-    if (.not. starts_word(list, "only")) return
+    list = trim(adjustl(suffix(2:)))
     pos = index(list, ":")
     if (pos < 5) return
-    if (list(:pos-1) /= "only") return
+    if (to_lower(list(:pos-1)) /= "only") return
     do while (pos < len(list))
       pos = pos + 1
       stop_at = index(list(pos:), ",") + pos - 1
