@@ -53,6 +53,7 @@ program test_phase_e
   call test_tool_capping_and_epoch_compaction()
   call test_constrained_choices_team_and_mcp()
   call test_graph_use_statements()
+  call test_graph_imports()
   call test_graph_statements()
   call test_graph_interfaces()
   call test_graph_limits()
@@ -365,6 +366,42 @@ contains
     call assert_true(kg%edges(3)%source_ref == path // ":4", "qualified USE line number")
     call ft_kg_free(kg)
   end subroutine test_graph_use_statements
+
+  subroutine test_graph_imports()
+    character(*), parameter :: path = "test_phase_e_imports.tmp"
+    type(ft_kg_t) :: kg
+    type(ft_status_t) :: st
+    integer :: u, i, n
+    character(32), parameter :: local(*) = [character(32) :: "Demo::Read", "Demo::second", "Other::read"]
+    character(32), parameter :: remote(*) = [character(32) :: "IO::Fetch", "IO::second", "alt::read"]
+
+    open (newunit=u, file=path, status="replace", action="write")
+    write (u, '(a)') "module Demo", &
+      "use, NON_INTRINSIC :: IO, ONLY : Read => &", &
+      "  &Fetch, operator(+), second", &
+      "use, intrinsic :: iso_fortran_env, only: int64", &
+      "use misc, only: assignment(=), x => , 1bad, x => y => z", &
+      "use empty, only:", "use whole", "contains", "subroutine work", &
+      "use nested, only: skip", "end subroutine", "end module", &
+      "program Other", "use alt, only: read; use alt, only: read", "end program"
+    close (u)
+    call ft_kg_init(kg)
+    call ft_kg_index_fortran_file(kg, path, st, imports=.true.)
+    call delete_file(path)
+    call assert_true(ft_is_ok(st), "index explicit imports")
+    n = 0
+    do i = 1, kg%n_edges
+      if (kg%edges(i)%predicate /= "imports") cycle
+      n = n + 1
+      call assert_true(n <= size(local), "unexpected import")
+      if (n > size(local)) exit
+      call assert_true(kg%nodes(kg%edges(i)%src)%id == local(n), "qualified local name")
+      call assert_true(kg%nodes(kg%edges(i)%dst)%id == remote(n), "qualified remote name")
+      if (n <= 2) call assert_true(kg%edges(i)%source_ref == path // ":2", "continued import citation")
+    end do
+    call assert_true(n == size(local), "exact import edge count")
+    call ft_kg_free(kg)
+  end subroutine test_graph_imports
 
   subroutine test_graph_statements()
     character(len=*), parameter :: path = "test_graph_statements.tmp"

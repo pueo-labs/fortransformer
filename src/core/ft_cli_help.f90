@@ -221,6 +221,7 @@ contains
       t = "Usage: fortransformer graph [options] <file1.f90 | triples.tsv> [...]" // NL // &
           "Relations between modules, types and procedures." // NL // &
           "  --query TEXT           show what is near this name" // NL // &
+          "  --imports              index leading USE ONLY symbols and renames" // NL // &
           "  --hops N               how far to follow relations (2)" // NL // &
           "  --json                 one JSON object" // NL
     case ("mcp")

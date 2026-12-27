@@ -220,15 +220,16 @@ contains
     ident = line(i:j - 1)
   end subroutine next_ident
 
-  !> Index the module name only. INTRINSIC has special meaning only in
+  !> Split the module name from any import list. INTRINSIC has special meaning only in
   !> the optional module nature between the comma after USE and the ::.
-  pure subroutine use_module_name(line, name)
+  pure subroutine use_module_name(line, name, suffix)
     character(len=*), intent(in) :: line
-    character(len=:), allocatable, intent(out) :: name
-    character(len=:), allocatable :: rest
+    character(:), allocatable, intent(out) :: name, suffix
+    character(:), allocatable :: rest
     integer :: sep
 
     name = ""
+    suffix = ""
     rest = adjustl(line(4:))
     if (index(rest, ",") == 1) then
       sep = index(rest, "::")
@@ -242,7 +243,54 @@ contains
     ! A missing name must not turn a later ONLY or rename into a module.
     if (index("abcdefghijklmnopqrstuvwxyz", to_lower(rest(1:1))) == 0) return
     call next_ident(rest, 1, name)
+    suffix = trim(adjustl(rest(len(name)+1:)))
   end subroutine use_module_name
+
+  pure logical function simple_name(s)
+    character(*), intent(in) :: s
+    integer :: i
+    simple_name = .false.
+    if (len(s) < 1 .or. len(s) > 63) return
+    if (index("abcdefghijklmnopqrstuvwxyz", to_lower(s(:1))) == 0) return
+    do i = 2, len(s)
+      if (.not. is_ident_char(s(i:i))) return
+    end do
+    simple_name = .true.
+  end function
+
+  ! Only plain names and name-to-name renames. Do not guess operator bindings.
+  subroutine add_imports(kg, owner, provider, suffix, prov, full)
+    type(ft_kg_t), intent(inout) :: kg
+    character(*), intent(in) :: owner, provider, suffix, prov
+    logical, intent(inout) :: full
+    character(:), allocatable :: item, local, remote, list
+    integer :: pos, stop_at, arrow
+
+    if (index(suffix, ",") /= 1) return
+    list = trim(adjustl(suffix(2:)))
+    pos = index(list, ":")
+    if (pos < 5) return
+    if (to_lower(list(:pos-1)) /= "only") return
+    do while (pos < len(list))
+      pos = pos + 1
+      stop_at = index(list(pos:), ",") + pos - 1
+      if (stop_at < pos) stop_at = len(list) + 1
+      item = trim(adjustl(list(pos:stop_at-1)))
+      pos = stop_at
+      arrow = index(item, "=>")
+      if (arrow > 0) then
+        local = trim(item(:arrow-1))
+        remote = trim(adjustl(item(arrow+2:)))
+      else
+        local = item
+        remote = item
+      end if
+      if (.not. simple_name(local) .or. .not. simple_name(remote)) cycle
+      call ft_kg_add_triple(kg, owner // "::" // local, "symbol", "imports", &
+                            provider // "::" // remote, "symbol", prov, full)
+      if (full) return
+    end do
+  end subroutine add_imports
 
   ! One extra character distinguishes an exact fit from silent record truncation.
   subroutine graph_record(u, raw, n, eof, status)
@@ -304,17 +352,22 @@ contains
 
   !> Scan free-form source, retaining the first physical line of each statement.
   !> Literal contents are masked before matching declarations. No preprocessing.
-  subroutine ft_kg_index_fortran_file(kg, path, status, statement_count)
+  subroutine ft_kg_index_fortran_file(kg, path, status, statement_count, imports)
     type(ft_kg_t), intent(inout) :: kg
     character(len=*), intent(in) :: path
     type(ft_status_t), intent(out) :: status
     integer(int64), optional, intent(out) :: statement_count
+    logical, optional, intent(in) :: imports
     integer :: u, ios, i, j, n, used, interface_depth
     integer(int64) :: lno, first_line
     character(len=max_record + 1) :: raw
     character(len=:), allocatable :: statement, cur_mod, owner_kind
     character :: quote, ch
-    logical :: eof, continued
+    logical :: eof, continued, include_imports, in_use_block
+
+    include_imports = .false.
+    if (present(imports)) include_imports = imports
+    in_use_block = .false.
 
     if (present(statement_count)) statement_count = 0
     open (newunit=u, file=path, status="old", action="read", iostat=ios)
@@ -425,6 +478,8 @@ contains
         if (s(p:p) == " ") s = adjustl(s(p:))
       end if
       sl = to_lower(trim(s))
+      ! Only the leading USE block belongs unambiguously to this owner.
+      if (.not. starts_word(sl, "use")) in_use_block = .false.
       write (lnum, '(i0)') first_line
       prov = trim(path) // ":" // trim(lnum)
       full = .false.
@@ -485,6 +540,7 @@ contains
           if (len(nm) > 0) then
             cur_mod = nm
             owner_kind = "module"
+            in_use_block = interface_depth == 0
             call ft_kg_add_node(kg, cur_mod, owner_kind, prov, p)
             full = p == 0
           end if
@@ -494,13 +550,15 @@ contains
         if (len(nm) > 0) then
           cur_mod = nm
           owner_kind = "program"
+          in_use_block = interface_depth == 0
           call ft_kg_add_node(kg, cur_mod, owner_kind, prov, p)
           full = p == 0
         end if
       else if (index(sl, "use ") == 1 .or. index(sl, "use,") == 1 .or. index(sl, "use::") == 1) then
-        call use_module_name(s, nm)
+        call use_module_name(s, nm, tail)
         if (len(nm) > 0) then
           call ft_kg_add_triple(kg, cur_mod, owner_kind, "uses", nm, "module", prov, full)
+          if (include_imports .and. in_use_block .and. .not. full) call add_imports(kg, cur_mod, nm, tail, prov, full)
         end if
       else if (index(sl, "type ") == 1 .or. index(sl, "type,") == 1 .or. index(sl, "type::") == 1) then
         p_col = index(s, "::")
