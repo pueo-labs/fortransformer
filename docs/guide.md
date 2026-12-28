@@ -192,9 +192,9 @@ lists every option of one, with its default. These rules hold for all of them.
 `run` and `ask` stop with status 2 on these combinations, which used to drop an option without a word.
 
 - `--draft` and `--lookup` take no penalties, `--logit-bias`, `--stop`, `--trace` or `--dump-ops`. `--lookup` is greedy. `--draft` samples with `--temp` alone.
-- `--choices` only scores its labels, so it takes no `--stop`, `--stream`, `--trace`, sampler penalty, draft, KV file or second output mode.
+- `--choices` only scores its labels, so it takes no `--stop`, `--stream`, `--trace`, sampler penalty, draft, `--save-kv` or second output mode. `--load-kv` and `--kv-dir` work with `--choices`, `--json-object`, `--namelist` and `--schema`.
 - `--json-object`, `--namelist` and `--schema` take no `--stop`, `--stream` or repetition penalties.
-- Drafts and typed output start from the full prompt, so they take no `--load-kv` or `--kv-dir`.
+- Drafts (`--draft`, `--lookup`) start from the full prompt, so they take no `--load-kv` or `--kv-dir`.
 - `--draft-k` needs `--draft`.
 - `--json` writes one object, so it takes no `--stream` or `--dump-ops`.
 - `ask --system` needs a model with a chat template.

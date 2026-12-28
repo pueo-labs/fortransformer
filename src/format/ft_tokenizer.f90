@@ -81,6 +81,7 @@ module ft_tokenizer
     integer(int32), allocatable :: ht_slot(:)
     integer(int32), allocatable :: special_ids(:)
     logical :: opens_special(0:255) = .false. ! first bytes of those tokens
+    integer(int64) :: vocab_hash(2) = 0_int64
     type(ft_bpe_merges_t) :: merges
   end type ft_tokenizer_t
 
@@ -160,6 +161,7 @@ contains
     tok%vocab_size = 0_int32
     tok%ht_cap = 0_int64
     tok%byte_to_id = -1_int32
+    tok%vocab_hash = 0_int64
   end subroutine ft_tokenizer_free
 
   !> Load a SentencePiece or Byte-level BPE vocabulary from an inspected GGUF v3 file.
@@ -390,8 +392,55 @@ contains
     call add_eog_token_by_name(tok, "<|end_of_text|>")
     call add_eog_token_by_name(tok, "<end_of_turn>")
 
+    tok%vocab_hash = compute_vocab_hash(tok)
     status = ft_status_ok()
   end subroutine ft_tokenizer_load_gguf
+
+  pure function compute_vocab_hash(tok) result(sig)
+    type(ft_tokenizer_t), intent(in) :: tok
+    integer(int64) :: sig(2)
+    integer(int64), parameter :: BASIS2 = 1469598103_int64
+    integer(int64), parameter :: PRIME2 = 16777639_int64
+    integer(int64) :: h1, h2, i, v, n_pool
+    integer :: k
+
+    h1 = FNV_OFFSET_BASIS
+    h2 = BASIS2
+    call mix_word(h1, h2, merge(1_int64, 0_int64, tok%is_bpe))
+    call mix_word(h1, h2, iand(int(tok%vocab_size, int64), MASK32))
+    call mix_word(h1, h2, int(tok%n_eog, int64))
+    do k = 1, tok%n_eog
+      call mix_word(h1, h2, iand(int(tok%eog_ids(k), int64), MASK32))
+    end do
+    if (allocated(tok%token_types)) then
+      do i = 1_int64, size(tok%token_types, kind=int64)
+        call mix_word(h1, h2, iand(int(tok%token_types(i), int64), MASK32))
+      end do
+    end if
+    if (allocated(tok%offsets)) then
+      do i = 1_int64, size(tok%offsets, kind=int64)
+        call mix_word(h1, h2, iand(tok%offsets(i), MASK32))
+      end do
+    end if
+    if (allocated(tok%pool)) then
+      n_pool = int(len(tok%pool), int64)
+      call mix_word(h1, h2, iand(n_pool, MASK32))
+      do i = 1_int64, n_pool
+        v = int(iachar(tok%pool(i:i)), int64)
+        h1 = iand(ieor(h1, v) * FNV_PRIME, MASK32)
+        h2 = iand(ieor(h2, v) * PRIME2, MASK32)
+      end do
+    end if
+    if (h1 == 0_int64 .and. h2 == 0_int64) h1 = 1_int64
+    sig = [h1, h2]
+  contains
+    pure subroutine mix_word(a, b, w)
+      integer(int64), intent(inout) :: a, b
+      integer(int64), intent(in) :: w
+      a = iand(ieor(a, w) * FNV_PRIME, MASK32)
+      b = iand(ieor(b, w) * PRIME2, MASK32)
+    end subroutine mix_word
+  end function compute_vocab_hash
 
   subroutine add_eog_id(tok, id0)
     type(ft_tokenizer_t), intent(inout) :: tok

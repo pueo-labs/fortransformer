@@ -1061,12 +1061,12 @@ contains
       if (file_exists) call fail_usage("the --save-kv file already exists", "run")
     end if
     if (has_choices .and. (json_obj_mode .or. nml_mode .or. has_draft .or. has_lookup .or. dump_ops .or. &
-                           has_save_kv .or. has_load_kv .or. has_kv_dir .or. len(stop_seq) > 0 .or. stream_mode .or. &
+                           has_save_kv .or. len(stop_seq) > 0 .or. stream_mode .or. &
                            show_trace .or. sampler_uses_history(sp) .or. allocated(sp%bias_ids))) &
-      call fail_usage("--choices scores its labels only. It takes no other output, draft, sampler, stop or KV file option", "run")
-    if ((has_load_kv .or. has_kv_dir) .and. &
-        (has_draft .or. has_lookup .or. json_obj_mode .or. nml_mode .or. allocated(schema_path))) &
-      call fail_usage("drafts and typed output start from the full prompt, so they take no --load-kv or --kv-dir", "run")
+      call fail_usage("--choices scores its labels only. It takes no other output, draft, sampler, stop or --save-kv option", &
+                      "run")
+    if ((has_load_kv .or. has_kv_dir) .and. (has_draft .or. has_lookup)) &
+      call fail_usage("drafts start from the full prompt, so they take no --load-kv or --kv-dir", "run")
     if (stream_mode .and. (json_obj_mode .or. nml_mode .or. allocated(schema_path))) &
       call fail_usage("typed output is checked before it is printed, so it takes no --stream", "run")
     if (has_draft_k .and. .not. has_draft) call fail_usage("--draft-k needs --draft", "run")
@@ -1248,21 +1248,31 @@ contains
             exit
           end if
         end do
-        call ft_generate_choices_constrained(model, kv, ws, prompt_ids, ch_list, cres, st, &
-                                             use_opt=use_opt, use_par=use_par, deterministic=det_mode)
+        call ft_generate_choices_constrained(model, kv, ws, delta_ids, ch_list, cres, st, &
+                                             use_opt=use_opt, use_par=use_par, deterministic=det_mode, &
+                                             start_pos0=start_p0)
         if (.not. ft_is_ok(st)) then
+          deallocate (ch_list, delta_ids)
           call ft_workspace_free(ws); call ft_kv_cache_free(kv)
           call ft_model_free(model); call fail_status(st)
         end if
+        if (has_kv_dir .and. size(prompt_ids) - 1 > start_p0 .and. kv%n_used >= size(prompt_ids) - 1) then
+          call ft_kv_radix_save(kv_dir_path, kv, kv_sha, prompt_ids, size(prompt_ids) - 1, st)
+          if (.not. ft_is_ok(st)) then
+            write (error_unit, '(a,a)') "warning: radix KV cache save failed: ", st%message
+          end if
+        end if
         if (json_mode) then
-          write (output_unit, '(a,a,a,a,a,a,a)') '{"choice":"', ft_json_escape(cres%chosen_text), &
+          write (output_unit, '(a,a,a,a,a,a,a,i0,a)') '{"choice":"', ft_json_escape(cres%chosen_text), &
             '","prob":', ft_json_real64(cres%chosen_prob), &
-            ',"entropy_bits":', ft_json_real64(cres%entropy_bits), '}'
+            ',"entropy_bits":', ft_json_real64(cres%entropy_bits), &
+            ',"cached_tokens":', start_p0, '}'
         else
           write (output_unit, '(a)') cres%chosen_text
           if (.not. plain_mode) then
-            write (output_unit, '(a,f6.2,a,f6.3,a)') "  constrained    prob=", &
-              cres%chosen_prob * 100.0_real64, "%   H=", cres%entropy_bits, " bits"
+            write (output_unit, '(a,f6.2,a,f6.3,a,i0,a,i0,a)') "  constrained    prob=", &
+              cres%chosen_prob * 100.0_real64, "%   H=", cres%entropy_bits, &
+              " bits   prompt=", size(prompt_ids), " (cached=", start_p0, ")"
             do k_c = 1, cres%n_choices
               write (output_unit, '(4x,a24,2x,f6.2,a)') ch_list(k_c)(1:24), &
                 cres%choice_probs(k_c) * 100.0_real64, "%"
@@ -1272,25 +1282,29 @@ contains
         end if
         deallocate (ch_list)
       end block
+      deallocate (delta_ids)
       call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(model)
       return
     else if (allocated(schema_path)) then
-      call ft_generate_schema_constrained(model, kv, ws, prompt_ids, max_new, sp, rng, schema, &
+      call ft_generate_schema_constrained(model, kv, ws, delta_ids, max_new, sp, rng, schema, &
                                           gen_ids, constrained_json, st, &
                                           use_opt=use_opt, use_par=use_par, &
-                                          deterministic=det_mode, gen_stats=gstats)
+                                          deterministic=det_mode, gen_stats=gstats, &
+                                          start_pos0=start_p0)
       call show_partial(constrained_json, st)
     else if (json_obj_mode) then
-      call ft_generate_json_constrained(model, kv, ws, prompt_ids, max_new, sp, rng, &
+      call ft_generate_json_constrained(model, kv, ws, delta_ids, max_new, sp, rng, &
                                         gen_ids, constrained_json, st, &
                                         use_opt=use_opt, use_par=use_par, &
-                                        deterministic=det_mode, gen_stats=gstats)
+                                        deterministic=det_mode, gen_stats=gstats, &
+                                        start_pos0=start_p0)
       call show_partial(constrained_json, st)
     else if (nml_mode) then
-      call ft_generate_namelist_constrained(model, kv, ws, prompt_ids, max_new, sp, rng, &
+      call ft_generate_namelist_constrained(model, kv, ws, delta_ids, max_new, sp, rng, &
                                             gen_ids, constrained_json, st, &
                                             use_opt=use_opt, use_par=use_par, &
-                                            deterministic=det_mode, gen_stats=gstats)
+                                            deterministic=det_mode, gen_stats=gstats, &
+                                            start_pos0=start_p0)
       call show_partial(constrained_json, st)
     else if (has_lookup) then
       did_stream = (stream_mode .or. (.not. plain_mode .and. .not. json_mode))

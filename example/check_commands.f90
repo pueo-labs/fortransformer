@@ -12,9 +12,9 @@ program check_commands
   implicit none
   character(len=*), parameter :: LF = new_line("a"), Q = '"'
   character(len=*), parameter :: M = " cmd-model.gguf ", C = " cmd-chat.gguf "
-  character(len=*), parameter :: FILES(13) = [character(len=16) :: "cmd-model.gguf", "cmd-chat.gguf", &
+  character(len=*), parameter :: FILES(14) = [character(len=16) :: "cmd-model.gguf", "cmd-chat.gguf", &
     "cmd-text.txt", "cmd-suite.tsv", "cmd-schema.json", "cmd-list.json", "cmd-code.f90", "cmd-receipt.txt", &
-    "cmd-trace.md", "cmd-in.txt", "cmd-out.txt", "cmd-err.txt", "cmd-file.sig"]
+    "cmd-trace.md", "cmd-in.txt", "cmd-out.txt", "cmd-err.txt", "cmd-file.sig", "cmd-prefix.ftkv"]
   character(len=:), allocatable :: program_path, covered, key, first
   type(ft_status_t) :: st
   logical :: windows
@@ -56,6 +56,9 @@ program check_commands
   call check("ask"//M, 2, "needs a prompt")
   call check("chat --plain --chat chatml -n 2"//C, 0, "", input="hello"//LF//"/quit"//LF)
   call check("run --plain -n 3"//M//"he", 0, "")
+  call check("run --plain -n 2 --save-kv cmd-prefix.ftkv"//M//Q//"hello world"//Q, 0, "")
+  call check("run --json --load-kv cmd-prefix.ftkv --choices on,off"//M//Q//"hello world"//Q, 0, '"cached_tokens":2')
+  call check("run --json --load-kv cmd-prefix.ftkv --schema cmd-schema.json"//M//Q//"hello world"//Q, 0, '"cached_tokens":2')
   call check("run --json -n 3 --receipt cmd-receipt.txt"//M//"he", 0, '"')
   call check("replay"//M//"cmd-receipt.txt", 0, "same bits")
   call check("replay --ref"//M//"cmd-receipt.txt", 0, "all 3 steps match")
