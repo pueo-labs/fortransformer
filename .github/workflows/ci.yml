@@ -364,6 +364,44 @@ jobs:
           grep -q 'rope setting' other.log
           "${run[@]}" --save-kv cold.ftkv "$model" he
           cmp shorter.ftkv cold.ftkv
+          # Cached-prefix reuse works with --choices, --json-object, --namelist and --schema.
+          mkdir -p kv-typed
+          printf '%s\n' '{"type":"object","properties":{"state":{"type":"string","enum":["on","off"]}},"required":["state"]}' > state.json
+          "$bin" run --json --choices on,off "$model" "hello world" > cold-choice.json
+          "$bin" run --json --load-kv prefix.ftkv --choices on,off "$model" "hello world" > warm-choice.json
+          grep -q '"cached_tokens":0' cold-choice.json
+          grep -q '"cached_tokens":2' warm-choice.json
+          cmp <(sed 's/,"cached_tokens":[0-9]*//' cold-choice.json) <(sed 's/,"cached_tokens":[0-9]*//' warm-choice.json)
+          "$bin" run --json --kv-dir kv-typed --choices on,off "$model" "hello world" > dir-choice-1.json
+          "$bin" run --json --kv-dir kv-typed --choices on,off "$model" "hello world" > dir-choice-2.json
+          grep -q '"cached_tokens":0' dir-choice-1.json
+          grep -q '"cached_tokens":2' dir-choice-2.json
+          cmp <(sed 's/,"cached_tokens":[0-9]*//' cold-choice.json) <(sed 's/,"cached_tokens":[0-9]*//' dir-choice-2.json)
+          "$bin" run --json --schema state.json "$model" "hello world" > cold-schema.json
+          "$bin" run --json --load-kv prefix.ftkv --schema state.json "$model" "hello world" > warm-schema.json
+          grep -q '"cached_tokens":2,' warm-schema.json
+          cmp <(sed 's/,"cached_tokens":[0-9]*//; s/,"ttft_ms.*//' cold-schema.json) \
+              <(sed 's/,"cached_tokens":[0-9]*//; s/,"ttft_ms.*//' warm-schema.json)
+          "$bin" run --json --kv-dir kv-typed --schema state.json "$model" "hello world" > dir-schema.json
+          grep -q '"cached_tokens":2,' dir-schema.json
+          cmp <(sed 's/,"cached_tokens":[0-9]*//; s/,"ttft_ms.*//' cold-schema.json) \
+              <(sed 's/,"cached_tokens":[0-9]*//; s/,"ttft_ms.*//' dir-schema.json)
+          "$bin" run --json --max-tokens 24 --json-object "$model" "hello world" > cold-jobj.json || true
+          "$bin" run --json --max-tokens 24 --load-kv prefix.ftkv --json-object "$model" "hello world" > warm-jobj.json || true
+          if [ -s cold-jobj.json ]; then
+            grep -q '"cached_tokens":2,' warm-jobj.json
+            cmp <(sed 's/,"cached_tokens":[0-9]*//; s/,"ttft_ms.*//' cold-jobj.json) \
+                <(sed 's/,"cached_tokens":[0-9]*//; s/,"ttft_ms.*//' warm-jobj.json)
+          fi
+          "$bin" run --json --namelist --schema state.json "$model" "hello world" > cold-nml.json
+          "$bin" run --json --load-kv prefix.ftkv --namelist --schema state.json "$model" "hello world" > warm-nml.json
+          grep -q '"cached_tokens":2,' warm-nml.json
+          cmp <(sed 's/,"cached_tokens":[0-9]*//; s/,"ttft_ms.*//' cold-nml.json) \
+              <(sed 's/,"cached_tokens":[0-9]*//; s/,"ttft_ms.*//' warm-nml.json)
+          if "$bin" run --yarn-scale 4 --load-kv prefix.ftkv --choices on,off "$model" "hello world" 2> bad-choice.log; then exit 1; fi
+          grep -q 'rope setting' bad-choice.log
+          if "$bin" run --yarn-scale 4 --load-kv prefix.ftkv --schema state.json "$model" "hello world" 2> bad-schema.log; then exit 1; fi
+          grep -q 'rope setting' bad-schema.log
           printf 'preserve\n' > keep.md
           printf '/save keep.md\n%-2049s\n/save next.md\n/quit\n' '/save blocked.md' |
             "$bin" chat --plain --chat chatml "$model" > chat.log 2>&1

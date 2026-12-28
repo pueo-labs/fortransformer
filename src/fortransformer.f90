@@ -79,7 +79,7 @@ module fortransformer
                          ft_kv_cache_mark, ft_kv_cache_rewind, ft_kv_cache_bytes, ft_kv_cache_save, ft_kv_cache_load, &
                          ft_kv_radix_key, ft_kv_radix_save, ft_kv_radix_load_longest
   use ft_model, only: ft_hparams_t, ft_weight_2d_t, ft_layer_t, ft_model_t, &
-                      ft_workspace_t, ft_model_load, ft_model_load_f32, &
+                      ft_workspace_t, ft_token_table_t, ft_model_load, ft_model_load_f32, &
                       ft_model_free, ft_workspace_init, ft_workspace_free, ft_workspace_bytes, &
                       ft_model_cache_init, ft_model_cache_bytes
   use ft_memory, only: ft_memory_plan_t, ft_memory_plan, ft_prefill_bytes
@@ -243,7 +243,7 @@ module fortransformer
             ft_kv_cache_mark, ft_kv_cache_rewind, ft_kv_cache_bytes, ft_kv_cache_save, ft_kv_cache_load, &
             ft_kv_radix_key, ft_kv_radix_save, ft_kv_radix_load_longest
   public :: ft_hparams_t, ft_weight_2d_t, ft_layer_t, ft_model_t, ft_workspace_t, &
-            ft_model_load, ft_model_load_f32, ft_model_free, ft_workspace_init, &
+            ft_token_table_t, ft_model_load, ft_model_load_f32, ft_model_free, ft_workspace_init, &
             ft_workspace_free
   public :: ft_token_trace_t, ft_gen_stats_t, ft_token_cb_iface, &
             ft_forward_token_ref, ft_forward_batch_logits, &

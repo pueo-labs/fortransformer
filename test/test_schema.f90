@@ -4,11 +4,15 @@
 program test_schema
   use fortransformer
   use ft_utf8, only: ft_utf8_next, ft_utf8_decode_strict
-  use ft_fixture_gen, only: ft_gen_synthetic_moe_gguf
+  use ft_fixture_gen, only: ft_gen_synthetic_moe_gguf, ft_gen_synthetic_llama_f32_gguf, &
+                            ft_gen_synthetic_qwen35_gguf
   use ft_gguf, only: GGML_TYPE_F32
   implicit none
   character(len=*), parameter :: Q = '"', BS = achar(92), LF = achar(10)
-  character(len=*), parameter :: gguf = "test_schema.tmp.gguf", nml = "test_schema.tmp.nml"
+  character(len=*), parameter :: gguf = "test_schema.tmp.gguf", nml = "test_schema.tmp.nml", &
+                                 gguf_llama = "test_schema_llama.tmp.gguf", &
+                                 gguf_q35 = "test_schema_q35.tmp.gguf", &
+                                 kv_snap = "test_schema_kv.tmp"
   type :: line_t
     character(len=:), allocatable :: s
   end type line_t
@@ -29,8 +33,12 @@ program test_schema
   call refusals()
   call random_outputs_parse()
   call model_runs()
+  call cached_prefix_and_table()
   call wipe(gguf)
   call wipe(nml)
+  call wipe(gguf_llama)
+  call wipe(gguf_q35)
+  call wipe(kv_snap)
   if (failed > 0) error stop 1
   print '(a)', "schema checks passed"
 
@@ -1208,5 +1216,293 @@ contains
     call ft_kv_cache_free(kv)
     call ft_model_free(model)
   end subroutine model_runs
+
+  pure logical function same_f32(a, b)
+    real(real32), intent(in) :: a(:), b(:)
+    same_f32 = size(a) == size(b)
+    if (same_f32) same_f32 = all(transfer(a, [0_int32]) == transfer(b, [0_int32]))
+  end function same_f32
+
+  pure logical function same_f64(a, b)
+    real(real64), intent(in) :: a, b
+    same_f64 = (transfer(a, 0_int64) == transfer(b, 0_int64))
+  end function same_f64
+
+  !> Verify bit-exact cached-prefix parity for choices, JSON, namelist and
+  !> schema across ref/opt/par and F32/F16/Q8_0 caches (plus linear attention),
+  !> workspace token-table reuse/invalidation, and invalid start_pos0 refusals.
+  subroutine cached_prefix_and_table()
+    integer(int32), parameter :: kv_kinds(3) = [FT_KV_F32, FT_KV_F16, FT_KV_Q8_0]
+    character(len=*), parameter :: sch_text = '{"type":"object","properties":{' // &
+      '"state":{"type":"string","enum":["on","off"]},"n":{"type":"integer","minimum":1,"maximum":9}}}'
+    character(len=16), parameter :: ch(4) = [character(len=16) :: "yes", "no", "hello world", "he said"]
+    type(ft_model_t), allocatable :: model, model2
+    type(ft_kv_cache_t), allocatable :: kv_full, kv_pre, kv_res
+    type(ft_workspace_t), allocatable :: ws_full, ws_res
+    type(ft_schema_t) :: sch_json, sch_nml
+    type(ft_sampler_params_t) :: sp
+    type(ft_rng_t) :: rng_full, rng_res
+    type(ft_choice_result_t) :: cf, cr
+    type(ft_gen_stats_t) :: sf, sr
+    type(ft_status_t) :: st, st_f, st_r
+    integer(int32), allocatable :: prompt(:), loaded(:), id_f(:), id_r(:)
+    character(len=:), allocatable :: out_f, out_r
+    character(len=64) :: id64, bad_id64, rkey
+    integer :: ki, mode, cut, target, matched, saved_mark
+    logical :: opt, par
+
+    call compile(sch_text, sch_json, .false.)
+    call compile(sch_text, sch_nml, .true.)
+    id64 = repeat("c", 64)
+    bad_id64 = repeat("d", 64)
+    sp = ft_sampler_default()
+    sp%temperature = 0.0_real32
+
+    allocate (model, model2, kv_full, kv_pre, kv_res, ws_full, ws_res)
+    call ft_gen_synthetic_llama_f32_gguf(gguf_llama, 2, 32, 4, 2, 64, 128, .true., .false., st)
+    call check(ft_is_ok(st), "llama fixture for cached prefix")
+    call ft_model_load(gguf_llama, model, st)
+    call check(ft_is_ok(st), "load llama fixture")
+    if (.not. ft_is_ok(st)) return
+
+    call ft_tokenizer_encode(model%tok, "he said hello world he said hello world", .true., .false., prompt, st)
+    call check(ft_is_ok(st) .and. size(prompt) >= 8, "encode llama prompt")
+    cut = size(prompt) / 2
+    call ft_workspace_init(ws_full, model%hp, st, 128)
+    call ft_workspace_init(ws_res, model%hp, st, 128)
+    call check(.not. allocated(ws_res%token_table), "token table starts unallocated")
+
+    do ki = 1, size(kv_kinds)
+      call ft_model_cache_init(model, kv_full, 128, st, kv_kinds(ki))
+      call ft_model_cache_init(model, kv_pre, 128, st, kv_kinds(ki))
+      call ft_model_cache_init(model, kv_res, 128, st, kv_kinds(ki))
+      call check(ft_is_ok(st), "init caches")
+
+      do mode = 1, 3
+        opt = (mode == 2)
+        par = (mode == 3)
+
+        ! Prepare saved prefix snapshot once per (kv_kind, mode)
+        call ft_kv_cache_reset(kv_pre)
+        call ft_prefill_ref(model, kv_pre, ws_res, prompt(1:cut), st, use_opt=opt, use_par=par)
+        call check(ft_is_ok(st), "prefill prefix")
+        call ft_kv_cache_save(kv_snap, kv_pre, id64, prompt(1:cut), st, replace=.true.)
+        call check(ft_is_ok(st), "save prefix snapshot")
+
+        ! 1. Choices: bit-identical across ref/opt/par and F32/F16/Q8_0
+        call ft_kv_cache_reset(kv_full)
+        call ft_generate_choices_constrained(model, kv_full, ws_full, prompt, ch, cf, st_f, &
+                                             use_opt=opt, use_par=par)
+        call ft_kv_cache_load(kv_snap, kv_res, id64, loaded, st)
+        call check(ft_is_ok(st) .and. size(loaded) == cut .and. all(loaded == prompt(1:cut)), &
+                   "load prefix for choices")
+        call ft_generate_choices_constrained(model, kv_res, ws_res, prompt(cut + 1:), ch, cr, st_r, &
+                                             use_opt=opt, use_par=par, start_pos0=cut)
+        call check(ft_is_ok(st_f) .and. ft_is_ok(st_r), "choices ok")
+        call check(cr%chosen_idx == cf%chosen_idx .and. cr%chosen_text == cf%chosen_text, "choices winner matches")
+        call check(same_f64(cr%chosen_prob, cf%chosen_prob) .and. same_f64(cr%entropy_bits, cf%entropy_bits), &
+                   "choices prob and entropy bit-identical")
+        call check(all(transfer(cr%choice_probs, [0_int64]) == transfer(cf%choice_probs, [0_int64])), &
+                   "all choice probabilities bit-identical")
+        call check(kv_res%n_used == size(prompt), "choices rewinds cache to prompt end")
+
+        ! 2. Schema (JSON and Namelist): bit-identical outputs and logits
+        do target = 0, 1
+          call ft_kv_cache_reset(kv_full)
+          call ft_rng_seed(rng_full, 11_int64)
+          call ft_kv_cache_load(kv_snap, kv_res, id64, loaded, st)
+          call ft_rng_seed(rng_res, 11_int64)
+          if (target == 0) then
+            call ft_generate_schema_constrained(model, kv_full, ws_full, prompt, 40, sp, rng_full, &
+                                                sch_json, id_f, out_f, st_f, use_opt=opt, use_par=par, gen_stats=sf)
+            call ft_generate_schema_constrained(model, kv_res, ws_res, prompt(cut + 1:), 40, sp, rng_res, &
+                                                sch_json, id_r, out_r, st_r, use_opt=opt, use_par=par, &
+                                                gen_stats=sr, start_pos0=cut)
+          else
+            call ft_generate_schema_constrained(model, kv_full, ws_full, prompt, 40, sp, rng_full, &
+                                                sch_nml, id_f, out_f, st_f, use_opt=opt, use_par=par, gen_stats=sf)
+            call ft_generate_schema_constrained(model, kv_res, ws_res, prompt(cut + 1:), 40, sp, rng_res, &
+                                                sch_nml, id_r, out_r, st_r, use_opt=opt, use_par=par, &
+                                                gen_stats=sr, start_pos0=cut)
+          end if
+          call check(ft_is_ok(st_f) .and. ft_is_ok(st_r), "schema cached ok")
+          call check(size(id_r) == size(id_f) .and. all(id_r == id_f) .and. out_r == out_f, &
+                     "schema cached tokens and text match")
+          call check(same_f32(ws_res%logits, ws_full%logits), "schema cached logits bit-identical")
+          call check(sr%n_cached == cut .and. sr%n_prompt == size(prompt) - cut .and. sf%n_cached == 0, &
+                     "schema cached_tokens stat")
+        end do
+
+        ! 3. JSON object: bit-identical tokens, text and logits
+        call ft_kv_cache_reset(kv_full)
+        call ft_rng_seed(rng_full, 17_int64)
+        call ft_generate_json_constrained(model, kv_full, ws_full, prompt, 24, sp, rng_full, &
+                                          id_f, out_f, st_f, use_opt=opt, use_par=par, gen_stats=sf)
+        call ft_kv_cache_load(kv_snap, kv_res, id64, loaded, st)
+        call ft_rng_seed(rng_res, 17_int64)
+        call ft_generate_json_constrained(model, kv_res, ws_res, prompt(cut + 1:), 24, sp, rng_res, &
+                                          id_r, out_r, st_r, use_opt=opt, use_par=par, gen_stats=sr, start_pos0=cut)
+        call check(st_r%code == st_f%code .and. size(id_r) == size(id_f) .and. all(id_r == id_f) .and. &
+                   out_r == out_f, "json cached matches full prompt")
+        call check(same_f32(ws_res%logits, ws_full%logits), "json cached logits bit-identical")
+        call check(sr%n_cached == cut, "json cached_tokens stat")
+
+        ! 4. Namelist: bit-identical tokens, text and logits
+        call ft_kv_cache_reset(kv_full)
+        call ft_rng_seed(rng_full, 23_int64)
+        call ft_generate_namelist_constrained(model, kv_full, ws_full, prompt, 24, sp, rng_full, &
+                                              id_f, out_f, st_f, use_opt=opt, use_par=par, gen_stats=sf)
+        call ft_kv_cache_load(kv_snap, kv_res, id64, loaded, st)
+        call ft_rng_seed(rng_res, 23_int64)
+        call ft_generate_namelist_constrained(model, kv_res, ws_res, prompt(cut + 1:), 24, sp, rng_res, &
+                                              id_r, out_r, st_r, use_opt=opt, use_par=par, gen_stats=sr, start_pos0=cut)
+        call check(st_r%code == st_f%code .and. size(id_r) == size(id_f) .and. all(id_r == id_f) .and. &
+                   out_r == out_f, "namelist cached matches full prompt")
+        call check(same_f32(ws_res%logits, ws_full%logits), "namelist cached logits bit-identical")
+        call check(sr%n_cached == cut, "namelist cached_tokens stat")
+      end do
+    end do
+
+    ! Token table was built once across all 36 masked calls on ws_res!
+    call check(allocated(ws_res%token_table), "ws_res token table allocated")
+    if (allocated(ws_res%token_table)) call check(ws_res%token_table%builds == 1, &
+                                                  "token table reused across repeated masked calls")
+    call check(allocated(ws_full%token_table), "ws_full token table allocated")
+    if (allocated(ws_full%token_table)) call check(ws_full%token_table%builds == 1, &
+                                                   "token table reused on ws_full")
+
+    ! Changing tokenizer fingerprint triggers a clean rebuild once, then reuses again.
+    model2 = model
+    model2%tok%vocab_hash(1) = model%tok%vocab_hash(1) + 1_int64
+    call ft_kv_cache_reset(kv_full)
+    call ft_rng_seed(rng_res, 11_int64)
+    call ft_generate_schema_constrained(model2, kv_full, ws_res, prompt, 40, sp, rng_res, &
+                                        sch_json, id_r, out_r, st_r)
+    call check(ft_is_ok(st_r) .and. allocated(ws_res%token_table), "schema ok after vocab change")
+    if (allocated(ws_res%token_table)) call check(ws_res%token_table%builds == 2, &
+                                                  "token table rebuilds on vocab change")
+    call ft_kv_cache_reset(kv_full)
+    call ft_rng_seed(rng_res, 11_int64)
+    call ft_generate_schema_constrained(model2, kv_full, ws_res, prompt, 40, sp, rng_res, &
+                                        sch_json, id_r, out_r, st_r)
+    call check(ft_is_ok(st_r) .and. allocated(ws_res%token_table), "schema ok after rebuild")
+    if (allocated(ws_res%token_table)) call check(ws_res%token_table%builds == 2, &
+                                                  "rebuilt token table reused")
+
+    ! Invalid start_pos0 and mismatched snapshot refusals.
+    call ft_kv_cache_load(kv_snap, kv_res, bad_id64, loaded, st)
+    call check(st%code == FT_ERR_FORMAT, "mismatched KV digest refused")
+    call ft_kv_cache_load(kv_snap, kv_res, id64, loaded, st)
+    call ft_generate_choices_constrained(model, kv_res, ws_res, prompt(1:2), ch, cr, st, start_pos0=-1)
+    call check(st%code == FT_ERR_INVALID_ARG, "choices refuses negative start_pos0")
+    call ft_generate_choices_constrained(model, kv_res, ws_res, prompt(1:2), ch, cr, st, start_pos0=cut + 1)
+    call check(st%code == FT_ERR_INVALID_ARG, "choices refuses start_pos0 past cache")
+    call ft_generate_choices_constrained(model, kv_res, ws_res, prompt, ch, cr, st, start_pos0=125)
+    call check(.not. ft_is_ok(st), "choices refuses prompt exceeding context")
+    call ft_generate_schema_constrained(model, kv_res, ws_res, prompt(1:2), 10, sp, rng_res, &
+                                        sch_json, id_r, out_r, st, start_pos0=-1)
+    call check(st%code == FT_ERR_INVALID_ARG, "schema refuses negative start_pos0")
+    call ft_generate_schema_constrained(model, kv_res, ws_res, prompt(1:2), 10, sp, rng_res, &
+                                        sch_json, id_r, out_r, st, start_pos0=cut + 1)
+    call check(st%code == FT_ERR_INVALID_ARG, "schema refuses start_pos0 past cache")
+    call ft_generate_schema_constrained(model, kv_res, ws_res, prompt(cut + 1:), 128, sp, rng_res, &
+                                        sch_json, id_r, out_r, st, start_pos0=cut)
+    call check(st%code == FT_ERR_LIMIT, "schema refuses start_pos0 + prompt + max_new > ctx")
+
+    call ft_workspace_free(ws_res)
+    call check(.not. allocated(ws_res%token_table), "workspace free clears token table")
+    call ft_workspace_free(ws_full)
+    call ft_kv_cache_free(kv_full)
+    call ft_kv_cache_free(kv_pre)
+    call ft_kv_cache_free(kv_res)
+    call ft_model_free(model)
+
+    ! Linear-attention (qwen35) cached-prefix parity via snapshot and radix cache.
+    call ft_gen_synthetic_qwen35_gguf(gguf_q35, 4, 4, 8, 160, st)
+    call check(ft_is_ok(st), "qwen35 fixture")
+    call ft_model_load(gguf_q35, model, st)
+    call check(ft_is_ok(st), "load qwen35 fixture")
+    if (.not. ft_is_ok(st)) return
+
+    deallocate (prompt)
+    allocate (prompt(80))
+    prompt = [(int(modulo(29 * ki + 5, model%hp%n_vocab), int32), ki=1, 80)]
+    cut = 64
+    call ft_workspace_init(ws_full, model%hp, st, 160)
+    call ft_workspace_init(ws_res, model%hp, st, 160)
+
+    do ki = 1, 2
+      call ft_model_cache_init(model, kv_full, 160, st, kv_kinds(ki))
+      call ft_model_cache_init(model, kv_pre, 160, st, kv_kinds(ki))
+      call ft_model_cache_init(model, kv_res, 160, st, kv_kinds(ki))
+
+      call ft_prefill_ref(model, kv_pre, ws_res, prompt(1:cut), st, use_par=.true.)
+      call ft_kv_cache_save(kv_snap, kv_pre, id64, prompt(1:cut), st, replace=.true.)
+      call check(ft_is_ok(st), "save qwen35 prefix")
+
+      ! Choices from restored linear-attention state (preserves prefill mark for radix save!)
+      call ft_kv_cache_reset(kv_full)
+      call ft_generate_choices_constrained(model, kv_full, ws_full, prompt, ch, cf, st_f, use_par=.true.)
+      call ft_kv_cache_load(kv_snap, kv_res, id64, loaded, st)
+      call ft_generate_choices_constrained(model, kv_res, ws_res, prompt(cut + 1:), ch, cr, st_r, &
+                                           use_par=.true., start_pos0=cut)
+      call check(ft_is_ok(st_f) .and. ft_is_ok(st_r), "qwen35 choices ok")
+      call check(cr%chosen_idx == cf%chosen_idx .and. same_f64(cr%chosen_prob, cf%chosen_prob) .and. &
+                 same_f64(cr%entropy_bits, cf%entropy_bits), "qwen35 choices bit-identical")
+      call check(kv_res%n_used == 80 .and. kv_res%n_seen == 80, "qwen35 choices restores prompt end")
+
+      ! Save radix entry after choices on full prompt and reload it into kv_res
+      if (ki == 1) then
+        saved_mark = kv_full%n_marked
+        call check(saved_mark > 0 .and. saved_mark < 79, "qwen35 choices preserved prefill mark")
+        call ft_kv_radix_key(id64, kv_full%kv_type, prompt, saved_mark, rkey)
+        call wipe(rkey(1:32) // ".ftkv")
+        call ft_kv_radix_save(".", kv_full, id64, prompt, 79, st)
+        call check(ft_is_ok(st), "qwen35 radix save after choices")
+        call ft_kv_cache_reset(kv_res)
+        call ft_kv_radix_load_longest(".", kv_res, id64, prompt(1:79), matched, st)
+        call check(ft_is_ok(st) .and. matched == saved_mark, "qwen35 radix load after choices")
+        call ft_generate_choices_constrained(model, kv_res, ws_res, prompt(matched + 1:), ch, cr, st_r, &
+                                             use_par=.true., start_pos0=matched)
+        call check(ft_is_ok(st_r) .and. cr%chosen_idx == cf%chosen_idx .and. &
+                   same_f64(cr%chosen_prob, cf%chosen_prob), "qwen35 radix choices bit-identical")
+        call wipe(rkey(1:32) // ".ftkv")
+      end if
+
+      ! Schema and JSON from restored linear-attention state
+      call ft_kv_cache_reset(kv_full)
+      call ft_rng_seed(rng_full, 31_int64)
+      call ft_generate_schema_constrained(model, kv_full, ws_full, prompt, 40, sp, rng_full, &
+                                          sch_json, id_f, out_f, st_f, use_par=.true., gen_stats=sf)
+      call ft_kv_cache_load(kv_snap, kv_res, id64, loaded, st)
+      call ft_rng_seed(rng_res, 31_int64)
+      call ft_generate_schema_constrained(model, kv_res, ws_res, prompt(cut + 1:), 40, sp, rng_res, &
+                                          sch_json, id_r, out_r, st_r, use_par=.true., gen_stats=sr, start_pos0=cut)
+      call check(ft_is_ok(st_f) .and. ft_is_ok(st_r), "qwen35 schema ok")
+      call check(size(id_r) == size(id_f) .and. all(id_r == id_f) .and. out_r == out_f, &
+                 "qwen35 schema cached matches")
+      call check(same_f32(ws_res%logits, ws_full%logits) .and. sr%n_cached == cut, &
+                 "qwen35 schema cached logits bit-identical")
+
+      call ft_kv_cache_reset(kv_full)
+      call ft_rng_seed(rng_full, 37_int64)
+      call ft_generate_json_constrained(model, kv_full, ws_full, prompt, 24, sp, rng_full, &
+                                        id_f, out_f, st_f, use_par=.true., gen_stats=sf)
+      call ft_kv_cache_load(kv_snap, kv_res, id64, loaded, st)
+      call ft_rng_seed(rng_res, 37_int64)
+      call ft_generate_json_constrained(model, kv_res, ws_res, prompt(cut + 1:), 24, sp, rng_res, &
+                                        id_r, out_r, st_r, use_par=.true., gen_stats=sr, start_pos0=cut)
+      call check(st_r%code == st_f%code .and. size(id_r) == size(id_f) .and. all(id_r == id_f) .and. &
+                 out_r == out_f .and. same_f32(ws_res%logits, ws_full%logits), &
+                 "qwen35 json cached bit-identical")
+    end do
+
+    call ft_workspace_free(ws_full)
+    call ft_workspace_free(ws_res)
+    call ft_kv_cache_free(kv_full)
+    call ft_kv_cache_free(kv_pre)
+    call ft_kv_cache_free(kv_res)
+    call ft_model_free(model)
+  end subroutine cached_prefix_and_table
 
 end program test_schema

@@ -35,7 +35,7 @@ module ft_model
   implicit none
   private
 
-  public :: ft_hparams_t, ft_weight_2d_t, ft_layer_t, ft_model_t, ft_workspace_t
+  public :: ft_hparams_t, ft_weight_2d_t, ft_layer_t, ft_model_t, ft_workspace_t, ft_token_table_t
   public :: ft_model_load, ft_model_load_f32, ft_model_free, &
             ft_workspace_init, ft_workspace_free, ft_workspace_bytes, ft_model_cache_init, ft_model_cache_bytes
 
@@ -142,6 +142,17 @@ module ft_model
     type(ft_layer_t), allocatable :: layers(:)
   end type ft_model_t
 
+  !> Cached table of decoded token bytes for masked generation. Built once per
+  !> workspace and model vocabulary so repeated constrained requests skip it.
+  type :: ft_token_table_t
+    integer :: n_vocab = 0
+    integer(int32) :: vocab_size = 0_int32
+    integer(int64) :: vocab_hash(2) = 0_int64
+    integer :: builds = 0
+    integer, allocatable :: first(:)   !! token t covers first(t) to first(t+1)-1
+    character(len=:), allocatable :: pool
+  end type ft_token_table_t
+
   type :: ft_workspace_t
     logical :: initialized = .false.
     integer :: n_embd = 0
@@ -185,6 +196,7 @@ module ft_model
     integer(int32), allocatable :: moe_x_qk_bs(:)
     type(ft_expert_cache_t) :: experts          ! used only with experts on demand
     type(ft_delta_work_t) :: delta              ! used only by linear attention layers
+    type(ft_token_table_t), allocatable :: token_table ! cached token bytes for constrained output
   end type ft_workspace_t
 
 contains
@@ -1263,6 +1275,7 @@ contains
     if (allocated(ws%gate)) deallocate (ws%gate)
     if (allocated(ws%att_out)) deallocate (ws%att_out)
     ws%delta = ft_delta_work_t()
+    if (allocated(ws%token_table)) deallocate (ws%token_table)
     if (allocated(ws%hb)) deallocate (ws%hb)
     if (allocated(ws%hb2)) deallocate (ws%hb2)
     if (allocated(ws%hb_out)) deallocate (ws%hb_out)

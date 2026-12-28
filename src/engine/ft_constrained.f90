@@ -11,8 +11,8 @@ module ft_constrained
   use ft_kinds, only: int32, int64, real32, real64
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
                        FT_ERR_INVALID_ARG, FT_ERR_FORMAT, FT_ERR_LIMIT
-  use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_mark, ft_kv_cache_rewind
-  use ft_model, only: ft_model_t, ft_workspace_t
+  use ft_kv_cache, only: ft_kv_cache_t, ft_recurrent_t, ft_kv_cache_mark, ft_kv_cache_rewind
+  use ft_model, only: ft_model_t, ft_workspace_t, ft_token_table_t
   use ft_forward, only: ft_gen_stats_t, ft_prefill_ref, ft_forward_token_ref
   use ft_sampler, only: ft_sampler_params_t, ft_sample_next_token
   use ft_rng, only: ft_rng_t
@@ -80,12 +80,6 @@ module ft_constrained
     type(ft_nml_fsm_t) :: nml
     type(ft_schema_state_t) :: schema
   end type rule_t
-
-  !> The bytes each token writes. Tokens that never may appear are empty.
-  type :: token_table_t
-    integer, allocatable :: first(:)   !! token t covers first(t) to first(t+1)-1
-    character(len=:), allocatable :: pool
-  end type token_table_t
 
   type :: ft_choice_result_t
     integer :: chosen_idx = 0
@@ -342,8 +336,9 @@ contains
   !> Evaluates exact joint sequence log-probabilities for every choice in
   !> choices(1:n_choices) and selects the highest-probability valid choice
   !> (guaranteed 100% valid enum output with full probability & entropy metrics).
+  !> When start_pos0 > 0, prompt_ids holds the suffix starting at that cached position.
   subroutine ft_generate_choices_constrained(model, kv, ws, prompt_ids, choices, &
-                                             res, status, use_opt, use_par, deterministic)
+                                             res, status, use_opt, use_par, deterministic, start_pos0)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
@@ -352,27 +347,67 @@ contains
     type(ft_choice_result_t), intent(out) :: res
     type(ft_status_t), intent(out) :: status
     logical, intent(in), optional :: use_opt, use_par, deterministic
-    integer :: nc, c, n_p, t, n_c, best_c, v_sz, kept
+    integer, intent(in), optional :: start_pos0
+    integer :: nc, c, n_p, p0, n_total, t, n_c, best_c, v_sz, kept, old_n_marked, ios
+    logical :: has_old_mark
     integer(int32), allocatable :: c_ids(:)
     real(real32), allocatable :: base_logits(:)
     real(real64), allocatable :: logps(:)
+    type(ft_recurrent_t), allocatable :: old_marked(:)
     real(real64) :: lp, max_lp, sum_e, ent, p
     real(real64), parameter :: INV_LN2 = 1.44269504088896340736_real64
 
+    p0 = 0
+    if (present(start_pos0)) p0 = start_pos0
     nc = size(choices)
     if (nc <= 0) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "choices list must not be empty")
       return
     end if
+    if (.not. model%loaded .or. .not. ws%initialized) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "model and workspace must be initialized")
+      return
+    end if
     n_p = size(prompt_ids)
+    if (n_p <= 0) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "prompt_ids must not be empty")
+      return
+    end if
+    if (p0 < 0 .or. p0 > kv%n_used) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "start_pos0 is past the tokens in the KV cache")
+      return
+    end if
+    if (int(p0, int64) + int(n_p, int64) > int(kv%n_ctx, int64)) then
+      status = ft_status_err(FT_ERR_LIMIT, "prompt length exceeds active context")
+      return
+    end if
+    n_total = p0 + n_p
     v_sz = model%hp%n_vocab
 
     call ft_prefill_ref(model, kv, ws, prompt_ids, status, &
-                        use_opt=use_opt, use_par=use_par, deterministic=deterministic)
+                        use_opt=use_opt, use_par=use_par, deterministic=deterministic, &
+                        start_pos0=p0)
     if (.not. ft_is_ok(status)) return
 
-    allocate (base_logits(v_sz), logps(nc))
+    allocate (base_logits(v_sz), logps(nc), stat=ios)
+    if (ios /= 0) then
+      status = ft_status_err(FT_ERR_LIMIT, "cannot allocate choice scoring buffers")
+      return
+    end if
     base_logits = ws%logits(1:v_sz)
+
+    has_old_mark = .false.
+    old_n_marked = -1
+    if (allocated(kv%recurrent) .and. kv%n_marked > 0 .and. kv%n_marked < n_total) then
+      call copy_recurrent_state(kv%marked, old_marked, ios)
+      if (ios /= 0) then
+        deallocate (base_logits, logps)
+        status = ft_status_err(FT_ERR_LIMIT, "cannot save recurrent mark for choice scoring")
+        return
+      end if
+      old_n_marked = kv%n_marked
+      has_old_mark = .true.
+    end if
     call ft_kv_cache_mark(kv)
 
     do c = 1, nc
@@ -380,36 +415,53 @@ contains
       if (.not. ft_is_ok(status)) then
         deallocate (base_logits, logps)
         if (allocated(c_ids)) deallocate (c_ids)
+        call restore_choices_kv(kv, n_total, has_old_mark, old_n_marked, old_marked)
         status = ft_status_err(FT_ERR_FORMAT, "cannot tokenize choice: " // trim(choices(c)))
         return
       end if
       if (.not. allocated(c_ids)) then
         deallocate (base_logits, logps)
+        call restore_choices_kv(kv, n_total, has_old_mark, old_n_marked, old_marked)
         status = ft_status_err(FT_ERR_FORMAT, "empty choice tokenization: " // trim(choices(c)))
         return
       end if
       if (size(c_ids) == 0) then
         deallocate (base_logits, logps, c_ids)
+        call restore_choices_kv(kv, n_total, has_old_mark, old_n_marked, old_marked)
         status = ft_status_err(FT_ERR_FORMAT, "empty choice tokenization: " // trim(choices(c)))
         return
       end if
-      n_c = size(c_ids)
-      if (n_p + n_c > kv%n_ctx) then
+      if (any(c_ids < 0_int32) .or. any(int(c_ids) >= v_sz)) then
         deallocate (base_logits, logps, c_ids)
+        call restore_choices_kv(kv, n_total, has_old_mark, old_n_marked, old_marked)
+        status = ft_status_err(FT_ERR_FORMAT, "choice token out of vocabulary range: " // trim(choices(c)))
+        return
+      end if
+      n_c = size(c_ids)
+      if (int(n_total, int64) + int(n_c, int64) > int(kv%n_ctx, int64)) then
+        deallocate (base_logits, logps, c_ids)
+        call restore_choices_kv(kv, n_total, has_old_mark, old_n_marked, old_marked)
         status = ft_status_err(FT_ERR_LIMIT, "prompt + choice exceeds active context")
         return
       end if
 
       ! Score first choice token from cached prompt logits
       lp = log_softmax_at(base_logits, v_sz, c_ids(1))
-      call ft_kv_cache_rewind(kv, n_p, kept)
+      call ft_kv_cache_rewind(kv, n_total, kept)
+      if (kept /= n_total) then
+        deallocate (base_logits, logps, c_ids)
+        call restore_choices_kv(kv, n_total, has_old_mark, old_n_marked, old_marked)
+        status = ft_status_err(FT_ERR_INVALID_ARG, "KV cache could not rewind to prompt end")
+        return
+      end if
 
       ! Score remaining choice tokens (if multi-token choice) via exact teacher forcing
       do t = 1, n_c - 1
-        call ft_forward_token_ref(model, kv, ws, c_ids(t), n_p + t - 1, status, &
+        call ft_forward_token_ref(model, kv, ws, c_ids(t), n_total + t - 1, status, &
                                   use_opt=use_opt, use_par=use_par, deterministic=deterministic)
         if (.not. ft_is_ok(status)) then
           deallocate (base_logits, logps, c_ids)
+          call restore_choices_kv(kv, n_total, has_old_mark, old_n_marked, old_marked)
           return
         end if
         lp = lp + log_softmax_at(ws%logits, v_sz, c_ids(t + 1))
@@ -417,6 +469,8 @@ contains
       logps(c) = lp
       deallocate (c_ids)
     end do
+
+    call restore_choices_kv(kv, n_total, has_old_mark, old_n_marked, old_marked)
 
     max_lp = logps(1)
     best_c = 1
@@ -448,6 +502,45 @@ contains
     deallocate (base_logits, logps)
     status = ft_status_ok()
   end subroutine ft_generate_choices_constrained
+
+  subroutine copy_recurrent_state(src, dst, ios)
+    type(ft_recurrent_t), intent(in) :: src(:)
+    type(ft_recurrent_t), allocatable, intent(out) :: dst(:)
+    integer, intent(out) :: ios
+    integer :: l, n
+
+    n = size(src)
+    allocate (dst(n), stat=ios)
+    if (ios /= 0) return
+    do l = 1, n
+      allocate (dst(l)%s(size(src(l)%s, 1), size(src(l)%s, 2), size(src(l)%s, 3)), &
+                dst(l)%hist(size(src(l)%hist, 1), size(src(l)%hist, 2)), stat=ios)
+      if (ios /= 0) then
+        deallocate (dst)
+        return
+      end if
+      dst(l)%s = src(l)%s
+      dst(l)%hist = src(l)%hist
+    end do
+  end subroutine copy_recurrent_state
+
+  subroutine restore_choices_kv(kv, n_total, has_old_mark, old_n_marked, old_marked)
+    type(ft_kv_cache_t), intent(inout) :: kv
+    integer, intent(in) :: n_total, old_n_marked
+    logical, intent(in) :: has_old_mark
+    type(ft_recurrent_t), allocatable, intent(inout) :: old_marked(:)
+    integer :: kept, l
+
+    call ft_kv_cache_rewind(kv, n_total, kept)
+    if (has_old_mark .and. allocated(old_marked) .and. allocated(kv%marked)) then
+      do l = 1, min(size(old_marked), size(kv%marked))
+        kv%marked(l)%s = old_marked(l)%s
+        kv%marked(l)%hist = old_marked(l)%hist
+      end do
+      kv%n_marked = old_n_marked
+    end if
+    if (allocated(old_marked)) deallocate (old_marked)
+  end subroutine restore_choices_kv
 
   pure real(real64) function log_softmax_at(logits, n, tid0) result(lp)
     real(real32), contiguous, intent(in) :: logits(:)
@@ -619,7 +712,7 @@ contains
   !> Generate one complete RFC 8259 object of any shape.
   subroutine ft_generate_json_constrained(model, kv, ws, prompt_ids, max_new_tokens, &
                                           sampler, rng, gen_ids, out_json, status, &
-                                          use_opt, use_par, deterministic, gen_stats)
+                                          use_opt, use_par, deterministic, gen_stats, start_pos0)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
@@ -632,6 +725,7 @@ contains
     type(ft_status_t), intent(out) :: status
     logical, intent(in), optional :: use_opt, use_par, deterministic
     type(ft_gen_stats_t), intent(out), optional :: gen_stats
+    integer, intent(in), optional :: start_pos0
     type(ft_schema_t) :: unused
     type(rule_t) :: rule
 
@@ -640,7 +734,7 @@ contains
     ! Room for a line break and deep indentation, but not for endless blanks.
     rule%json%max_spaces = 40
     call generate_masked(model, kv, ws, prompt_ids, max_new_tokens, sampler, rng, rule, unused, &
-                         gen_ids, out_json, status, use_opt, use_par, deterministic, gen_stats)
+                         gen_ids, out_json, status, use_opt, use_par, deterministic, gen_stats, start_pos0)
   end subroutine ft_generate_json_constrained
 
   !> Generate text shaped like &group name = ... /. Quotes, the group name, the
@@ -649,7 +743,7 @@ contains
   !> Use a schema when a program reads the result.
   subroutine ft_generate_namelist_constrained(model, kv, ws, prompt_ids, max_new_tokens, &
                                               sampler, rng, gen_ids, out_nml, status, &
-                                              use_opt, use_par, deterministic, gen_stats)
+                                              use_opt, use_par, deterministic, gen_stats, start_pos0)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
@@ -662,19 +756,20 @@ contains
     type(ft_status_t), intent(out) :: status
     logical, intent(in), optional :: use_opt, use_par, deterministic
     type(ft_gen_stats_t), intent(out), optional :: gen_stats
+    integer, intent(in), optional :: start_pos0
     type(ft_schema_t) :: unused
     type(rule_t) :: rule
 
     rule%kind = RULE_NAMELIST
     call ft_nml_fsm_init(rule%nml, max_chars=huge(1))
     call generate_masked(model, kv, ws, prompt_ids, max_new_tokens, sampler, rng, rule, unused, &
-                         gen_ids, out_nml, status, use_opt, use_par, deterministic, gen_stats)
+                         gen_ids, out_nml, status, use_opt, use_par, deterministic, gen_stats, start_pos0)
   end subroutine ft_generate_namelist_constrained
 
   !> Generate every field of a compiled schema, in its order and of its type.
   subroutine ft_generate_schema_constrained(model, kv, ws, prompt_ids, max_new_tokens, &
                                             sampler, rng, schema, gen_ids, out_text, status, &
-                                            use_opt, use_par, deterministic, gen_stats)
+                                            use_opt, use_par, deterministic, gen_stats, start_pos0)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
@@ -688,16 +783,18 @@ contains
     type(ft_status_t), intent(out) :: status
     logical, intent(in), optional :: use_opt, use_par, deterministic
     type(ft_gen_stats_t), intent(out), optional :: gen_stats
+    integer, intent(in), optional :: start_pos0
     type(rule_t) :: rule
 
     rule%kind = RULE_SCHEMA
     call generate_masked(model, kv, ws, prompt_ids, max_new_tokens, sampler, rng, rule, schema, &
-                         gen_ids, out_text, status, use_opt, use_par, deterministic, gen_stats)
+                         gen_ids, out_text, status, use_opt, use_par, deterministic, gen_stats, start_pos0)
   end subroutine ft_generate_schema_constrained
 
   !> Shared loop. On FT_ERR_LIMIT the partial tokens and text are returned.
   subroutine generate_masked(model, kv, ws, prompt_ids, max_new_tokens, sampler, rng, rule, &
-                             schema, gen_ids, text, status, use_opt, use_par, deterministic, gen_stats)
+                             schema, gen_ids, text, status, use_opt, use_par, deterministic, &
+                             gen_stats, start_pos0)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
@@ -712,23 +809,33 @@ contains
     type(ft_status_t), intent(out) :: status
     logical, intent(in), optional :: use_opt, use_par, deterministic
     type(ft_gen_stats_t), intent(out), optional :: gen_stats
-    type(token_table_t) :: table
+    integer, intent(in), optional :: start_pos0
     type(rule_t) :: next
     integer(int32), allocatable :: buf(:)
     real(real32), allocatable :: masked(:)
     integer(int32) :: id
     integer(int64) :: start, t0, t1, t2, rate
-    integer :: n_p, n_vocab, step, produced, allowed, ios
+    integer :: n_p, p0, n_vocab, step, produced, allowed, ios
     logical :: ok, done
 
     text = ""
+    p0 = 0
+    if (present(start_pos0)) p0 = start_pos0
+    if (.not. model%loaded .or. .not. ws%initialized) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "model and workspace must be initialized")
+      return
+    end if
     n_p = size(prompt_ids)
     n_vocab = model%hp%n_vocab
     if (n_p <= 0 .or. max_new_tokens <= 0) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "prompt_ids and max_new_tokens must be positive")
       return
     end if
-    if (n_p > kv%n_ctx - max_new_tokens) then
+    if (p0 < 0 .or. p0 > kv%n_used) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "start_pos0 is past the tokens in the KV cache")
+      return
+    end if
+    if (int(p0, int64) + int(n_p, int64) + int(max_new_tokens, int64) > int(kv%n_ctx, int64)) then
       status = ft_status_err(FT_ERR_LIMIT, "prompt_len + max_new_tokens exceeds active context")
       return
     end if
@@ -738,26 +845,34 @@ contains
       return
     end if
     call system_clock(start, rate)
-    call build_table(model%tok, n_vocab, table, status)
+    if (.not. allocated(ws%token_table)) then
+      allocate (ws%token_table, stat=ios)
+      if (ios /= 0) then
+        status = ft_status_err(FT_ERR_LIMIT, "cannot allocate the token byte table")
+        return
+      end if
+    end if
+    call ensure_table(model%tok, n_vocab, ws%token_table, status)
     if (.not. ft_is_ok(status)) return
 
     call system_clock(t0)
     call ft_prefill_ref(model, kv, ws, prompt_ids, status, &
-                        use_opt=use_opt, use_par=use_par, deterministic=deterministic)
+                        use_opt=use_opt, use_par=use_par, deterministic=deterministic, &
+                        start_pos0=p0)
     if (.not. ft_is_ok(status)) return
     call system_clock(t1)
 
     produced = 0
     done = .false.
     do step = 1, max_new_tokens
-      call mask_logits(rule, schema, table, ws%logits(1:n_vocab), masked, allowed)
+      call mask_logits(rule, schema, ws%token_table, ws%logits(1:n_vocab), masked, allowed)
       if (allowed == 0) then
         status = ft_status_err(FT_ERR_FORMAT, "no token in the vocabulary can continue the constrained output")
         exit
       end if
       call ft_sample_next_token(masked, n_vocab, sampler, rng, id, status)
       if (.not. ft_is_ok(status)) exit
-      associate (bytes => table%pool(table%first(id + 1):table%first(id + 2) - 1))
+      associate (bytes => ws%token_table%pool(ws%token_table%first(id + 1):ws%token_table%first(id + 2) - 1))
         call try_bytes(rule, schema, bytes, ok, next)
         if (ok) text = text // bytes
       end associate
@@ -770,7 +885,7 @@ contains
       buf(produced) = id
       done = rule_done(rule, schema)
       if (done .or. step == max_new_tokens) exit
-      call ft_forward_token_ref(model, kv, ws, id, n_p + step - 1, status, &
+      call ft_forward_token_ref(model, kv, ws, id, p0 + n_p + step - 1, status, &
                                 use_opt=use_opt, use_par=use_par, deterministic=deterministic)
       if (.not. ft_is_ok(status)) exit
     end do
@@ -781,7 +896,9 @@ contains
       status = ft_status_err(FT_ERR_LIMIT, "constrained output reached the token limit before it was complete")
     end if
     if (.not. present(gen_stats)) return
+    gen_stats = ft_gen_stats_t()
     gen_stats%n_prompt = n_p
+    gen_stats%n_cached = p0
     gen_stats%n_generated = produced
     if (rate <= 0_int64) return
     gen_stats%prefill_secs = real(max(0_int64, t1 - t0), real64) / real(rate, real64)
@@ -795,7 +912,7 @@ contains
   subroutine mask_logits(rule, schema, table, logits, masked, allowed)
     type(rule_t), intent(in) :: rule
     type(ft_schema_t), intent(in) :: schema
-    type(token_table_t), intent(in) :: table
+    type(ft_token_table_t), intent(in) :: table
     real(real32), contiguous, intent(in) :: logits(:)
     real(real32), contiguous, intent(out) :: masked(:)
     integer, intent(out) :: allowed
@@ -857,10 +974,42 @@ contains
     end select
   end function rule_done
 
+  subroutine ensure_table(tok, n_vocab, table, status)
+    type(ft_tokenizer_t), intent(in) :: tok
+    integer, intent(in) :: n_vocab
+    type(ft_token_table_t), intent(inout) :: table
+    type(ft_status_t), intent(out) :: status
+    integer :: prev_builds
+
+    if (allocated(table%first) .and. allocated(table%pool)) then
+      if (table%n_vocab == n_vocab .and. table%vocab_size == tok%vocab_size .and. &
+          size(table%first) == n_vocab + 1 .and. &
+          all(table%vocab_hash == tok%vocab_hash) .and. any(tok%vocab_hash /= 0_int64)) then
+        status = ft_status_ok()
+        return
+      end if
+    end if
+    prev_builds = table%builds
+    call build_table(tok, n_vocab, table, status)
+    if (ft_is_ok(status)) then
+      table%n_vocab = n_vocab
+      table%vocab_size = tok%vocab_size
+      table%vocab_hash = tok%vocab_hash
+      table%builds = prev_builds + 1
+    else
+      if (allocated(table%first)) deallocate (table%first)
+      if (allocated(table%pool)) deallocate (table%pool)
+      table%n_vocab = 0
+      table%vocab_size = 0_int32
+      table%vocab_hash = 0_int64
+      table%builds = prev_builds
+    end if
+  end subroutine ensure_table
+
   subroutine build_table(tok, n_vocab, table, status)
     type(ft_tokenizer_t), intent(in) :: tok
     integer, intent(in) :: n_vocab
-    type(token_table_t), intent(out) :: table
+    type(ft_token_table_t), intent(out) :: table
     type(ft_status_t), intent(out) :: status
     character(len=:), allocatable :: bytes
     integer(int32) :: id

@@ -138,7 +138,14 @@ call ft_generate_schema_constrained(model, kv, ws, prompt_ids, 200, sampler, rng
                                     schema, ids, output, status, use_par=.true.)
 ```
 
-A compiled schema is read only and can serve many requests.
+A compiled schema is read only and can serve many requests. The workspace `ws`
+caches the vocabulary's decoded token byte table after the first masked call, so
+repeated requests with the same workspace and model skip rebuilding it. Pass
+`start_pos0` with the uncached prompt suffix to reuse a prefix already in `kv`
+across `ft_generate_choices_constrained`, `ft_generate_json_constrained`,
+`ft_generate_namelist_constrained` and `ft_generate_schema_constrained`. The
+CLI's `run --load-kv` and `run --kv-dir` use the same prefix reuse and report
+`cached_tokens` in `--json` output.
 
 ## Does it help?
 
@@ -165,8 +172,9 @@ always takes the most likely token.
   of the well-formed answers held at least one wrong value.**
 - A schema added no time per token that this run could show. `--json-object`
   added about 4 ms, because most of the vocabulary is valid inside a free string.
-- Each request first spends about 78 ms on a table of token bytes. That time
-  is part of the reported time to first token.
+- In the Wave 52 measurement below, each request rebuilt its table of token bytes
+  (about 78 ms in the reported time to first token). The workspace now caches
+  that table after the first masked request for a model.
 
 One prompt, one task, two models and generated notes. Times are from one run on
 shared four-core hosted runners with Flang, and the two models ran on different
