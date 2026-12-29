@@ -557,6 +557,38 @@ contains
     end do
   end function to_lower_ascii
 
+  !> Strip leading and trailing ASCII spaces via index scan (portable across nvfortran).
+  pure function trim_spaces(s) result(out)
+    character(len=*), intent(in) :: s
+    character(len=:), allocatable :: out
+    integer :: i0, i1
+
+    i1 = len_trim(s)
+    if (i1 == 0) then
+      out = ""
+      return
+    end if
+    i0 = 1
+    do while (i0 <= i1)
+      if (s(i0:i0) /= " ") exit
+      i0 = i0 + 1
+    end do
+    if (i0 > i1) then
+      out = ""
+    else
+      out = s(i0:i1)
+    end if
+  end function trim_spaces
+
+  pure function trim_lower_spaces(s) result(out)
+    character(len=*), intent(in) :: s
+    character(len=:), allocatable :: out
+    character(len=:), allocatable :: trimmed
+
+    trimmed = trim_spaces(s)
+    out = to_lower_ascii(trimmed)
+  end function trim_lower_spaces
+
   recursive subroutine parse_primary(s, pos, depth, val, st)
     character(len=*), intent(in) :: s
     integer, intent(inout) :: pos
@@ -787,10 +819,10 @@ contains
     logical, intent(in), optional :: required
     type(ft_tool_arg_t) :: arg
 
-    arg%name = trim(adjustl(name))
+    arg%name = trim_spaces(name)
     if (present(json_type)) then
       if (len_trim(json_type) > 0) then
-        arg%json_type = to_lower_ascii(trim(adjustl(json_type)))
+        arg%json_type = trim_lower_spaces(json_type)
       else
         arg%json_type = "string"
       end if
@@ -1291,7 +1323,7 @@ contains
       call_out%error_msg = "truncated tool call: missing closing </tool_call> tag"
       p_close = len_trim(text)
       if (p_close < p_open) return
-      body = trim(adjustl(text(p_open:p_close)))
+      body = trim_spaces(text(p_open:p_close))
       call_out%raw_json = body
       call extract_json_field(body, "name", tmp, ok_f, target_depth=1)
       if (.not. ok_f .or. len_trim(tmp) == 0) return
@@ -1317,7 +1349,7 @@ contains
       return
     end if
 
-    body = trim(adjustl(text(p_open:p_close)))
+    body = trim_spaces(text(p_open:p_close))
     call_out%raw_json = body
     if (.not. is_balanced_json_object(body)) then
       call_out%malformed = .true.
@@ -1760,7 +1792,7 @@ contains
     if (reg%n_tools >= FT_TOOL_MAX_TOOLS) return
     reg%n_tools = reg%n_tools + 1
     idx = reg%n_tools
-    reg%tools(idx)%name = to_lower_ascii(trim(adjustl(name)))
+    reg%tools(idx)%name = trim_lower_spaces(name)
     reg%tools(idx)%description = trim(description)
     reg%tools(idx)%prompt_example = trim(prompt_example)
     reg%tools(idx)%scope = scope
@@ -1777,7 +1809,7 @@ contains
     if (present(aliases)) then
       reg%tools(idx)%n_aliases = min(size(aliases), FT_TOOL_MAX_ALIASES)
       do j = 1, reg%tools(idx)%n_aliases
-        reg%tools(idx)%aliases(j) = to_lower_ascii(trim(adjustl(aliases(j))))
+        reg%tools(idx)%aliases(j) = trim_lower_spaces(aliases(j))
       end do
     end if
     reg%tools(idx)%handler => null()
@@ -1911,7 +1943,7 @@ contains
     idx = 0
     found = .false.
     if (.not. reg%initialized .or. reg%n_tools <= 0) return
-    key = to_lower_ascii(trim(adjustl(name)))
+    key = trim_lower_spaces(name)
     if (len(key) == 0) return
 
     do i = 1, reg%n_tools
@@ -1971,7 +2003,7 @@ contains
       reg%initialized = .true.
     end if
 
-    norm_name = to_lower_ascii(trim(adjustl(name)))
+    norm_name = trim_lower_spaces(name)
     if (.not. valid_tool_name(norm_name)) then
       status = ft_status_err(FT_ERR_INVALID_ARG, &
         "invalid tool name (use 1..64 lowercase letters, digits, '_' or '-')")
@@ -2030,10 +2062,10 @@ contains
     if (present(args)) then
       reg%tools(idx)%n_args = size(args)
       do j = 1, size(args)
-        reg%tools(idx)%args(j)%name = trim(adjustl(args(j)%name))
+        reg%tools(idx)%args(j)%name = trim_spaces(args(j)%name)
         if (allocated(args(j)%json_type)) then
           if (len_trim(args(j)%json_type) > 0) then
-            reg%tools(idx)%args(j)%json_type = to_lower_ascii(trim(adjustl(args(j)%json_type)))
+            reg%tools(idx)%args(j)%json_type = trim_lower_spaces(args(j)%json_type)
           else
             reg%tools(idx)%args(j)%json_type = "string"
           end if
