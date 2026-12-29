@@ -14,7 +14,7 @@ program test_run_receipt
   character(len=*), parameter :: data_file = "test_run_receipt_data.tmp.txt"
   character(len=*), parameter :: agent_rec = "test_run_receipt_agent.tmp.txt"
   character(len=*), parameter :: team_rec = "test_run_receipt_team.tmp.txt"
-  character(len=*), parameter :: multi_rec = "test_run_receipt_multi.tmp.txt"
+  character(len=34) :: multi_rec = "test_run_receipt_multi_0_0.tmp.txt" !! distinct name per cache and path
   character(len=*), parameter :: ten_rec = "test_run_receipt_10step.tmp.txt"
   character(len=*), parameter :: bad_rec = "test_run_receipt_bad.tmp.txt"
   character(len=*), parameter :: single_rec = "test_run_receipt_single.tmp.txt"
@@ -54,11 +54,19 @@ contains
   end subroutine wipe
 
   subroutine cleanup_all()
+    integer :: kv_i, p_i
+    character(len=34) :: mpath
     call wipe(gguf)
     call wipe(data_file)
     call wipe(agent_rec)
     call wipe(team_rec)
-    call wipe(multi_rec)
+    mpath = "test_run_receipt_multi_0_0.tmp.txt"
+    do kv_i = FT_KV_F32, FT_KV_F16
+      do p_i = 0, 2
+        write (mpath(24:26), '(i1,"_",i1)') kv_i, p_i
+        call wipe(mpath)
+      end do
+    end do
     call wipe(ten_rec)
     call wipe(bad_rec)
     call wipe(single_rec)
@@ -225,6 +233,7 @@ contains
         end do
         deallocate (prev_ids)
 
+        write (multi_rec(24:26), '(i1,"_",i1)') kv_i, p_i
         call wipe(multi_rec)
         call ft_run_receipt_write(multi_rec, rr, st)
         call check(ft_is_ok(st), "write 5-step run receipt")
