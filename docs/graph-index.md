@@ -59,8 +59,32 @@ error. Default indexing and pi keep the existing graph.
 The four supply questions below were replayed on the source at `93f9132`.
 Qualified queries found the expected first edge at ft_agent.f90 lines 24
 and 19 and ft_pi.f90 lines 10 and 23. These are four targeted checks. The
-historical table uses the original queries and remains unchanged. Call-site
-questions and the independent two-project comparison remain open.
+historical table uses the original queries and remains unchanged.
+
+## Trace scoped calls
+
+To trace which procedures call a subroutine (including `if (...) call ...`,
+continued statements, procedure-local and module-level `USE, ONLY:` renames,
+nested `contains` procedures, and forward same-module calls), pass `--calls`:
+
+```sh
+fpm run -- graph --imports --calls --hops 1 --query ft_kv_cache::ft_kv_cache_reset src/engine/ft_agent.f90
+```
+
+The graph records resolved calls as `caller_owner::caller --calls--> target_owner::callee`
+with the first physical line of the `call` statement. Type-bound calls
+(`call obj%method(...)`) and calls to unqualified or external names are kept
+explicitly as `calls_unresolved` targeting `unresolved::<name>`. In the library,
+pass `calls=.true.` to `ft_kg_index_fortran_file`. Default indexing and `pi`
+keep the existing graph unchanged.
+
+Measured offline with `example/measure_graph.f90 --imports --calls` (GCC 16.2,
+reference profile):
+
+| Repository (`src/` + `app/`) | Files | Statements | Nodes | Edges | Imports | Resolved `calls` | `calls_unresolved` | CPU time |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `pueo-labs/fortransformer` | 58 | 40,357 | 4,367 | 5,490 | 1,925 | 1,934 (96.5%) | 70 | 0.39 s |
+| `pueo-labs/swirltran` | 79 | 77,793 | 6,277 | 7,955 | 2,929 | 2,724 (93.2%) | 200 | 0.64 s |
 
 ## Reader contract
 
@@ -74,7 +98,7 @@ Module names, types and procedures share a case-insensitive name table.
 An edge alone cannot disambiguate two helpers of the same name.
 
 Source and TSV readers return `FT_ERR_LIMIT` above 10,000 characters per record,
-2,048 distinct nodes or 8,192 distinct edges. A repeated edge still fits a full
+8,192 distinct nodes or 32,768 distinct edges. A repeated edge still fits a full
 table. The source reader also limits a normalized statement to 65,536 characters.
 An unfinished continuation, character literal or interface block returns
 `FT_ERR_FORMAT`.

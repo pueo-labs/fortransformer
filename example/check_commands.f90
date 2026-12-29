@@ -108,6 +108,7 @@ program check_commands
   call check("pi -n 2"//C, 0, "nodes=0", input="/context"//LF//"/quit"//LF)
   call check("graph --query alpha cmd-code.f90", 0, "beta")
   call check("graph --json cmd-code.f90", 0, '"triples":')
+  call check("graph --imports --calls --query ft_kv_cache::ft_kv_cache_reset src/engine/ft_agent.f90", 0, "ft_agent::ft_agent_run")
   call check("mcp", 0, '"serverInfo"', &
              input='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'//LF)
   call check("a2a --card", 0, '"protocolVersion"')

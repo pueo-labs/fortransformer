@@ -222,6 +222,7 @@ contains
           "Relations between modules, types and procedures." // NL // &
           "  --query TEXT           show what is near this name" // NL // &
           "  --imports              index leading USE ONLY symbols and renames" // NL // &
+          "  --calls                index scoped CALL edges and unresolved targets" // NL // &
           "  --hops N               how far to follow relations (2)" // NL // &
           "  --json                 one JSON object" // NL
     case ("mcp")
