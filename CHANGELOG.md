@@ -1,5 +1,17 @@
 # Release notes
 
+## 1.9.0
+
+Closed-set choices and typed output can now start from a cached KV prefix, and the Fortran source graph distinguishes interfaces, submodules and explicit imports.
+
+- Reuse a saved KV snapshot or `--kv-dir` prefix with `--choices`, `--json-object`, `--namelist` and `--schema`, using the same model, cache-type, LoRA and YaRN keys as plain `run`. `run --json` reports `cached_tokens`, and repeated masked requests on one workspace reuse the decoded token byte table instead of rebuilding it (#156).
+- Pass optional `start_pos0` to `ft_generate_choices_constrained`, `ft_generate_json_constrained`, `ft_generate_namelist_constrained` and `ft_generate_schema_constrained` to reuse a prefix already in `kv` with bit-identical probabilities, tokens and logits on both standard and linear-attention models (#156).
+- Distinguish interface declarations from implementations and connect submodules to their parent modules in `fortransformer graph` (#165).
+- Trace explicit `use m, only: ...` imports and renames with `fortransformer graph --imports` (#167).
+- Add the offline [measurement evidence sample](samples/measurement_evidence/README.md) verifying citations before unit conversion (#166).
+
+Library users should rebuild their module files.
+
 ## 1.8.0
 
 The Fortran source graph follows declarations across line breaks and points to the first line of each statement.
