@@ -108,7 +108,8 @@ program check_commands
   call check("replay --ref"//C//"cmd-agent-rec.txt", 0, "model steps")
   call check("agent --temp 0.5 --receipt cmd-agent-rec.txt"//C//"goal", 2, "greedy")
   call check("agent"//C, 2, "needs a goal")
-  call check("team --json --max-rounds 1 --max-steps 1 -n 2 --receipt cmd-team-rec.txt --save-trace cmd-trace.md"//C//"goal", &
+  call check("team --json --max-rounds 1 --max-steps 1 -n 2 --kv-pool 8 " // &
+             "--receipt cmd-team-rec.txt --save-trace cmd-trace.md"//C//"goal", &
              0, '"stop_reason":"answered"')
   call check("replay"//C//"cmd-team-rec.txt", 0, "board posts")
   call check("pi -n 2"//C, 0, "nodes=0", input="/context"//LF//"/quit"//LF)

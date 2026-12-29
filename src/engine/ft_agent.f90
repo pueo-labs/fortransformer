@@ -18,6 +18,7 @@ module ft_agent
   use ft_chat, only: ft_chat_find_call, ft_chat_opens_reasoning, FT_CHAT_AUTO, ft_chat_msg_t, ft_chat_detect_template, &
                      ft_chat_format_tokens
   use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_reset, ft_kv_cache_rewind
+  use ft_kv_pool, only: ft_kv_pool_t, ft_kv_pool_state_key, ft_kv_pool_restore, ft_kv_pool_store
   use ft_model, only: ft_model_t, ft_workspace_t
   use ft_rng, only: ft_rng_t
   use ft_sampler, only: ft_sampler_params_t
@@ -117,6 +118,7 @@ module ft_agent
     integer :: epoch_num = 0
     real(real64) :: compact_watermark = 0.85_real64
     integer :: max_tool_output_chars = 1024
+    logical :: stable_prefix = .false.
   end type ft_context_t
 
   type :: ft_tool_call_t
@@ -925,10 +927,11 @@ contains
         "give a clear, concise final answer without further tool calls."
   end function ft_agent_default_system_prompt
 
-  subroutine ft_context_init(ctx, system_prompt, registry)
+  subroutine ft_context_init(ctx, system_prompt, registry, stable_prefix)
     type(ft_context_t), intent(out) :: ctx
     character(len=*), intent(in), optional :: system_prompt
     type(ft_tool_registry_t), intent(in), optional :: registry
+    logical, intent(in), optional :: stable_prefix
 
     if (present(system_prompt)) then
       ctx%system_prompt = system_prompt
@@ -945,6 +948,8 @@ contains
     ctx%epoch_num = 0
     ctx%compact_watermark = 0.85_real64
     ctx%max_tool_output_chars = 1024
+    ctx%stable_prefix = .false.
+    if (present(stable_prefix)) ctx%stable_prefix = stable_prefix
   end subroutine ft_context_init
 
   subroutine ft_context_add_msg(ctx, role, content)
@@ -1052,9 +1057,9 @@ contains
     logical, intent(out) :: compacted
     type(ft_status_t), intent(out) :: status
     type(ft_chat_msg_t), allocatable :: full_msgs(:), shrunk(:)
-    character(len=:), allocatable :: sys_text, snippet
+    character(len=:), allocatable :: sys_text, snippet, mem_text, epoch_text
     character(len=32) :: num_s, ep_s
-    integer :: i, fmt_eff, budget, wm_budget, drop_n, k
+    integer :: i, fmt_eff, budget, wm_budget, drop_n, k, n_full, pos_m
 
     compacted = .false.
     fmt_eff = chat_fmt
@@ -1063,30 +1068,60 @@ contains
     wm_budget = max(32, int(real(budget, real64) * min(1.0_real64, max(0.5_real64, ctx%compact_watermark))))
 
     do
-      sys_text = ctx%system_prompt
+      mem_text = ""
       if (ctx%n_mem > 0) then
-        sys_text = sys_text // new_line('a') // "[Pinned memory]"
+        mem_text = "[Pinned memory]"
         do i = 1, ctx%n_mem
-          sys_text = sys_text // new_line('a') // "- " // ctx%mem(i)%key // ": " // ctx%mem(i)%val
+          mem_text = mem_text // new_line('a') // "- " // ctx%mem(i)%key // ": " // ctx%mem(i)%val
         end do
       end if
+      epoch_text = ""
       if (ctx%n_dropped_turns > 0) then
         write (ep_s, '(i0)') ctx%epoch_num
         write (num_s, '(i0)') ctx%n_dropped_turns
-        sys_text = sys_text // new_line('a') // "[Epoch " // trim(ep_s) // &
-                   " summary (" // trim(num_s) // " turns archived)]"
+        epoch_text = "[Epoch " // trim(ep_s) // " summary (" // trim(num_s) // " turns archived)]"
         if (allocated(ctx%epoch_summary)) then
-          if (len(ctx%epoch_summary) > 0) sys_text = sys_text // " " // ctx%epoch_summary
+          if (len(ctx%epoch_summary) > 0) epoch_text = epoch_text // " " // ctx%epoch_summary
         end if
       end if
 
-      allocate (full_msgs(1 + ctx%n_msgs))
-      full_msgs(1)%role = "system"
-      full_msgs(1)%content = sys_text
-      do i = 1, ctx%n_msgs
-        full_msgs(1 + i)%role = ctx%msgs(i)%role
-        full_msgs(1 + i)%content = ctx%msgs(i)%content
-      end do
+      if (ctx%stable_prefix) then
+        ! Keep full_msgs(1) byte-stable so memory_store and compaction never invalidate the
+        ! leading system prompt + tool schema prefix in the KV cache.
+        n_full = 1 + ctx%n_msgs
+        if (len(epoch_text) > 0) n_full = n_full + 1
+        if (len(mem_text) > 0) n_full = n_full + 1
+        allocate (full_msgs(n_full))
+        pos_m = 1
+        full_msgs(pos_m)%role = "system"
+        full_msgs(pos_m)%content = ctx%system_prompt
+        if (len(epoch_text) > 0) then
+          pos_m = pos_m + 1
+          full_msgs(pos_m)%role = "user"
+          full_msgs(pos_m)%content = epoch_text
+        end if
+        do i = 1, ctx%n_msgs
+          pos_m = pos_m + 1
+          full_msgs(pos_m)%role = ctx%msgs(i)%role
+          full_msgs(pos_m)%content = ctx%msgs(i)%content
+        end do
+        if (len(mem_text) > 0) then
+          pos_m = pos_m + 1
+          full_msgs(pos_m)%role = "user"
+          full_msgs(pos_m)%content = mem_text
+        end if
+      else
+        sys_text = ctx%system_prompt
+        if (len(mem_text) > 0) sys_text = sys_text // new_line('a') // mem_text
+        if (len(epoch_text) > 0) sys_text = sys_text // new_line('a') // epoch_text
+        allocate (full_msgs(1 + ctx%n_msgs))
+        full_msgs(1)%role = "system"
+        full_msgs(1)%content = sys_text
+        do i = 1, ctx%n_msgs
+          full_msgs(1 + i)%role = ctx%msgs(i)%role
+          full_msgs(1 + i)%content = ctx%msgs(i)%content
+        end do
+      end if
 
       call ft_chat_format_tokens(tok, fmt_eff, full_msgs, .true., ids, status, no_think=no_think)
       deallocate (full_msgs)
@@ -2302,7 +2337,7 @@ contains
                           sp, rng, res, status, chat_fmt, no_think, use_opt, use_par, &
                           deterministic, on_token, allow_tools, allow_files, on_progress, &
                           registry, max_call_retries, step_reply, run_receipt, receipt_role, &
-                          receipt_round, receipt_seed)
+                          receipt_round, receipt_seed, kv_pool, pool_state_id)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
@@ -2325,15 +2360,17 @@ contains
     character(len=*), intent(in), optional :: receipt_role
     integer, intent(in), optional :: receipt_round
     integer(int64), intent(in), optional :: receipt_seed
-    logical :: tools_enabled, rec_active
+    type(ft_kv_pool_t), intent(inout), optional :: kv_pool
+    character(len=64), intent(in), optional :: pool_state_id
+    logical :: tools_enabled, rec_active, pool_active
     character(len=96) :: note
     character(len=:), allocatable :: role_eff
-    integer :: round_eff
+    integer :: round_eff, pool_match, n_pool_stored
     integer(int64) :: seed_eff
     type(ft_receipt_t) :: step_model_rec
     type(ft_run_step_receipt_t) :: step_rec
-    type(ft_status_t) :: st_rec, st_file
-    character(len=64) :: f_sha
+    type(ft_status_t) :: st_rec, st_file, st_pool
+    character(len=64) :: f_sha, sid_eff
 
     integer :: fmt_eff, n_lim, retry_lim, step, n_prev, n_match, i, start_p0, n_kv_gen
     integer :: p_open, p_close, avail_tok, step_tok, bad_call_streak, tool_err_streak
@@ -2359,6 +2396,18 @@ contains
     tools_enabled = .true.
     if (present(allow_tools)) tools_enabled = allow_tools
     rec_active = present(run_receipt) .and. (.not. present(step_reply))
+    pool_active = .false.
+    sid_eff = ""
+    if (present(kv_pool)) then
+      pool_active = kv_pool%initialized .and. (.not. present(step_reply))
+      if (pool_active) then
+        if (present(pool_state_id)) then
+          sid_eff = pool_state_id
+        else
+          call ft_kv_pool_state_key(model%hp%name, "none", 1.0_real32, 0, kv%kv_type, sid_eff)
+        end if
+      end if
+    end if
     role_eff = "agent"
     if (present(receipt_role)) then
       if (len_trim(receipt_role) > 0) role_eff = trim(receipt_role)
@@ -2423,10 +2472,10 @@ contains
         end if
         step_tok = min(max_step_tokens, avail_tok)
 
-        ! Compute exact KV prefix reuse against previous step
+        ! Compute exact KV prefix reuse against previous step (including stable start after compaction)
         n_prev = size(prev_ids)
         n_match = 0
-        if (.not. compacted .and. n_prev > 0) then
+        if (n_prev > 0) then
           do i = 1, min(n_prev, min(size(prompt_ids) - 1, kv%n_used))
             if (prev_ids(i) /= prompt_ids(i)) exit
             n_match = i
@@ -2437,6 +2486,10 @@ contains
         else
           call ft_kv_cache_reset(kv)
           start_p0 = 0
+        end if
+        if (pool_active .and. start_p0 == 0) then
+          call ft_kv_pool_restore(kv_pool, kv, prompt_ids, sid_eff, pool_match, st_pool)
+          if (ft_is_ok(st_pool) .and. pool_match > 0) start_p0 = pool_match
         end if
 
         allocate (delta_ids(size(prompt_ids) - start_p0))
@@ -2495,6 +2548,9 @@ contains
         allocate (prev_ids(size(prompt_ids) + n_kv_gen))
         prev_ids(1:size(prompt_ids)) = prompt_ids
         if (n_kv_gen > 0) prev_ids(size(prompt_ids) + 1:) = gen_ids(1:n_kv_gen)
+        if (pool_active) then
+          call ft_kv_pool_store(kv_pool, kv, prev_ids, sid_eff, n_pool_stored, st_pool)
+        end if
 
         call ft_tokenizer_detokenize(model%tok, gen_ids, reply_text, status)
         if (.not. ft_is_ok(status)) reply_text = ""

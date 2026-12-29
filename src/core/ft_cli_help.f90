@@ -209,6 +209,7 @@ contains
           "  --max-tokens N, -n     longest turn (160)" // NL // NO_THINK // &
           "  --temp T --seed S      sampling" // NL // &
           "  --receipt FILE         write a replayable team run receipt (greedy only)" // NL // &
+          "  --kv-pool N            in-memory prefix pool size in 64-token blocks (0)" // NL // &
           "  --save-trace FILE      write the discussion as Markdown" // NL // &
           "  --json                 one JSON object" // NL // &
           "  --quiet, -q            no progress lines" // NL // &
@@ -232,6 +233,7 @@ contains
       t = "Usage: fortransformer mcp [options] [model.gguf]" // NL // &
           "Model Context Protocol server on standard input and output." // NL // &
           "  --allow-files          let the client's model read files here" // NL // &
+          "  --kv-pool N            in-memory prefix pool size in 64-token blocks (0)" // NL // &
           "  --max-tokens N, -n     longest reply (128)" // NL // &
           "  --ctx C                context size (2048)" // NL // KV // PATHS
     case ("a2a")
