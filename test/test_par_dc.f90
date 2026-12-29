@@ -37,6 +37,8 @@ program test_par_dc
                             ft_matmul_f32_dc, ft_matmul_f16_dc, ft_matmul_bf16_dc, &
                             ft_matmul_q8_0_dc, ft_matmul_q4_0_dc, ft_matmul_q5_0_dc, &
                             ft_matmul_q4_k_dc, ft_matmul_q5_k_dc, ft_matmul_q6_k_dc, ft_quantize_q8_k_wide, &
+                            ft_matmul_gate_up_q4_k_dc, ft_matmul_gate_up_q5_k_dc, &
+                            ft_matmul_gate_up_q6_k_dc, ft_matmul_gate_up_q8_0_dc, &
                             ft_attention_gqa_f32_dc, ft_attention_gqa_f16kv_dc, ft_attention_gqa_q8kv_dc, &
                             ft_attention_gqa_batch_f32_dc, ft_attention_gqa_batch_f16kv_dc, &
                             ft_attention_gqa_batch_q8kv_dc, &
@@ -369,6 +371,42 @@ contains
       call ft_matvec_q6_k_dc(y1, w_q6k, N_IN, N_OUT, .true., ak_sc(:, t), ak_q(:, t))
       call assert_bits_eq(y1, ym(:, t), "FAIL: batched Q6_K matmul != dc")
     end do
+
+    ! Fused batched Gate+Up (Q4_K, Q5_K, Q6_K, Q8_0) bit-identical to separate batched calls
+    block
+      real(real32) :: yg(N_OUT, NB), yu(N_OUT, NB), rg(N_OUT, NB), ru(N_OUT, NB)
+      integer(int16) :: ak_wide(N_IN, NB)
+      ak_wide = int(ak_q, int16)
+
+      call ft_matmul_q4_k_dc(rg, w_q4k, N_IN, N_OUT, .true., ak_sc, ak_wide, ak_bs, NB)
+      call ft_matmul_gate_up_q4_k_dc(yg, yu, w_q4k, w_q4k, N_IN, N_OUT, .true., ak_sc, ak_wide, ak_bs, NB)
+      do t = 1, NB
+        call assert_bits_eq(rg(:, t), yg(:, t), "FAIL: fused batched Q4_K gate != dc")
+        call assert_bits_eq(rg(:, t), yu(:, t), "FAIL: fused batched Q4_K up != dc")
+      end do
+
+      call ft_matmul_q5_k_dc(rg, w_q5k, N_IN, N_OUT, .true., ak_sc, ak_wide, ak_bs, NB)
+      call ft_matmul_gate_up_q5_k_dc(yg, yu, w_q5k, w_q5k, N_IN, N_OUT, .true., ak_sc, ak_wide, ak_bs, NB)
+      do t = 1, NB
+        call assert_bits_eq(rg(:, t), yg(:, t), "FAIL: fused batched Q5_K gate != dc")
+        call assert_bits_eq(rg(:, t), yu(:, t), "FAIL: fused batched Q5_K up != dc")
+      end do
+
+      call ft_matmul_q6_k_dc(rg, w_q6k, N_IN, N_OUT, .true., ak_sc, ak_wide, NB)
+      call ft_matmul_gate_up_q6_k_dc(yg, yu, w_q6k, w_q6k, N_IN, N_OUT, .true., ak_sc, ak_wide, NB)
+      do t = 1, NB
+        call assert_bits_eq(rg(:, t), yg(:, t), "FAIL: fused batched Q6_K gate != dc")
+        call assert_bits_eq(rg(:, t), yu(:, t), "FAIL: fused batched Q6_K up != dc")
+      end do
+
+      call ft_matmul_q8_0_dc(rg, w_q8, N_IN, N_OUT, .true., a8_sc, a8_q, NB)
+      call ft_matmul_q8_0_dc(ru, w_q8, N_IN, N_OUT, .true., a8_sc, a8_q, NB)
+      call ft_matmul_gate_up_q8_0_dc(yg, yu, w_q8, w_q8, N_IN, N_OUT, .true., a8_sc, a8_q, NB)
+      do t = 1, NB
+        call assert_bits_eq(rg(:, t), yg(:, t), "FAIL: fused batched Q8_0 gate != dc")
+        call assert_bits_eq(ru(:, t), yu(:, t), "FAIL: fused batched Q8_0 up != dc")
+      end do
+    end block
   end subroutine test_dc_fused_quant_and_batched_matmul
 
   subroutine test_dc_widened_qkv_gate_up_and_gpu_layout()
@@ -674,7 +712,7 @@ contains
   !> ft_deltanet.f90, and ft_math_portable.f90 has default(none), zero cross-module
   !> calls, zero ieee_arithmetic global constants, and zero int(..., int8) narrowing.
   subroutine test_gpu_offload_purity_gate()
-    call check_dc_purity_file("src/kernels/ft_kernels_par.f90", 26)
+    call check_dc_purity_file("src/kernels/ft_kernels_par.f90", 30)
     call check_dc_purity_file("src/kernels/ft_deltanet.f90", 1)
     call check_dc_purity_file("src/core/ft_math_portable.f90", 2)
   end subroutine test_gpu_offload_purity_gate

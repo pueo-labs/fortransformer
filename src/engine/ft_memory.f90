@@ -64,12 +64,14 @@ contains
       if (all_logits) per_col = per_col + 4_int64 * int(hp%n_vocab, int64)
     end if
     if (hp%gated_attention) per_col = per_col + 12_int64 * q
-    ! A K-quant kernel turns scales and group sums around, 36 bytes a block, for
-    ! tokens rounded up to 8.
+    ! A batched quantized kernel packs active tokens into contiguous int16
+    ! panels (bounded to 384 KiB) plus token-major scales and group sums for
+    ! up to 32 tokens rounded up to 8.
     dim = max(d, f, q)
     if (hp%n_experts > 0) dim = max(dim, int(hp%n_ff_exp, int64))
     if (hp%n_recurrent > 0) dim = max(dim, int(hp%delta%d, int64) * int(hp%delta%heads, int64))
-    nbytes = tile * per_col + 8_int64 * ((tile + 7_int64) / 8_int64) * 36_int64 * blocks(dim, FT_QK_K)
+    nbytes = tile * per_col + 8_int64 * ((min(tile, 32_int64) + 7_int64) / 8_int64) * 36_int64 * blocks(dim, FT_QK_K) + &
+             2_int64 * min(dim * min(tile, 32_int64), 196608_int64)
     if (hp%n_recurrent > 0) nbytes = nbytes + ft_delta_work_bytes(hp%delta, int(tile))
   end function ft_prefill_bytes
 

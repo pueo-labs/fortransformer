@@ -348,6 +348,63 @@ so no gain is claimed there. With
 gfortran on one thread, Q4_K prompt kernels were 1.4 to 1.8 times as fast from
 15 tokens up, and Q6_K did not change.
 
+### Packed activation panels, register blocking and fused Gate+Up
+
+Inspecting `gfortran 16.2.0` output on the previous 4-row `tile_dots` loop showed
+two bottlenecks in batched FFN projections:
+
+1. **Register spills in `tile_dots`:** unrolling 256 `int16` multiply-adds over
+   four tokens at once exceeded 16 vector registers on x86_64, spilling 9 of 16
+   coefficient vectors to stack memory and reloading them per 4-token step.
+2. **4 KiB L1D cache-set aliasing:** column-major `act_q(n_in, nb)` has column
+   strides of 4,096 B (`n_in = 2048`), 8,192 B (`n_in = 4096`), and 12,288 B
+   (`n_in = 6144`), exact multiples of the 4 KiB L1D way size.
+
+The K-quant (`Q4_K`, `Q5_K`, `Q6_K`, `Q3_K`, `IQ4_XS`) and `Q8_0` prompt kernels
+now pack each active token group (up to 32 tokens, bounded to at most 384 KiB in
+`ft_prefill_bytes`) into contiguous superblock panels `act_p(block_len, group, n_sb)`
+with 512-byte column stride (`64` bytes for `Q8_0`), and run a `4x2` register-blocked
+`tile_dots_4` inner loop (6 vector loads per 8 `int16` multiply-adds, zero stack
+spills in 16 vector registers; `4x1` under `ONE_SUM` for wide-bandwidth LLVM
+vectorizers). In addition, `ft_matmul_gate_up_{q4_k,q5_k,q6_k,q8_0}_dc` pack
+activation panels once per token group and dispatch both FFN Gate and Up row
+blocks in a single `do concurrent` pass for both dense prefill and sparse MoE
+expert batches. Integer sums stay exact and block accumulation order is unchanged,
+so all outputs remain bit-identical (`T0`) to single-token `opt`/`par`.
+
+Paired alternating A-B measurements (`main` at `9d36e00` vs this change, 2 rounds x
+5 repetitions, single-thread `gfortran 16.2.0` on a shared Windows Ryzen 9 5950X;
+SSE2 = `--profile release`, AVX2 = `--profile release --flag "-march=x86-64-v3"`):
+
+| Workload (bit-identical digests) | Width | SSE2 before | SSE2 after | SSE2 ratio | AVX2 before | AVX2 after | AVX2 ratio |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `Q4_K` `2048 -> 6144` (`measure_projection`) | 16 | 12.28 ms | 8.57 ms | 1.43x | 7.88 ms | 4.57 ms | 1.72x |
+| `Q4_K` `2048 -> 6144` (`measure_projection`) | 31 | 21.09 ms | 17.43 ms | 1.21x | 14.58 ms | 6.67 ms | 2.19x |
+| `Q4_K` `2048 -> 6144` (`measure_projection`) | 64 | 35.59 ms | 23.47 ms | 1.52x | 31.50 ms | 15.65 ms | 2.01x |
+| `Q6_K` `6144 -> 2048` (`measure_projection`) | 16 | 12.28 ms | 10.38 ms | 1.18x | 6.37 ms | 4.85 ms | 1.31x |
+| `Q6_K` `6144 -> 2048` (`measure_projection`) | 31 | 24.19 ms | 17.30 ms | 1.40x | 14.58 ms | 9.45 ms | 1.54x |
+| `Q6_K` `6144 -> 2048` (`measure_projection`) | 64 | 50.01 ms | 34.45 ms | 1.45x | 28.09 ms | 18.65 ms | 1.51x |
+| `Q8_0` `2048 -> 6144` | 16 | 20.32 ms | 14.00 ms | 1.45x | 19.10 ms | 10.98 ms | 1.74x |
+| `Q8_0` `2048 -> 6144` | 64 | 83.11 ms | 53.48 ms | 1.55x | 77.40 ms | 41.72 ms | 1.85x |
+| `Q4_K` Gate+Up `2048 -> 6144 x2` (fused) | 64 | 71.18 ms | 71.99 ms | 0.99x | 62.99 ms | 29.04 ms | 2.17x |
+| Synthetic 4L dense `Q4_K_M` (`1024 / 3072`) | `pp64` | 179.81 ms | 131.59 ms | 1.37x | 129.97 ms | 81.28 ms | 1.60x |
+| Synthetic 4L dense `Q4_K_M` (`1024 / 3072`) | `pp256` | 853.80 ms | 750.33 ms | 1.14x | 607.93 ms | 428.21 ms | 1.42x |
+| Synthetic 4L dense `Q8_0` (`1024 / 3072`) | `pp64` | 330.57 ms | 246.29 ms | 1.34x | 280.33 ms | 187.90 ms | 1.49x |
+| Synthetic 4L dense `Q8_0` (`1024 / 3072`) | `pp256` | 1376.91 ms | 1050.53 ms | 1.31x | 1255.96 ms | 827.60 ms | 1.52x |
+| `measure_moe` `Q4_K` repeated (32e top-4) | 64 | 33.90 ms | 33.36 ms | 1.02x | 32.37 ms | 21.71 ms | 1.49x |
+| `measure_moe` `Q4_K` repeated (32e top-4) | 256 | 195.08 ms | 200.83 ms | 0.97x | 234.50 ms | 147.03 ms | 1.59x |
+| `measure_moe` `Q8_0` repeated (32e top-4) | 256 | 284.91 ms | 237.16 ms | 1.20x | 260.78 ms | 212.85 ms | 1.23x |
+
+Stage breakdown from `fpm run --profile release --flag "-march=x86-64-v3" --example measure_projection -- --breakdown`
+at `nb = 64` (AVX2, ms):
+- `Q4_K` (`2048 -> 6144`): quant `0.22`, panel pack `0.07`, unpack `0.64`, integer dot `12.16`, rescale `2.95` (panel pack is 0.4% of total).
+- `Q6_K` (`6144 -> 2048`): quant `0.71`, panel pack `0.21`, unpack `1.32`, integer dot `12.40`, rescale `0.84` (panel pack is 1.4% of total).
+
+**Negative results and scope notes:**
+- On single-thread `gfortran`, fused `Q4_K` Gate+Up matches two separate `ft_matmul_q4_k_dc` calls within 2 to 4% (29.04 ms vs 27.92 ms at `nb = 64` AVX2; 11.69 ms vs 11.71 ms at `nb = 16` AVX2) because single-thread `do concurrent` pays no thread barrier cost; its primary structural benefit is halving `pack_k_panel` passes and `do concurrent` launches on multi-thread CPU and GPU targets.
+- Branch-fused `F32` Gate+Up (`if (j <= n_ff)` inside `do concurrent (t = 1:nb, j = 1:2*n_ff)`) regressed to `0.69x` to `0.97x` on both SSE2 and AVX2 because the branch broke auto-vectorization; it was rejected and `F32` keeps separate `ft_matmul_f32_dc` calls.
+- All timings above are single-thread Windows `gfortran 16.2.0` on a shared host. Multi-thread Gorgon Halo `amdflang` and same-host native `llama.cpp` comparisons for [Issue #95](https://github.com/pueo-labs/fortransformer/issues/95) remain open until measured on that machine.
+
 ### Small weight types
 
 Wave 61 added `Q3_K`, `IQ4_XS`, `IQ4_NL` and `Q5_1`. The same model in three files, one core, gfortran 16.2 with

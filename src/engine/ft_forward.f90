@@ -46,6 +46,8 @@ module ft_forward
                             ft_matmul_f32_dc, ft_matmul_f16_dc, ft_matmul_bf16_dc, ft_lora_add_dc, &
                             ft_matmul_q8_0_dc, ft_matmul_q4_0_dc, ft_matmul_q5_0_dc, &
                             ft_matmul_q4_k_dc, ft_matmul_q5_k_dc, ft_matmul_q6_k_dc, ft_quantize_q8_k_wide, &
+                            ft_matmul_gate_up_q4_k_dc, ft_matmul_gate_up_q5_k_dc, &
+                            ft_matmul_gate_up_q6_k_dc, ft_matmul_gate_up_q8_0_dc, &
                             ft_attention_gqa_f32_dc, ft_attention_gqa_f16kv_dc, &
                             ft_attention_gqa_q8kv_dc, &
                             ft_attention_gqa_f16kv_grouped_dc, ft_grouped_heads_fit, &
@@ -1271,8 +1273,8 @@ contains
               call ft_quantize_q8_k_wide(xb_blk(:, t), d, qk_sc(:, t), qk_q(:, t), qk_bs(:, t))
             end do
           end if
-          call matmul_weight_prequant(hb_blk, model%layers(l)%wgate, xb_blk, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
-          call matmul_weight_prequant(hb2_blk, model%layers(l)%wup, xb_blk, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
+          call matmul_gate_up_prequant(hb_blk, hb2_blk, model%layers(l)%wgate, model%layers(l)%wup, &
+                                       xb_blk, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
 
           do t = 1, nb
             if (allocated(model%layers(l)%bgate)) call ft_bias_add_f32_ref(hb_blk(:, t), model%layers(l)%bgate, n_ff)
@@ -1965,6 +1967,48 @@ contains
     call lora_add_blk(y, w, x, nb)
   end subroutine matmul_weight_prequant
 
+  pure subroutine matmul_gate_up_prequant(yg, yu, wg, wu, x, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
+    real(real32), contiguous, intent(out) :: yg(:, :), yu(:, :)
+    type(ft_weight_2d_t), intent(in) :: wg, wu
+    real(real32), contiguous, intent(in) :: x(:, :), q8_sc(:, :), qk_sc(:, :)
+    integer(int8), contiguous, intent(in) :: q8_q(:, :)
+    integer(int16), contiguous, intent(in) :: qk_q(:, :)
+    integer(int32), contiguous, intent(in) :: qk_bs(:, :)
+    integer, intent(in) :: nb
+
+    if (wg%ggml_type == wu%ggml_type .and. (wg%is_le .eqv. wu%is_le) .and. &
+        wg%n_in == wu%n_in .and. wg%n_out == wu%n_out) then
+      select case (wg%ggml_type)
+      case (GGML_TYPE_Q4_K)
+        call ft_matmul_gate_up_q4_k_dc(yg, yu, wg%raw, wu%raw, wg%n_in, wg%n_out, wg%is_le, &
+                                       qk_sc, qk_q, qk_bs, nb)
+        call lora_add_blk(yg, wg, x, nb)
+        call lora_add_blk(yu, wu, x, nb)
+        return
+      case (GGML_TYPE_Q5_K)
+        call ft_matmul_gate_up_q5_k_dc(yg, yu, wg%raw, wu%raw, wg%n_in, wg%n_out, wg%is_le, &
+                                       qk_sc, qk_q, qk_bs, nb)
+        call lora_add_blk(yg, wg, x, nb)
+        call lora_add_blk(yu, wu, x, nb)
+        return
+      case (GGML_TYPE_Q6_K)
+        call ft_matmul_gate_up_q6_k_dc(yg, yu, wg%raw, wu%raw, wg%n_in, wg%n_out, wg%is_le, &
+                                       qk_sc, qk_q, nb)
+        call lora_add_blk(yg, wg, x, nb)
+        call lora_add_blk(yu, wu, x, nb)
+        return
+      case (GGML_TYPE_Q8_0)
+        call ft_matmul_gate_up_q8_0_dc(yg, yu, wg%raw, wu%raw, wg%n_in, wg%n_out, wg%is_le, &
+                                       q8_sc, q8_q, nb)
+        call lora_add_blk(yg, wg, x, nb)
+        call lora_add_blk(yu, wu, x, nb)
+        return
+      end select
+    end if
+    call matmul_weight_prequant(yg, wg, x, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
+    call matmul_weight_prequant(yu, wu, x, q8_sc, q8_q, qk_sc, qk_q, qk_bs, nb)
+  end subroutine matmul_gate_up_prequant
+
   !> Add an attached adapter's part to one projection. The fast form gives the
   !> same bits as lora_add_blk. At scale 0 the projection keeps its bits.
   pure subroutine lora_add_vec(y, w, x, fast)
@@ -2345,10 +2389,8 @@ contains
     logical, intent(in) :: do_det
     integer :: g
 
-    call matmul_weight_prequant(moe%hb, gate, moe%x, moe%q8_sc, moe%q8_q, &
-                                moe%qk_sc, moe%qk_q, moe%qk_bs, n_g)
-    call matmul_weight_prequant(moe%hb2, up, moe%x, moe%q8_sc, moe%q8_q, &
-                                moe%qk_sc, moe%qk_q, moe%qk_bs, n_g)
+    call matmul_gate_up_prequant(moe%hb, moe%hb2, gate, up, moe%x, moe%q8_sc, moe%q8_q, &
+                                 moe%qk_sc, moe%qk_q, moe%qk_bs, n_g)
     do g = 1, n_g
       if (do_det) then
         call ft_swiglu_portable(moe%hbo(:, g), moe%hb(:, g), moe%hb2(:, g), n_ff)
