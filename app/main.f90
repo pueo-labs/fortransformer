@@ -45,7 +45,7 @@ program main
                             ft_spec_stats_t, ft_generate_speculative, ft_generate_prompt_lookup, &
                             ft_context_t, ft_agent_result_t, ft_eval_case_t, &
                             ft_eval_suite_result_t, ft_context_init, &
-                            ft_agent_run, ft_eval_run_suite, &
+                            ft_agent_run, ft_agent_format_json, ft_eval_run_suite, &
                             ft_print_agent_report, ft_print_eval_suite_report, &
                             ft_choice_result_t, ft_generate_choices_constrained, &
                             ft_generate_json_constrained, ft_generate_namelist_constrained, &
@@ -3431,12 +3431,7 @@ contains
     if (.not. ft_is_ok(st)) call fail_status(st)
 
     if (json_mode) then
-      write (output_unit, '(a,a,a,a,a,i0,a,i0,a,i0,a,i0,a,i0,a,a,a,a,a)') &
-        '{"model":"', ft_json_escape(model%hp%name), '","goal":"', ft_json_escape(goal_text), &
-        '","steps":', ares%n_steps, ',"tool_calls":', ares%n_tool_calls, &
-        ',"tool_ok":', ares%n_tool_ok, ',"generated_tokens":', ares%total_generated, &
-        ',"cached_tokens":', ares%total_cached, ',"elapsed_secs":', ft_json_real64(ares%elapsed_secs), &
-        ',"final_answer":"', ft_json_escape(ares%final_answer), '"}'
+      write (output_unit, '(a)') ft_agent_format_json(model%hp%name, goal_text, ares)
     else
       call ft_print_agent_report(model%hp%name, ares, output_unit)
     end if
