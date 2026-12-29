@@ -3806,18 +3806,20 @@ contains
   subroutine run_graph_cmd(total_args)
     integer, intent(in) :: total_args
     integer :: idx, i, hops, n_matched, ios, l_p
-    logical :: has_q, json_mode, imports
+    logical :: has_q, json_mode, imports, calls
     character(len=:), allocatable :: a, v, q_str, ctx_out
     type(ft_kg_t) :: kg
     type(ft_status_t) :: st
 
-    hops = 2; has_q = .false.; json_mode = .false.; imports = .false.
+    hops = 2; has_q = .false.; json_mode = .false.; imports = .false.; calls = .false.
     allocate (character(len=0) :: q_str)
     idx = 2
     do while (idx <= total_args)
       call get_option(idx, a)
       if (a == "--imports") then
         imports = .true.; idx = idx + 1
+      else if (a == "--calls") then
+        calls = .true.; idx = idx + 1
       else if (a == "--hops") then
         if (idx + 1 > total_args) call fail_usage("--hops requires a value", "graph")
         call get_arg_alloc(idx + 1, v)
@@ -3847,7 +3849,7 @@ contains
       if (l_p >= 4 .and. (a(max(1, l_p - 3):l_p) == ".tsv" .or. a(max(1, l_p - 3):l_p) == ".TSV")) then
         call ft_kg_load_tsv(kg, a, st)
       else
-        call ft_kg_index_fortran_file(kg, a, st, imports=imports)
+        call ft_kg_index_fortran_file(kg, a, st, imports=imports, calls=calls)
       end if
       if (.not. ft_is_ok(st)) call fail_status(st)
     end do

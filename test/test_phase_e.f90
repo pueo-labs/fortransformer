@@ -54,6 +54,7 @@ program test_phase_e
   call test_constrained_choices_team_and_mcp()
   call test_graph_use_statements()
   call test_graph_imports()
+  call test_graph_scoped_calls()
   call test_graph_statements()
   call test_graph_interfaces()
   call test_graph_limits()
@@ -403,6 +404,136 @@ contains
     call assert_true(n == size(local), "exact import edge count")
     call ft_kg_free(kg)
   end subroutine test_graph_imports
+
+  subroutine test_graph_scoped_calls()
+    character(*), parameter :: path = "test_phase_e_calls.tmp"
+    type(ft_kg_t) :: kg
+    type(ft_status_t) :: st
+    integer :: u, i, n_calls, n_unres, n_m
+    logical :: found_rename, found_fwd, found_local_use, found_if_call, found_cont
+    logical :: found_tb, found_ext, found_prog_call, found_internal, found_kv
+    character(len=:), allocatable :: ctx_s
+
+    open (newunit=u, file=path, status="replace", action="write")
+    write (u, '(a)') &
+      "module alpha", &
+      "  use kv_mod, only: reset_kv => ft_kv_cache_reset, &", &
+      "    &direct_fn", &
+      "  use mystery_mod", &
+      "  interface", &
+      "    subroutine iface_only()", &
+      "      call never_indexed()", &
+      "    end subroutine iface_only", &
+      "  end interface", &
+      "contains", &
+      "  subroutine entry_pt(ok)", &
+      "    use local_mod, only: lcall => target_sub", &
+      "    logical, intent(in) :: ok", &
+      "    print *, 'call fake_string()'", &
+      "    ! call fake_comment()", &
+      "    call reset_kv()", &
+      "    call forward_helper()", &
+      "    if (.not. ok) call lcall(1)", &
+      "    call &", &
+      "      direct_fn()", &
+      "    call obj%run_step()", &
+      "    call external_unknown()", &
+      "  contains", &
+      "    subroutine inner_work()", &
+      "      call forward_helper()", &
+      "    end subroutine inner_work", &
+      "  end subroutine entry_pt", &
+      "  subroutine forward_helper()", &
+      "    integer :: call_count", &
+      "    call_count = 1", &
+      "  end subroutine forward_helper", &
+      "end module alpha", &
+      "program runner", &
+      "  use alpha, only: entry_pt", &
+      "  call entry_pt(.true.)", &
+      "end program runner"
+    close (u)
+
+    ! Default mode (calls=.false.) emits zero call edges (100% backward compatible).
+    call ft_kg_init(kg)
+    call ft_kg_index_fortran_file(kg, path, st)
+    call assert_true(ft_is_ok(st), "default graph index succeeds on call fixture")
+    do i = 1, kg%n_edges
+      call assert_true(kg%edges(i)%predicate /= "calls" .and. &
+                       kg%edges(i)%predicate /= "calls_unresolved", &
+                       "default mode emits no call edges")
+    end do
+    call ft_kg_free(kg)
+
+    ! Opt-in calls + imports mode resolves scoped calls accurately.
+    call ft_kg_init(kg)
+    call ft_kg_index_fortran_file(kg, path, st, imports=.true., calls=.true.)
+    call delete_file(path)
+    call assert_true(ft_is_ok(st), "scoped call graph index succeeds")
+
+    n_calls = 0; n_unres = 0
+    found_rename = .false.; found_fwd = .false.; found_local_use = .false.
+    found_if_call = .false.; found_cont = .false.; found_tb = .false.
+    found_ext = .false.; found_prog_call = .false.; found_internal = .false.
+    do i = 1, kg%n_edges
+      if (kg%edges(i)%predicate == "calls") then
+        n_calls = n_calls + 1
+        if (kg%nodes(kg%edges(i)%src)%id == "alpha::entry_pt" .and. &
+            kg%nodes(kg%edges(i)%dst)%id == "kv_mod::ft_kv_cache_reset" .and. &
+            kg%edges(i)%source_ref == path // ":16") found_rename = .true.
+        if (kg%nodes(kg%edges(i)%src)%id == "alpha::entry_pt" .and. &
+            kg%nodes(kg%edges(i)%dst)%id == "alpha::forward_helper") found_fwd = .true.
+        if (kg%nodes(kg%edges(i)%src)%id == "alpha::entry_pt" .and. &
+            kg%nodes(kg%edges(i)%dst)%id == "local_mod::target_sub" .and. &
+            kg%edges(i)%source_ref == path // ":18") then
+          found_local_use = .true.
+          found_if_call = .true.
+        end if
+        if (kg%nodes(kg%edges(i)%src)%id == "alpha::entry_pt" .and. &
+            kg%nodes(kg%edges(i)%dst)%id == "kv_mod::direct_fn" .and. &
+            kg%edges(i)%source_ref == path // ":19") found_cont = .true.
+        if (kg%nodes(kg%edges(i)%src)%id == "alpha::inner_work" .and. &
+            kg%nodes(kg%edges(i)%dst)%id == "alpha::forward_helper") found_internal = .true.
+        if (kg%nodes(kg%edges(i)%src)%id == "runner" .and. &
+            kg%nodes(kg%edges(i)%dst)%id == "alpha::entry_pt") found_prog_call = .true.
+      else if (kg%edges(i)%predicate == "calls_unresolved") then
+        n_unres = n_unres + 1
+        if (kg%nodes(kg%edges(i)%src)%id == "alpha::entry_pt" .and. &
+            kg%nodes(kg%edges(i)%dst)%id == "unresolved::obj%run_step") found_tb = .true.
+        if (kg%nodes(kg%edges(i)%src)%id == "alpha::entry_pt" .and. &
+            kg%nodes(kg%edges(i)%dst)%id == "unresolved::external_unknown") found_ext = .true.
+      end if
+    end do
+    call assert_true(n_calls == 6, "exact resolved call count")
+    call assert_true(n_unres == 2, "exact unresolved call count")
+    call assert_true(found_rename, "call resolved via USE ONLY rename")
+    call assert_true(found_fwd, "call resolved via forward host-module procedure")
+    call assert_true(found_local_use .and. found_if_call, "single-line if-call resolved via procedure-local USE ONLY")
+    call assert_true(found_cont, "continued call statement cites first line")
+    call assert_true(found_internal, "nested contains internal procedure call scoped cleanly")
+    call assert_true(found_prog_call, "top-level program call resolved via USE ONLY")
+    call assert_true(found_tb, "type-bound call marked calls_unresolved")
+    call assert_true(found_ext, "unqualified external call marked calls_unresolved")
+    call ft_kg_free(kg)
+
+    ! Real-source regression: answer "Which routines reset the KV cache?" on ft_agent.f90
+    call ft_kg_init(kg)
+    call ft_kg_index_fortran_file(kg, "src/engine/ft_agent.f90", st, imports=.true., calls=.true.)
+    call assert_true(ft_is_ok(st), "index real src/engine/ft_agent.f90 with --imports --calls")
+    found_kv = .false.
+    do i = 1, kg%n_edges
+      if (kg%edges(i)%predicate == "calls" .and. &
+          kg%nodes(kg%edges(i)%src)%id == "ft_agent::ft_agent_run" .and. &
+          kg%nodes(kg%edges(i)%dst)%id == "ft_kv_cache::ft_kv_cache_reset") then
+        found_kv = .true.
+      end if
+    end do
+    call assert_true(found_kv, "ft_agent::ft_agent_run --calls--> ft_kv_cache::ft_kv_cache_reset")
+    call ft_kg_query_context(kg, "ft_kv_cache::ft_kv_cache_reset", 1, 2048, ctx_s, n_m)
+    call assert_true(n_m >= 1 .and. index(ctx_s, "ft_agent::ft_agent_run") > 0, &
+                     "CSR query returns scoped KV cache reset callers")
+    call ft_kg_free(kg)
+  end subroutine test_graph_scoped_calls
 
   subroutine test_graph_statements()
     character(len=*), parameter :: path = "test_graph_statements.tmp"
