@@ -93,7 +93,14 @@ module fortransformer
                         ft_generate_sampled_ref, ft_print_token_trace, ft_receipt_replay
   use ft_receipt, only: ft_receipt_t, ft_receipt_step_t, ft_receipt_diff_t, ft_receipt_begin, &
                         ft_receipt_write, ft_receipt_read, ft_receipt_compare, ft_receipt_flags, &
-                        FT_RECEIPT_SAME_BITS, FT_RECEIPT_SAME_TOKENS, FT_RECEIPT_DIFFERENT
+                        FT_RECEIPT_SAME_BITS, FT_RECEIPT_SAME_TOKENS, FT_RECEIPT_DIFFERENT, &
+                        FT_RUN_KIND_AGENT, FT_RUN_KIND_TEAM, &
+                        FT_RUN_DIVERGE_NONE, FT_RUN_DIVERGE_MODEL, FT_RUN_DIVERGE_TOOL, &
+                        FT_RUN_DIVERGE_FILE, FT_RUN_DIVERGE_BOARD, &
+                        ft_run_step_receipt_t, ft_board_digest_t, ft_run_receipt_t, &
+                        ft_run_receipt_diff_t, ft_receipt_is_run_file, ft_run_receipt_init, &
+                        ft_run_receipt_add_step, ft_run_receipt_add_post, ft_run_receipt_write, &
+                        ft_run_receipt_read, ft_run_receipt_diverge_name
   use ft_speculative, only: ft_spec_stats_t, ft_generate_speculative, &
                             ft_generate_prompt_lookup
   use ft_agent, only: FT_AGENT_MAX_MEM, FT_AGENT_MAX_STEPS, FT_AGENT_MAX_CALL_RETRIES, &
@@ -116,7 +123,8 @@ module fortransformer
                       ft_context_render_tokens, ft_context_meter, ft_cap_tool_output, &
                       ft_agent_default_system_prompt, ft_parse_tool_call, &
                       ft_agent_exec_tool, ft_agent_run, ft_eval_run_suite, &
-                      ft_print_agent_report, ft_print_eval_suite_report
+                      ft_print_agent_report, ft_print_eval_suite_report, &
+                      ft_agent_tool_args_json, ft_run_receipt_replay
   use ft_decision, only: ft_decision_head_t, ft_decision_result_t, ft_decision_fit, &
                          ft_decision_predict, ft_decision_tokens
   use ft_constrained, only: ft_choice_result_t, ft_json_fsm_t, ft_nml_fsm_t, &
@@ -185,7 +193,14 @@ module fortransformer
   public :: int8, int16, int32, int64, real32, real64
   public :: ft_receipt_t, ft_receipt_step_t, ft_receipt_diff_t, ft_receipt_begin, ft_receipt_replay, &
             ft_receipt_write, ft_receipt_read, ft_receipt_compare, ft_receipt_flags, &
-            FT_RECEIPT_SAME_BITS, FT_RECEIPT_SAME_TOKENS, FT_RECEIPT_DIFFERENT
+            FT_RECEIPT_SAME_BITS, FT_RECEIPT_SAME_TOKENS, FT_RECEIPT_DIFFERENT, &
+            FT_RUN_KIND_AGENT, FT_RUN_KIND_TEAM, &
+            FT_RUN_DIVERGE_NONE, FT_RUN_DIVERGE_MODEL, FT_RUN_DIVERGE_TOOL, &
+            FT_RUN_DIVERGE_FILE, FT_RUN_DIVERGE_BOARD, &
+            ft_run_step_receipt_t, ft_board_digest_t, ft_run_receipt_t, &
+            ft_run_receipt_diff_t, ft_receipt_is_run_file, ft_run_receipt_init, &
+            ft_run_receipt_add_step, ft_run_receipt_add_post, ft_run_receipt_write, &
+            ft_run_receipt_read, ft_run_receipt_diverge_name
   public :: ft_memory_plan_t, ft_memory_plan, ft_prefill_bytes, ft_workspace_bytes
   public :: ft_model_cache_init, ft_model_cache_bytes
   public :: ft_lora_load, ft_lora_free, ft_lora_state_id
@@ -281,7 +296,8 @@ module fortransformer
             ft_context_render_tokens, ft_context_meter, ft_cap_tool_output, &
             ft_agent_default_system_prompt, ft_parse_tool_call, &
             ft_agent_exec_tool, ft_agent_run, ft_eval_run_suite, &
-            ft_print_agent_report, ft_print_eval_suite_report
+            ft_print_agent_report, ft_print_eval_suite_report, &
+            ft_agent_tool_args_json, ft_run_receipt_replay
   public :: ft_decision_head_t, ft_decision_result_t, ft_decision_fit, ft_decision_predict, ft_decision_tokens
   public :: ft_choice_result_t, ft_json_fsm_t, ft_nml_fsm_t, &
             ft_json_fsm_init, ft_json_fsm_can_accept, &

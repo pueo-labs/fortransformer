@@ -92,3 +92,59 @@ Library callers use `ft_receipt_begin`, the `receipt` argument of
 `ft_generate_sampled_ref`, `ft_receipt_write`, `ft_receipt_read`,
 `ft_receipt_replay` and `ft_receipt_compare`. The reader treats the file as
 untrusted. Check the model digest before replaying, as the command does.
+
+## Agent and team run receipts
+
+`agent --receipt` and `team --receipt` record multi-step runs in the
+`fortransformer run-receipt 1` format, and `replay` accepts either format:
+
+```sh
+fortransformer agent --deterministic --receipt agent-run.txt model.gguf "Compute sqrt(1957^2 + 2026^2)."
+fortransformer team --deterministic --receipt team-run.txt model.gguf "Verify the calculation."
+fortransformer replay model.gguf agent-run.txt
+fortransformer replay model.gguf team-run.txt
+```
+
+For each model step, a run receipt stores:
+
+- The role (`agent`, `planner`, `executor`, `verifier`), round and step index.
+- The full prompt token IDs, the reused KV prefix length from the original run,
+  the sampler settings, the generated token IDs, and one SHA-256 of the raw
+  logits per generated token.
+- For tool-calling steps: the tool name, canonical JSON arguments, ok/error
+  status, and a SHA-256 of the tool output bytes.
+- For file-reading tools (`read_file`): the safe relative path and a SHA-256 of
+  the file content at recording time.
+- For team runs: SHA-256 digests of the blackboard posts (`plan`, `evidence`,
+  `draft`, `verdict`, `final`).
+
+`replay` re-runs every recorded model step from an empty KV cache, checks every
+recorded file digest, re-executes recorded tools against their arguments, and
+checks team blackboard post digests. It keeps the same exit statuses (`0` for
+`same bits`, `3` for `same tokens`, `4` for `different`) and names the first
+diverging source (`model`, `tool`, `file`, or `board`) with its step, role, and
+token or item.
+
+**Privacy note:** Unlike a single-turn receipt, an agent or team run receipt
+stores canonical JSON tool arguments and safe relative file paths (when file
+tools ran) so tools and file digests can be re-checked during replay. Treat a
+run receipt with the same care as the prompt and workspace paths.
+
+**Current limits:**
+
+- `agent --receipt` and `team --receipt` default to the reference path (`--ref`)
+  unless `--opt` or `--par` is passed explicitly, matching `run --receipt`.
+  They currently require greedy decoding (`--temp 0`, the default for both
+  commands) and share single-turn receipt limits (single-file model, never
+  replacing an existing file, no LoRA adapters, no expert cache, no typed
+  constrained steps).
+- Offline tests verify fresh-cache replay of reused-prefix multi-step runs
+  across `ref`, `opt`, and `par` paths with F32 and F16 caches on synthetic
+  GGUF models, plus deterministic tool re-execution, file modification
+  detection, and team blackboard digest verification. Cross-compiler Flang vs
+  gfortran testing on real GGUF weights remains to be recorded separately.
+
+Library callers use `ft_run_receipt_init`, the optional `run_receipt` argument
+of `ft_agent_run` and `ft_team_run`, `ft_run_receipt_write`,
+`ft_run_receipt_read`, `ft_receipt_is_run_file`, and `ft_run_receipt_replay`.
+

@@ -12,8 +12,9 @@ program check_commands
   implicit none
   character(len=*), parameter :: LF = new_line("a"), Q = '"'
   character(len=*), parameter :: M = " cmd-model.gguf ", C = " cmd-chat.gguf "
-  character(len=*), parameter :: FILES(14) = [character(len=16) :: "cmd-model.gguf", "cmd-chat.gguf", &
+  character(len=*), parameter :: FILES(16) = [character(len=20) :: "cmd-model.gguf", "cmd-chat.gguf", &
     "cmd-text.txt", "cmd-suite.tsv", "cmd-schema.json", "cmd-list.json", "cmd-code.f90", "cmd-receipt.txt", &
+    "cmd-agent-rec.txt", "cmd-team-rec.txt", &
     "cmd-trace.md", "cmd-in.txt", "cmd-out.txt", "cmd-err.txt", "cmd-file.sig", "cmd-prefix.ftkv"]
   character(len=:), allocatable :: program_path, covered, key, first
   type(ft_status_t) :: st
@@ -102,9 +103,14 @@ program check_commands
   call check("verify cmd-suite.tsv cmd-file.sig "//key, 1, "")
 
   ! Agents and protocols
-  call check("agent --json --max-steps 1 -n 2"//C//"goal", 0, '"stop_reason":"answered"')
+  call check("agent --json --max-steps 1 -n 2 --receipt cmd-agent-rec.txt"//C//"goal", 0, '"stop_reason":"answered"')
+  call check("replay"//C//"cmd-agent-rec.txt", 0, "same bits")
+  call check("replay --ref"//C//"cmd-agent-rec.txt", 0, "model steps")
+  call check("agent --temp 0.5 --receipt cmd-agent-rec.txt"//C//"goal", 2, "greedy")
   call check("agent"//C, 2, "needs a goal")
-  call check("team --json --max-rounds 1 --max-steps 1 -n 2 --save-trace cmd-trace.md"//C//"goal", 0, '"stop_reason":"answered"')
+  call check("team --json --max-rounds 1 --max-steps 1 -n 2 --receipt cmd-team-rec.txt --save-trace cmd-trace.md"//C//"goal", &
+             0, '"stop_reason":"answered"')
+  call check("replay"//C//"cmd-team-rec.txt", 0, "board posts")
   call check("pi -n 2"//C, 0, "nodes=0", input="/context"//LF//"/quit"//LF)
   call check("graph --query alpha cmd-code.f90", 0, "beta")
   call check("graph --json cmd-code.f90", 0, '"triples":')

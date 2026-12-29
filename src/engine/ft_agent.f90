@@ -12,7 +12,7 @@ module ft_agent
                        FT_ERR_CANCELLED
   use ft_utf8, only: ft_terminal_text
   use ft_gguf, only: ft_gguf_info_t, ft_gguf_inspect, ft_gguf_free, ft_gguf_get_string
-  use ft_sha256, only: ft_sha256_file
+  use ft_sha256, only: ft_sha256_file, ft_sha256_string
   use ft_sci_tools, only: ft_sci_integrate_str, ft_sci_solve_str, ft_sci_fft_str, ft_sci_units_str
   use ft_tokenizer, only: ft_tokenizer_t, ft_tokenizer_encode, ft_tokenizer_detokenize
   use ft_chat, only: ft_chat_find_call, ft_chat_opens_reasoning, FT_CHAT_AUTO, ft_chat_msg_t, ft_chat_detect_template, &
@@ -21,7 +21,13 @@ module ft_agent
   use ft_model, only: ft_model_t, ft_workspace_t
   use ft_rng, only: ft_rng_t
   use ft_sampler, only: ft_sampler_params_t
-  use ft_forward, only: ft_gen_stats_t, ft_token_cb_iface, ft_generate_sampled_ref
+  use ft_forward, only: ft_gen_stats_t, ft_token_cb_iface, ft_generate_sampled_ref, ft_receipt_replay
+  use ft_receipt, only: FT_RECEIPT_SAME_BITS, FT_RECEIPT_SAME_TOKENS, FT_RECEIPT_DIFFERENT, &
+                        FT_RUN_KIND_TEAM, FT_RUN_DIVERGE_NONE, FT_RUN_DIVERGE_MODEL, &
+                        FT_RUN_DIVERGE_TOOL, FT_RUN_DIVERGE_FILE, FT_RUN_DIVERGE_BOARD, &
+                        ft_receipt_t, ft_receipt_diff_t, ft_receipt_begin, ft_receipt_compare, &
+                        ft_run_step_receipt_t, ft_run_receipt_t, ft_run_receipt_diff_t, &
+                        ft_run_receipt_add_step
   use ft_eval, only: ft_json_escape, ft_json_real64, ft_json_extract_string
   implicit none
   private
@@ -46,7 +52,8 @@ module ft_agent
             ft_context_render_tokens, ft_context_meter, ft_cap_tool_output, &
             ft_agent_default_system_prompt, ft_parse_tool_call, &
             ft_agent_exec_tool, ft_agent_run, ft_eval_run_suite, &
-            ft_print_agent_report, ft_print_eval_suite_report
+            ft_print_agent_report, ft_print_eval_suite_report, &
+            ft_agent_tool_args_json, ft_run_receipt_replay
 
   !> Called with one short line at each step of an agent or team.
   abstract interface
@@ -2133,6 +2140,13 @@ contains
     out = out // ']}'
   end function ft_tools_mcp_list_json
 
+  !> Public helper returning canonical JSON arguments for a parsed tool call.
+  pure function ft_agent_tool_args_json(call_in) result(js)
+    type(ft_tool_call_t), intent(in) :: call_in
+    character(len=:), allocatable :: js
+    js = tool_call_args_json(call_in)
+  end function ft_agent_tool_args_json
+
   !> Build the JSON arguments payload passed to a tool handler from ft_tool_call_t.
   pure function tool_call_args_json(call_in) result(js)
     type(ft_tool_call_t), intent(in) :: call_in
@@ -2287,7 +2301,8 @@ contains
   subroutine ft_agent_run(model, kv, ws, ctx, user_goal, max_steps, max_step_tokens, &
                           sp, rng, res, status, chat_fmt, no_think, use_opt, use_par, &
                           deterministic, on_token, allow_tools, allow_files, on_progress, &
-                          registry, max_call_retries, step_reply)
+                          registry, max_call_retries, step_reply, run_receipt, receipt_role, &
+                          receipt_round, receipt_seed)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
@@ -2306,8 +2321,19 @@ contains
     type(ft_tool_registry_t), intent(in), optional :: registry
     integer, intent(in), optional :: max_call_retries
     procedure(ft_step_reply_iface), optional :: step_reply
-    logical :: tools_enabled
+    type(ft_run_receipt_t), intent(inout), optional :: run_receipt
+    character(len=*), intent(in), optional :: receipt_role
+    integer, intent(in), optional :: receipt_round
+    integer(int64), intent(in), optional :: receipt_seed
+    logical :: tools_enabled, rec_active
     character(len=96) :: note
+    character(len=:), allocatable :: role_eff
+    integer :: round_eff
+    integer(int64) :: seed_eff
+    type(ft_receipt_t) :: step_model_rec
+    type(ft_run_step_receipt_t) :: step_rec
+    type(ft_status_t) :: st_rec, st_file
+    character(len=64) :: f_sha
 
     integer :: fmt_eff, n_lim, retry_lim, step, n_prev, n_match, i, start_p0, n_kv_gen
     integer :: p_open, p_close, avail_tok, step_tok, bad_call_streak, tool_err_streak
@@ -2332,6 +2358,16 @@ contains
 
     tools_enabled = .true.
     if (present(allow_tools)) tools_enabled = allow_tools
+    rec_active = present(run_receipt) .and. (.not. present(step_reply))
+    role_eff = "agent"
+    if (present(receipt_role)) then
+      if (len_trim(receipt_role) > 0) role_eff = trim(receipt_role)
+    end if
+    round_eff = 0
+    if (present(receipt_round)) round_eff = max(0, receipt_round)
+    seed_eff = 0_int64
+    if (present(run_receipt)) seed_eff = run_receipt%seed
+    if (present(receipt_seed)) seed_eff = receipt_seed
     n_lim = max(1, min(max_steps, FT_AGENT_MAX_STEPS))
     retry_lim = FT_AGENT_MAX_CALL_RETRIES
     if (present(max_call_retries)) retry_lim = max(0, max_call_retries)
@@ -2354,6 +2390,7 @@ contains
     call system_clock(c0, crate)
 
     do step = 1, n_lim
+      step_model_rec%n_steps = 0
       if (present(step_reply)) then
         gstats = ft_gen_stats_t()
         call step_reply(step, ctx, reply_text, gstats, status)
@@ -2410,7 +2447,26 @@ contains
           call on_progress(trim(note))
         end if
 
-        if (present(on_token)) then
+        if (rec_active) then
+          call ft_receipt_begin(step_model_rec, run_receipt%model_sha256, prompt_ids, step_tok, &
+                                seed_eff, sp, kv%kv_type, do_opt, do_par, do_det, st_rec)
+          if (.not. ft_is_ok(st_rec)) then
+            status = st_rec
+            deallocate (delta_ids)
+            goto 900
+          end if
+          if (present(on_token)) then
+            call ft_generate_sampled_ref(model, kv, ws, delta_ids, step_tok, sp, rng, gen_ids, &
+                                         status, use_opt=do_opt, use_par=do_par, deterministic=do_det, &
+                                         start_pos0=start_p0, cached_ids=prompt_ids(:start_p0), stop_str="</tool_call>", &
+                                         on_token=on_token, gen_stats=gstats, receipt=step_model_rec, call_after=opening)
+          else
+            call ft_generate_sampled_ref(model, kv, ws, delta_ids, step_tok, sp, rng, gen_ids, &
+                                         status, use_opt=do_opt, use_par=do_par, deterministic=do_det, &
+                                         start_pos0=start_p0, cached_ids=prompt_ids(:start_p0), stop_str="</tool_call>", &
+                                         gen_stats=gstats, receipt=step_model_rec, call_after=opening)
+          end if
+        else if (present(on_token)) then
           call ft_generate_sampled_ref(model, kv, ws, delta_ids, step_tok, sp, rng, gen_ids, &
                                        status, use_opt=do_opt, use_par=do_par, deterministic=do_det, &
                                        start_pos0=start_p0, cached_ids=prompt_ids(:start_p0), stop_str="</tool_call>", &
@@ -2465,6 +2521,14 @@ contains
       sbuf(step)%truncated_call = .false.
 
       if (gstats%stopped_by_cb) then
+        if (rec_active .and. step_model_rec%n_steps > 0) then
+          call init_step_rec(step_rec, round_eff, step, role_eff, start_p0, step_model_rec)
+          call ft_run_receipt_add_step(run_receipt, step_rec, st_rec)
+          if (.not. ft_is_ok(st_rec)) then
+            status = st_rec
+            goto 900
+          end if
+        end if
         res%stop_reason = FT_STOP_CANCELLED
         exit
       end if
@@ -2472,6 +2536,10 @@ contains
       has_call = .false.
       tcall = ft_tool_call_t()
       if (tools_enabled) call ft_parse_tool_call(opening // reply_text, tcall, has_call)
+
+      if (rec_active .and. step_model_rec%n_steps > 0) then
+        call init_step_rec(step_rec, round_eff, step, role_eff, start_p0, step_model_rec)
+      end if
 
       if (tools_enabled .and. tcall%has_tag .and. .not. tcall%valid) then
         bad_call_streak = bad_call_streak + 1
@@ -2508,6 +2576,13 @@ contains
         call ft_context_add_msg(ctx, "user", tool_msg)
 
         if (bad_call_streak > retry_lim .or. step == n_lim) then
+          if (rec_active .and. step_model_rec%n_steps > 0) then
+            call ft_run_receipt_add_step(run_receipt, step_rec, st_rec)
+            if (.not. ft_is_ok(st_rec)) then
+              status = st_rec
+              goto 900
+            end if
+          end if
           if (tcall%truncated) then
             res%stop_reason = FT_STOP_TRUNCATED_CALL
           else
@@ -2533,6 +2608,24 @@ contains
         else
           tool_err_streak = tool_err_streak + 1
         end if
+        if (rec_active .and. step_model_rec%n_steps > 0) then
+          step_rec%has_tool = .true.
+          step_rec%tool_ok = tool_ok
+          step_rec%tool_name = tcall%name
+          step_rec%tool_args_json = tool_call_args_json(tcall)
+          call ft_sha256_string(tool_out, step_rec%tool_result_sha256)
+          if (tcall%name == "read_file" .and. allocated(tcall%arg_path)) then
+            if (len_trim(tcall%arg_path) > 0 .and. &
+                path_is_safe_relative(tcall%arg_path) .and. .not. path_is_hidden(tcall%arg_path)) then
+              call ft_sha256_file(trim(tcall%arg_path), f_sha, st_file)
+              if (ft_is_ok(st_file)) then
+                step_rec%has_file = .true.
+                step_rec%file_path = trim(tcall%arg_path)
+                step_rec%file_sha256 = f_sha
+              end if
+            end if
+          end if
+        end if
         if (present(on_progress)) then
           write (note, '(a,i0,a)') "step ", step, ": called "
           call on_progress(trim(note) // " " // trim(tcall%name) // trim(merge("        ", ", failed", tool_ok)))
@@ -2544,14 +2637,36 @@ contains
         call ft_context_add_msg(ctx, "user", tool_msg)
 
         if (.not. tool_ok .and. (tool_err_streak > retry_lim .or. step == n_lim)) then
+          if (rec_active .and. step_model_rec%n_steps > 0) then
+            call ft_run_receipt_add_step(run_receipt, step_rec, st_rec)
+            if (.not. ft_is_ok(st_rec)) then
+              status = st_rec
+              goto 900
+            end if
+          end if
           res%stop_reason = FT_STOP_TOOL_ERROR
           exit
         end if
       else
+        if (rec_active .and. step_model_rec%n_steps > 0) then
+          call ft_run_receipt_add_step(run_receipt, step_rec, st_rec)
+          if (.not. ft_is_ok(st_rec)) then
+            status = st_rec
+            goto 900
+          end if
+        end if
         call ft_context_add_msg(ctx, "assistant", reply_text)
         res%final_answer = reply_text
         res%stop_reason = FT_STOP_ANSWERED
         exit
+      end if
+
+      if (rec_active .and. step_model_rec%n_steps > 0) then
+        call ft_run_receipt_add_step(run_receipt, step_rec, st_rec)
+        if (.not. ft_is_ok(st_rec)) then
+          status = st_rec
+          goto 900
+        end if
       end if
 
       deallocate (prompt_ids, gen_ids)
@@ -2560,6 +2675,7 @@ contains
     if (res%stop_reason == FT_STOP_NONE) then
       res%stop_reason = FT_STOP_STEP_LIMIT
     end if
+    if (present(run_receipt)) run_receipt%stop_reason = res%stop_reason
 
     call system_clock(c1)
     if (crate > 0_int64 .and. c1 > c0) then
@@ -2577,6 +2693,26 @@ contains
     if (allocated(prev_ids)) deallocate (prev_ids)
     if (allocated(prompt_ids)) deallocate (prompt_ids)
     if (allocated(gen_ids)) deallocate (gen_ids)
+  contains
+    subroutine init_step_rec(dst, rd, sn, rl, pfx, mstep)
+      type(ft_run_step_receipt_t), intent(out) :: dst
+      integer, intent(in) :: rd, sn, pfx
+      character(len=*), intent(in) :: rl
+      type(ft_receipt_t), intent(in) :: mstep
+      dst%round = rd
+      dst%step_num = sn
+      dst%role = rl
+      dst%reused_prefix = pfx
+      dst%model_step = mstep
+      dst%has_tool = .false.
+      dst%tool_ok = .false.
+      dst%tool_name = ""
+      dst%tool_args_json = "{}"
+      dst%tool_result_sha256 = ""
+      dst%has_file = .false.
+      dst%file_path = ""
+      dst%file_sha256 = ""
+    end subroutine init_step_rec
   end subroutine ft_agent_run
 
   !===========================================================================
@@ -2801,5 +2937,253 @@ contains
     end do
     write (u, '(a)') repeat("=", 78)
   end subroutine ft_print_eval_suite_report
+
+  !===========================================================================
+  ! 6. Multi-Step Agent / Team Run Receipt Replay (Model + Tools + Files + Board)
+  !===========================================================================
+
+  !> Replay every recorded model step from an empty KV cache, check recorded file
+  !> SHA-256 digests, re-execute deterministic tools against their recorded arguments,
+  !> verify team blackboard digests, and report the first divergence.
+  subroutine ft_run_receipt_replay(model, recorded, diff, status, use_opt, use_par, &
+                                   deterministic, registry)
+    type(ft_model_t), intent(in) :: model
+    type(ft_run_receipt_t), intent(in) :: recorded
+    type(ft_run_receipt_diff_t), intent(out) :: diff
+    type(ft_status_t), intent(out) :: status
+    logical, intent(in), optional :: use_opt, use_par, deterministic
+    type(ft_tool_registry_t), intent(in), optional :: registry
+
+    integer, parameter :: MAX_ROUNDS_TRACK = 8
+    integer :: s, j, r_idx, prev_round
+    logical :: do_opt, do_par, do_det, parsed, tool_ok, check_post
+    type(ft_receipt_t) :: replayed_step
+    type(ft_receipt_diff_t) :: step_diff
+    type(ft_context_t) :: replay_ctx
+    type(ft_tool_call_t) :: tcall
+    type(ft_status_t) :: st_loc
+    integer(int32), allocatable :: tok_ids(:)
+    character(len=:), allocatable :: prev_role, cur_role, step_text, call_payload
+    character(len=:), allocatable :: tool_out, plan_txt, final_draft
+    character(len=64) :: actual_sha
+    type :: round_track_t
+      character(len=:), allocatable :: draft
+      character(len=:), allocatable :: evidence
+      character(len=:), allocatable :: verdict
+    end type round_track_t
+    type(round_track_t) :: rounds(MAX_ROUNDS_TRACK)
+
+    diff = ft_run_receipt_diff_t()
+    diff%first_role = ""
+    diff%first_tool = ""
+    diff%detail = ""
+
+    if (.not. model%loaded .or. .not. allocated(recorded%steps) .or. recorded%n_steps < 1) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "run replay needs a loaded model and at least one recorded step")
+      return
+    end if
+    if (model%has_lora) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "a run receipt names one model file, so replay refuses an adapter")
+      return
+    end if
+
+    do_opt = recorded%use_opt
+    do_par = recorded%use_par
+    do_det = recorded%deterministic
+    if (present(use_opt)) do_opt = use_opt
+    if (present(use_par)) do_par = use_par
+    if (present(deterministic)) do_det = deterministic
+
+    plan_txt = ""
+    final_draft = ""
+    do r_idx = 1, MAX_ROUNDS_TRACK
+      rounds(r_idx)%draft = ""
+      rounds(r_idx)%evidence = ""
+      rounds(r_idx)%verdict = ""
+    end do
+
+    call ft_context_init(replay_ctx)
+    prev_role = ""
+    prev_round = -1
+
+    do s = 1, recorded%n_steps
+      cur_role = "agent"
+      if (allocated(recorded%steps(s)%role)) cur_role = recorded%steps(s)%role
+      if (cur_role /= prev_role .or. recorded%steps(s)%round /= prev_round) then
+        call ft_context_init(replay_ctx)
+        prev_role = cur_role
+        prev_round = recorded%steps(s)%round
+      end if
+
+      call ft_receipt_replay(model, recorded%steps(s)%model_step, replayed_step, status, &
+                             use_opt=do_opt, use_par=do_par, deterministic=do_det)
+      if (.not. ft_is_ok(status)) return
+
+      call ft_receipt_compare(recorded%steps(s)%model_step, replayed_step, step_diff)
+      diff%model_steps_checked = diff%model_steps_checked + 1
+      diff%tokens_compared = diff%tokens_compared + step_diff%compared
+      diff%same_digests = diff%same_digests + step_diff%same_digests
+
+      if (step_diff%outcome == FT_RECEIPT_DIFFERENT) then
+        diff%outcome = FT_RECEIPT_DIFFERENT
+        diff%divergence_kind = FT_RUN_DIVERGE_MODEL
+        diff%first_step = s
+        diff%first_round = recorded%steps(s)%round
+        diff%first_token = step_diff%token_step
+        diff%first_role = cur_role
+        diff%detail = "model token diverged during fresh-cache replay"
+        status = ft_status_ok()
+        return
+      else if (step_diff%outcome == FT_RECEIPT_SAME_TOKENS .and. diff%outcome == FT_RECEIPT_SAME_BITS) then
+        diff%outcome = FT_RECEIPT_SAME_TOKENS
+        diff%divergence_kind = FT_RUN_DIVERGE_MODEL
+        diff%first_step = s
+        diff%first_round = recorded%steps(s)%round
+        diff%first_token = step_diff%bits_step
+        diff%first_role = cur_role
+        diff%detail = "model logits differed while tokens matched"
+      end if
+
+      allocate (tok_ids(replayed_step%n_steps))
+      do j = 1, replayed_step%n_steps
+        tok_ids(j) = replayed_step%steps(j)%token
+      end do
+      call ft_tokenizer_detokenize(model%tok, tok_ids, step_text, st_loc)
+      if (.not. ft_is_ok(st_loc)) step_text = ""
+      deallocate (tok_ids)
+
+      if (recorded%steps(s)%has_file) then
+        diff%files_checked = diff%files_checked + 1
+        if (.not. path_is_safe_relative(recorded%steps(s)%file_path) .or. &
+            path_is_hidden(recorded%steps(s)%file_path)) then
+          diff%outcome = FT_RECEIPT_DIFFERENT
+          diff%divergence_kind = FT_RUN_DIVERGE_FILE
+          diff%first_step = s
+          diff%first_round = recorded%steps(s)%round
+          diff%first_token = 0
+          diff%first_role = cur_role
+          diff%first_tool = recorded%steps(s)%tool_name
+          diff%detail = "unsafe file path in receipt: " // recorded%steps(s)%file_path
+          status = ft_status_ok()
+          return
+        end if
+        call ft_sha256_file(recorded%steps(s)%file_path, actual_sha, st_loc)
+        if (.not. ft_is_ok(st_loc) .or. actual_sha /= recorded%steps(s)%file_sha256) then
+          diff%outcome = FT_RECEIPT_DIFFERENT
+          diff%divergence_kind = FT_RUN_DIVERGE_FILE
+          diff%first_step = s
+          diff%first_round = recorded%steps(s)%round
+          diff%first_token = 0
+          diff%first_role = cur_role
+          diff%first_tool = recorded%steps(s)%tool_name
+          diff%detail = "file changed or missing: " // recorded%steps(s)%file_path
+          status = ft_status_ok()
+          return
+        end if
+      end if
+
+      if (recorded%steps(s)%has_tool) then
+        diff%tool_calls_checked = diff%tool_calls_checked + 1
+        call_payload = '<tool_call>{"name":"' // ft_json_escape(recorded%steps(s)%tool_name) // &
+                       '","arguments":' // recorded%steps(s)%tool_args_json // '}</tool_call>'
+        call ft_parse_tool_call(call_payload, tcall, parsed)
+        if (.not. parsed .or. .not. tcall%valid) then
+          diff%outcome = FT_RECEIPT_DIFFERENT
+          diff%divergence_kind = FT_RUN_DIVERGE_TOOL
+          diff%first_step = s
+          diff%first_round = recorded%steps(s)%round
+          diff%first_token = 0
+          diff%first_role = cur_role
+          diff%first_tool = recorded%steps(s)%tool_name
+          diff%detail = "recorded tool arguments could not be parsed"
+          status = ft_status_ok()
+          return
+        end if
+        if (present(registry)) then
+          call ft_agent_exec_tool(tcall, replay_ctx, model%tok, tool_out, tool_ok, &
+                                  recorded%allow_files, registry)
+        else
+          call ft_agent_exec_tool(tcall, replay_ctx, model%tok, tool_out, tool_ok, &
+                                  recorded%allow_files)
+        end if
+        call ft_sha256_string(tool_out, actual_sha)
+        if ((tool_ok .neqv. recorded%steps(s)%tool_ok) .or. &
+            actual_sha /= recorded%steps(s)%tool_result_sha256) then
+          diff%outcome = FT_RECEIPT_DIFFERENT
+          diff%divergence_kind = FT_RUN_DIVERGE_TOOL
+          diff%first_step = s
+          diff%first_round = recorded%steps(s)%round
+          diff%first_token = 0
+          diff%first_role = cur_role
+          diff%first_tool = recorded%steps(s)%tool_name
+          diff%detail = "tool output digest mismatch for " // recorded%steps(s)%tool_name
+          status = ft_status_ok()
+          return
+        end if
+        r_idx = recorded%steps(s)%round
+        if (cur_role == "executor" .and. r_idx >= 1 .and. r_idx <= MAX_ROUNDS_TRACK) then
+          if (len(rounds(r_idx)%evidence) > 0) rounds(r_idx)%evidence = rounds(r_idx)%evidence // "; "
+          rounds(r_idx)%evidence = rounds(r_idx)%evidence // trim(recorded%steps(s)%tool_name) // &
+                                   " -> " // trim(tool_out)
+        end if
+      else
+        if (cur_role == "planner") then
+          plan_txt = step_text
+        else if (cur_role == "executor") then
+          r_idx = recorded%steps(s)%round
+          if (r_idx >= 1 .and. r_idx <= MAX_ROUNDS_TRACK) rounds(r_idx)%draft = step_text
+          final_draft = step_text
+        else if (cur_role == "verifier") then
+          r_idx = recorded%steps(s)%round
+          if (r_idx >= 1 .and. r_idx <= MAX_ROUNDS_TRACK) rounds(r_idx)%verdict = step_text
+        end if
+      end if
+    end do
+
+    if (recorded%run_kind == FT_RUN_KIND_TEAM .and. allocated(recorded%posts)) then
+      do j = 1, recorded%n_posts
+        r_idx = recorded%posts(j)%round
+        check_post = .false.
+        actual_sha = ""
+        if (recorded%posts(j)%author == "planner" .and. recorded%posts(j)%key == "plan") then
+          call ft_sha256_string(plan_txt, actual_sha)
+          check_post = .true.
+        else if (recorded%posts(j)%author == "executor" .and. recorded%posts(j)%key == "evidence" .and. &
+                 r_idx >= 1 .and. r_idx <= MAX_ROUNDS_TRACK) then
+          call ft_sha256_string(rounds(r_idx)%evidence, actual_sha)
+          check_post = .true.
+        else if (recorded%posts(j)%author == "executor" .and. recorded%posts(j)%key == "draft" .and. &
+                 r_idx >= 1 .and. r_idx <= MAX_ROUNDS_TRACK) then
+          call ft_sha256_string(rounds(r_idx)%draft, actual_sha)
+          check_post = .true.
+        else if (recorded%posts(j)%author == "verifier" .and. recorded%posts(j)%key == "verdict" .and. &
+                 r_idx >= 1 .and. r_idx <= MAX_ROUNDS_TRACK) then
+          call ft_sha256_string(rounds(r_idx)%verdict, actual_sha)
+          check_post = .true.
+        else if (recorded%posts(j)%author == "team" .and. recorded%posts(j)%key == "final") then
+          call ft_sha256_string(final_draft, actual_sha)
+          check_post = .true.
+        end if
+        if (check_post) then
+          diff%posts_checked = diff%posts_checked + 1
+          if (actual_sha /= recorded%posts(j)%value_sha256) then
+            diff%outcome = FT_RECEIPT_DIFFERENT
+            diff%divergence_kind = FT_RUN_DIVERGE_BOARD
+            diff%first_step = recorded%posts(j)%seq
+            diff%first_round = r_idx
+            diff%first_token = 0
+            diff%first_role = recorded%posts(j)%author
+            diff%first_tool = recorded%posts(j)%key
+            diff%detail = "blackboard post digest mismatch: " // recorded%posts(j)%author // &
+                          "/" // recorded%posts(j)%key
+            status = ft_status_ok()
+            return
+          end if
+        end if
+      end do
+    end if
+
+    status = ft_status_ok()
+  end subroutine ft_run_receipt_replay
 
 end module ft_agent
