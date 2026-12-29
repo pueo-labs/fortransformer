@@ -5,11 +5,12 @@
 !> Compatible with MCP stdio hosts (VS Code/Cline, Goose, OpenHands, desktop clients).
 module ft_mcp
   use, intrinsic :: iso_fortran_env, only: input_unit, output_unit, iostat_end, iostat_eor
-  use ft_kinds, only: FT_VERSION, int32, int64
+  use ft_kinds, only: FT_VERSION, int32, int64, real32
   use ft_status, only: ft_status_t, ft_is_ok
   use ft_sha256, only: ft_compiler_version_str
   use ft_f16, only: ft_f16_lut_ready
   use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_reset
+  use ft_kv_pool, only: ft_kv_pool_t, ft_kv_pool_state_key, ft_kv_pool_restore, ft_kv_pool_store
   use ft_model, only: ft_model_t, ft_workspace_t
   use ft_tokenizer, only: ft_tokenizer_encode, ft_tokenizer_detokenize
   use ft_rng, only: ft_rng_t, ft_rng_seed
@@ -90,7 +91,7 @@ contains
 
   !> Dispatch tools/call using the unified tool registry (built-in + custom host tools).
   subroutine dispatch_mcp_tool_call(srv, reg, id_raw, req_json, tname, has_m_loaded, reply, &
-                                    model, kv, ws)
+                                    model, kv, ws, kv_pool, pool_state_id)
     type(ft_mcp_server_t), intent(in) :: srv
     type(ft_tool_registry_t), intent(in) :: reg
     character(len=*), intent(in) :: id_raw, req_json, tname
@@ -99,13 +100,15 @@ contains
     type(ft_model_t), intent(in), optional :: model
     type(ft_kv_cache_t), intent(inout), optional :: kv
     type(ft_workspace_t), intent(inout), optional :: ws
+    type(ft_kv_pool_t), intent(inout), optional :: kv_pool
+    character(len=64), intent(in), optional :: pool_state_id
 
     character(len=:), allocatable :: args_json, out_txt, arg_text, arg_prompt, arg_goal, canon
-    character(len=64) :: nbuf
-    integer :: tidx
-    logical :: found, has_args, ok_t, fnd
-    type(ft_status_t) :: st
-    integer(int32), allocatable :: ids(:), gids(:)
+    character(len=64) :: nbuf, sid_eff
+    integer :: tidx, start_p0, n_stored, n_kv_gen
+    logical :: found, has_args, ok_t, fnd, pool_ok
+    type(ft_status_t) :: st, st_pool
+    integer(int32), allocatable :: ids(:), gids(:), delta_ids(:), store_ids(:)
     type(ft_sampler_params_t) :: sp
     type(ft_rng_t) :: rng
     type(ft_gen_stats_t) :: gstats
@@ -159,21 +162,49 @@ contains
         reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: missing prompt", .true.))
         return
       end if
-      call ft_kv_cache_reset(kv)
       call ft_tokenizer_encode(model%tok, arg_prompt, model%tok%add_bos_default, .false., ids, st)
       if (.not. ft_is_ok(st)) then
         reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
         return
       end if
+      pool_ok = .false.
+      start_p0 = 0
+      sid_eff = ""
+      if (present(kv_pool)) then
+        pool_ok = kv_pool%initialized
+        if (pool_ok) then
+          if (present(pool_state_id)) then
+            sid_eff = pool_state_id
+          else
+            call ft_kv_pool_state_key(model%hp%name, "none", 1.0_real32, 0, kv%kv_type, sid_eff)
+          end if
+          call ft_kv_pool_restore(kv_pool, kv, ids, sid_eff, start_p0, st_pool)
+          if (.not. ft_is_ok(st_pool)) start_p0 = 0
+        end if
+      end if
+      if (start_p0 == 0) call ft_kv_cache_reset(kv)
+      allocate (delta_ids(size(ids) - start_p0))
+      delta_ids = ids(start_p0 + 1:)
       sp = ft_sampler_default()
       call ft_rng_seed(rng, 42_int64)
-      call ft_generate_sampled_ref(model, kv, ws, ids, srv%max_tokens, sp, rng, gids, st, &
-                                   use_opt=srv%use_opt, use_par=srv%use_par, gen_stats=gstats)
-      deallocate (ids)
+      call ft_generate_sampled_ref(model, kv, ws, delta_ids, srv%max_tokens, sp, rng, gids, st, &
+                                   use_opt=srv%use_opt, use_par=srv%use_par, &
+                                   start_pos0=start_p0, cached_ids=ids(:start_p0), gen_stats=gstats)
+      deallocate (delta_ids)
       if (.not. ft_is_ok(st)) then
+        deallocate (ids)
         reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
         return
       end if
+      if (pool_ok) then
+        n_kv_gen = max(0, min(size(gids), kv%n_used - size(ids)))
+        allocate (store_ids(size(ids) + n_kv_gen))
+        store_ids(1:size(ids)) = ids
+        if (n_kv_gen > 0) store_ids(size(ids) + 1:) = gids(1:n_kv_gen)
+        call ft_kv_pool_store(kv_pool, kv, store_ids, sid_eff, n_stored, st_pool)
+        deallocate (store_ids)
+      end if
+      deallocate (ids)
       call ft_tokenizer_detokenize(model%tok, gids, out_txt, st)
       deallocate (gids)
       if (.not. ft_is_ok(st)) then
@@ -188,18 +219,39 @@ contains
         reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: missing prompt", .true.))
         return
       end if
-      call ft_kv_cache_reset(kv)
       call ft_tokenizer_encode(model%tok, arg_prompt, model%tok%add_bos_default, .false., ids, st)
       if (.not. ft_is_ok(st)) then
         reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
         return
       end if
-      call ft_prefill_ref(model, kv, ws, ids, st, use_opt=srv%use_opt, use_par=srv%use_par)
-      deallocate (ids)
+      pool_ok = .false.
+      start_p0 = 0
+      sid_eff = ""
+      if (present(kv_pool)) then
+        pool_ok = kv_pool%initialized
+        if (pool_ok) then
+          if (present(pool_state_id)) then
+            sid_eff = pool_state_id
+          else
+            call ft_kv_pool_state_key(model%hp%name, "none", 1.0_real32, 0, kv%kv_type, sid_eff)
+          end if
+          call ft_kv_pool_restore(kv_pool, kv, ids, sid_eff, start_p0, st_pool)
+          if (.not. ft_is_ok(st_pool)) start_p0 = 0
+        end if
+      end if
+      if (start_p0 == 0) call ft_kv_cache_reset(kv)
+      allocate (delta_ids(size(ids) - start_p0))
+      delta_ids = ids(start_p0 + 1:)
+      call ft_prefill_ref(model, kv, ws, delta_ids, st, use_opt=srv%use_opt, use_par=srv%use_par, &
+                          start_pos0=start_p0)
+      deallocate (delta_ids)
       if (.not. ft_is_ok(st)) then
+        deallocate (ids)
         reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
         return
       end if
+      if (pool_ok) call ft_kv_pool_store(kv_pool, kv, ids, sid_eff, n_stored, st_pool)
+      deallocate (ids)
       call ft_eval_probs(ws%logits, model%hp%n_vocab, 5, psum, st)
       if (.not. ft_is_ok(st)) then
         reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
@@ -221,7 +273,8 @@ contains
       call ft_rng_seed(rng, 42_int64)
       call ft_agent_run(model, kv, ws, ctx, arg_goal, 4, srv%max_tokens, sp, rng, ares, st, &
                         no_think=srv%no_think, use_opt=srv%use_opt, use_par=srv%use_par, &
-                        allow_files=srv%allow_files, registry=reg)
+                        allow_files=srv%allow_files, registry=reg, kv_pool=kv_pool, &
+                        pool_state_id=pool_state_id)
       if (.not. ft_is_ok(st)) then
         reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
       else if (ares%stop_reason /= FT_STOP_ANSWERED .and. len_trim(ares%final_answer) == 0) then
@@ -241,7 +294,8 @@ contains
       call ft_rng_seed(rng, 42_int64)
       call ft_team_run(model, kv, ws, arg_goal, 2, 3, srv%max_tokens, sp, rng, tres, st, &
                        no_think=srv%no_think, use_opt=srv%use_opt, use_par=srv%use_par, &
-                       allow_files=srv%allow_files, registry=reg)
+                       allow_files=srv%allow_files, registry=reg, kv_pool=kv_pool, &
+                       pool_state_id=pool_state_id)
       if (.not. ft_is_ok(st)) then
         reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
       else
@@ -256,7 +310,8 @@ contains
 
   !> Handle one newline-delimited JSON-RPC 2.0 MCP message.
   !> Sets has_reply=.false. for JSON-RPC notifications (no "id").
-  subroutine ft_mcp_handle_line(srv, line, reply, has_reply, model, kv, ws, registry)
+  subroutine ft_mcp_handle_line(srv, line, reply, has_reply, model, kv, ws, registry, &
+                                kv_pool, pool_state_id)
     type(ft_mcp_server_t), intent(in) :: srv
     character(len=*), intent(in) :: line
     character(len=:), allocatable, intent(out) :: reply
@@ -265,6 +320,8 @@ contains
     type(ft_kv_cache_t), intent(inout), optional :: kv
     type(ft_workspace_t), intent(inout), optional :: ws
     type(ft_tool_registry_t), intent(in), optional :: registry
+    type(ft_kv_pool_t), intent(inout), optional :: kv_pool
+    character(len=64), intent(in), optional :: pool_state_id
 
     character(len=:), allocatable :: s, method, id_raw, tname, uri, doc_txt
     character(len=64) :: nbuf
@@ -421,12 +478,15 @@ contains
         return
       end if
       if (use_arg_reg) then
-        call dispatch_mcp_tool_call(srv, registry, id_raw, s, tname, has_m_loaded, reply, model, kv, ws)
+        call dispatch_mcp_tool_call(srv, registry, id_raw, s, tname, has_m_loaded, reply, &
+                                    model, kv, ws, kv_pool=kv_pool, pool_state_id=pool_state_id)
       else if (srv%registry%initialized) then
-        call dispatch_mcp_tool_call(srv, srv%registry, id_raw, s, tname, has_m_loaded, reply, model, kv, ws)
+        call dispatch_mcp_tool_call(srv, srv%registry, id_raw, s, tname, has_m_loaded, reply, &
+                                    model, kv, ws, kv_pool=kv_pool, pool_state_id=pool_state_id)
       else
         call ft_tool_registry_init(default_reg)
-        call dispatch_mcp_tool_call(srv, default_reg, id_raw, s, tname, has_m_loaded, reply, model, kv, ws)
+        call dispatch_mcp_tool_call(srv, default_reg, id_raw, s, tname, has_m_loaded, reply, &
+                                    model, kv, ws, kv_pool=kv_pool, pool_state_id=pool_state_id)
       end if
 
     case default
@@ -469,12 +529,14 @@ contains
   end subroutine read_stdio_line
 
   !> Run the streaming stdio MCP JSON-RPC 2.0 loop until EOF on input_unit.
-  subroutine ft_mcp_serve_stdio(srv, model, kv, ws, registry)
+  subroutine ft_mcp_serve_stdio(srv, model, kv, ws, registry, kv_pool, pool_state_id)
     type(ft_mcp_server_t), intent(in) :: srv
     type(ft_model_t), intent(in), optional :: model
     type(ft_kv_cache_t), intent(inout), optional :: kv
     type(ft_workspace_t), intent(inout), optional :: ws
     type(ft_tool_registry_t), intent(in), optional :: registry
+    type(ft_kv_pool_t), intent(inout), optional :: kv_pool
+    character(len=64), intent(in), optional :: pool_state_id
     integer, parameter :: MCP_MAX_LINE_BYTES = 1048576
     character(len=:), allocatable :: line, reply
     logical :: has_reply, eof, too_long
@@ -488,7 +550,8 @@ contains
         cycle
       end if
       if (present(model) .and. present(kv) .and. present(ws)) then
-        call ft_mcp_handle_line(srv, line, reply, has_reply, model, kv, ws, registry=registry)
+        call ft_mcp_handle_line(srv, line, reply, has_reply, model, kv, ws, registry=registry, &
+                                kv_pool=kv_pool, pool_state_id=pool_state_id)
       else
         call ft_mcp_handle_line(srv, line, reply, has_reply, registry=registry)
       end if

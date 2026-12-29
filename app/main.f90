@@ -63,6 +63,8 @@ program main
                             ft_kv_cache_reset, ft_kv_cache_free, ft_kv_cache_bytes, &
                             ft_kv_cache_save, &
                             ft_kv_cache_load, ft_kv_radix_save, ft_kv_radix_load_longest, &
+                            FT_KV_POOL_DEFAULT_BLOCK, ft_kv_pool_t, ft_kv_pool_state_key, &
+                            ft_kv_pool_init, ft_kv_pool_free, &
                             ft_workspace_init, ft_workspace_free, &
                             ft_forward_token_ref, ft_prefill_ref, &
                             ft_generate_sampled_ref, ft_print_token_trace, &
@@ -3631,14 +3633,14 @@ contains
 
   subroutine run_team_cmd(total_args)
     integer, intent(in) :: total_args
-    integer :: idx, max_rounds, max_steps, max_step_tok, ctx_cap, kv_type, chat_fmt, ios
+    integer :: idx, max_rounds, max_steps, max_step_tok, ctx_cap, kv_type, chat_fmt, kv_pool_blocks, ios
     integer(int64) :: seed
     logical :: use_opt, use_par, use_det, no_think, json_mode, has_trace, has_receipt, path_given, file_exists
     character(len=:), allocatable :: a, v, model_path, goal_text, trace_path, receipt_path
     type(ft_sampler_params_t) :: sp
 
     max_rounds = 2; max_steps = 4; max_step_tok = 160; ctx_cap = 2048
-    kv_type = FT_KV_F32; chat_fmt = FT_CHAT_AUTO; seed = 42_int64
+    kv_type = FT_KV_F32; chat_fmt = FT_CHAT_AUTO; kv_pool_blocks = 0; seed = 42_int64
     use_opt = .false.; use_par = .true.; use_det = .false.
     no_think = .false.; json_mode = .false.; has_trace = .false.; has_receipt = .false.; path_given = .false.
     allocate (character(len=0) :: trace_path)
@@ -3702,6 +3704,14 @@ contains
         kv_type = FT_KV_F16; idx = idx + 1
       else if (a == "--kv-q8") then
         kv_type = FT_KV_Q8_0; idx = idx + 1
+      else if (a == "--kv-pool") then
+        if (idx + 1 > total_args) call fail_usage("--kv-pool requires a value", "team")
+        call get_arg_alloc(idx + 1, v)
+        kv_pool_blocks = -1
+        call read_number(v, kv_pool_blocks, ios)
+        if (ios /= 0 .or. kv_pool_blocks < 0 .or. kv_pool_blocks > 4096) &
+          call fail_usage("--kv-pool must be in 0..4096", "team")
+        idx = idx + 2
       else if (path_option(a, idx, use_opt, use_par)) then
         path_given = .true.
       else if (a == "--deterministic") then
@@ -3728,22 +3738,23 @@ contains
       if (file_exists) call fail_usage("the receipt file already exists", "team")
     end if
     call run_team_helper(model_path, goal_text, max_rounds, max_steps, max_step_tok, &
-                         ctx_cap, kv_type, chat_fmt, seed, sp, no_think, use_opt, use_par, &
+                         ctx_cap, kv_type, chat_fmt, kv_pool_blocks, seed, sp, no_think, use_opt, use_par, &
                          use_det, json_mode, has_trace, trace_path, has_receipt, receipt_path)
   end subroutine run_team_cmd
 
   subroutine run_team_helper(model_path, goal_text, max_rounds, max_steps, max_step_tok, &
-                             ctx_req, kv_type, chat_fmt, seed, sp, no_think, use_opt, use_par, &
+                             ctx_req, kv_type, chat_fmt, kv_pool_blocks, seed, sp, no_think, use_opt, use_par, &
                              use_det, json_mode, has_trace, trace_path, has_receipt, receipt_path)
     character(len=*), intent(in) :: model_path, goal_text, trace_path, receipt_path
-    integer, intent(in) :: max_rounds, max_steps, max_step_tok, ctx_req, kv_type, chat_fmt
+    integer, intent(in) :: max_rounds, max_steps, max_step_tok, ctx_req, kv_type, chat_fmt, kv_pool_blocks
     integer(int64), intent(in) :: seed
     type(ft_sampler_params_t), intent(in) :: sp
     logical, intent(in) :: no_think, use_opt, use_par, use_det, json_mode, has_trace, has_receipt
     integer :: ctx_cap
-    character(len=64) :: model_sha
+    character(len=64) :: model_sha, pool_model_sha, pool_sid
     type(ft_model_t), allocatable :: model
     type(ft_kv_cache_t) :: kv
+    type(ft_kv_pool_t) :: kv_pool
     type(ft_workspace_t) :: ws
     type(ft_rng_t) :: rng
     type(ft_team_result_t) :: tres
@@ -3759,19 +3770,50 @@ contains
     call ft_workspace_init(ws, model%hp, st, ctx_cap)
     if (.not. ft_is_ok(st)) call fail_status(st)
 
-    call ft_rng_seed(rng, seed)
     if (has_receipt) then
       if (model%hp%n_shards > 1) call fail_usage("--receipt needs a single-file model", "team")
       call ft_sha256_file(model_path, model_sha, st)
       if (.not. ft_is_ok(st)) call fail_status(st)
+    end if
+    if (kv_pool_blocks > 0) then
+      if (model%hp%n_shards > 1) then
+        call ft_sha256_string(model_path, pool_model_sha)
+      else if (has_receipt) then
+        pool_model_sha = model_sha
+      else
+        call ft_sha256_file(model_path, pool_model_sha, st)
+        if (.not. ft_is_ok(st)) call fail_status(st)
+      end if
+      call ft_kv_pool_state_key(pool_model_sha, ft_lora_state_id(model, pool_model_sha), &
+                                model%hp%yarn_scale, model%hp%yarn_orig_ctx, kv_type, pool_sid)
+      call ft_kv_pool_init(kv_pool, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, &
+                           kv_type, FT_KV_POOL_DEFAULT_BLOCK, kv_pool_blocks, st)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+    end if
+
+    call ft_rng_seed(rng, seed)
+    if (has_receipt) then
       allocate (run_rec)
       call ft_run_receipt_init(run_rec, FT_RUN_KIND_TEAM, model_sha, seed, kv_type, &
                                use_opt, use_par, use_det, .true., st)
       if (.not. ft_is_ok(st)) call fail_status(st)
+      if (kv_pool_blocks > 0) then
+        call ft_team_run(model, kv, ws, goal_text, max_rounds, max_steps, max_step_tok, &
+                         sp, rng, tres, st, chat_fmt=chat_fmt, no_think=no_think, on_progress=show_progress, &
+                         use_opt=use_opt, use_par=use_par, deterministic=use_det, &
+                         run_receipt=run_rec, receipt_seed=seed, &
+                         kv_pool=kv_pool, pool_state_id=pool_sid)
+      else
+        call ft_team_run(model, kv, ws, goal_text, max_rounds, max_steps, max_step_tok, &
+                         sp, rng, tres, st, chat_fmt=chat_fmt, no_think=no_think, on_progress=show_progress, &
+                         use_opt=use_opt, use_par=use_par, deterministic=use_det, &
+                         run_receipt=run_rec, receipt_seed=seed)
+      end if
+    else if (kv_pool_blocks > 0) then
       call ft_team_run(model, kv, ws, goal_text, max_rounds, max_steps, max_step_tok, &
                        sp, rng, tres, st, chat_fmt=chat_fmt, no_think=no_think, on_progress=show_progress, &
                        use_opt=use_opt, use_par=use_par, deterministic=use_det, &
-                       run_receipt=run_rec, receipt_seed=seed)
+                       kv_pool=kv_pool, pool_state_id=pool_sid)
     else
       call ft_team_run(model, kv, ws, goal_text, max_rounds, max_steps, max_step_tok, &
                        sp, rng, tres, st, chat_fmt=chat_fmt, no_think=no_think, on_progress=show_progress, &
@@ -3794,17 +3836,18 @@ contains
       call ft_print_team_report(model%hp%name, tres, output_unit)
     end if
 
+    if (kv_pool_blocks > 0) call ft_kv_pool_free(kv_pool)
     call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(model)
     deallocate (model)
   end subroutine run_team_helper
 
   subroutine run_mcp_cmd(total_args)
     integer, intent(in) :: total_args
-    integer :: idx, ctx_cap, kv_type, ios
+    integer :: idx, ctx_cap, kv_type, kv_pool_blocks, ios
     character(len=:), allocatable :: a, v, model_path
     type(ft_mcp_server_t) :: srv
 
-    ctx_cap = 2048; kv_type = FT_KV_F32
+    ctx_cap = 2048; kv_type = FT_KV_F32; kv_pool_blocks = 0
     srv%has_model = .false.; srv%use_opt = .false.; srv%use_par = .true.
     srv%no_think = .true.; srv%max_tokens = 128
 
@@ -3832,6 +3875,14 @@ contains
         kv_type = FT_KV_F16; idx = idx + 1
       else if (a == "--kv-q8") then
         kv_type = FT_KV_Q8_0; idx = idx + 1
+      else if (a == "--kv-pool") then
+        if (idx + 1 > total_args) call fail_usage("--kv-pool requires a value", "mcp")
+        call get_arg_alloc(idx + 1, v)
+        kv_pool_blocks = -1
+        call read_number(v, kv_pool_blocks, ios)
+        if (ios /= 0 .or. kv_pool_blocks < 0 .or. kv_pool_blocks > 4096) &
+          call fail_usage("--kv-pool must be in 0..4096", "mcp")
+        idx = idx + 2
       else if (path_option(a, idx, srv%use_opt, srv%use_par)) then
         continue
       else if (a == "--") then
@@ -3846,19 +3897,21 @@ contains
     if (idx == total_args) then
       call get_arg_alloc(idx, model_path)
       srv%has_model = .true.
-      call run_mcp_with_model(model_path, ctx_cap, kv_type, srv)
+      call run_mcp_with_model(model_path, ctx_cap, kv_type, kv_pool_blocks, srv)
     else
       call ft_mcp_serve_stdio(srv)
     end if
   end subroutine run_mcp_cmd
 
-  subroutine run_mcp_with_model(model_path, ctx_req, kv_type, srv)
+  subroutine run_mcp_with_model(model_path, ctx_req, kv_type, kv_pool_blocks, srv)
     character(len=*), intent(in) :: model_path
-    integer, intent(in) :: ctx_req, kv_type
+    integer, intent(in) :: ctx_req, kv_type, kv_pool_blocks
     type(ft_mcp_server_t), intent(in) :: srv
     integer :: ctx_cap
+    character(len=64) :: pool_model_sha, pool_sid
     type(ft_model_t), allocatable :: model
     type(ft_kv_cache_t) :: kv
+    type(ft_kv_pool_t) :: kv_pool
     type(ft_workspace_t) :: ws
     type(ft_status_t) :: st
 
@@ -3870,7 +3923,23 @@ contains
     if (.not. ft_is_ok(st)) call fail_status(st)
     call ft_workspace_init(ws, model%hp, st, ctx_cap)
     if (.not. ft_is_ok(st)) call fail_status(st)
-    call ft_mcp_serve_stdio(srv, model, kv, ws)
+    if (kv_pool_blocks > 0) then
+      if (model%hp%n_shards > 1) then
+        call ft_sha256_string(model_path, pool_model_sha)
+      else
+        call ft_sha256_file(model_path, pool_model_sha, st)
+        if (.not. ft_is_ok(st)) call fail_status(st)
+      end if
+      call ft_kv_pool_state_key(pool_model_sha, ft_lora_state_id(model, pool_model_sha), &
+                                model%hp%yarn_scale, model%hp%yarn_orig_ctx, kv_type, pool_sid)
+      call ft_kv_pool_init(kv_pool, model%hp%n_layers, model%hp%n_kv_heads, model%hp%d_head, &
+                           kv_type, FT_KV_POOL_DEFAULT_BLOCK, kv_pool_blocks, st)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+      call ft_mcp_serve_stdio(srv, model, kv, ws, kv_pool=kv_pool, pool_state_id=pool_sid)
+      call ft_kv_pool_free(kv_pool)
+    else
+      call ft_mcp_serve_stdio(srv, model, kv, ws)
+    end if
     call ft_workspace_free(ws); call ft_kv_cache_free(kv); call ft_model_free(model)
     deallocate (model)
   end subroutine run_mcp_with_model
