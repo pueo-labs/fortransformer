@@ -249,7 +249,7 @@ contains
     case ("qwen2", "deepseek-r1-qwen", "kormo", "f2llmv2", "domyn-edge", "megrez", "stablelm2", &
           "hunyuan", "solar-open", "grok-2")
       rule = FT_SPLIT_QWEN2
-    case ("qwen35")
+    case ("qwen35", "qwen35moe")
       rule = FT_SPLIT_QWEN35
     case ("minicpm5")
       rule = FT_SPLIT_MINICPM5

@@ -143,7 +143,7 @@ out gives wrong text with no sign of it. The loader stops with an error for:
 |---|---|
 | Llama 3 | `llama3`, `llama-v3`, `llama-bpe`, `falcon3`, `falcon-h1`, `midm-2.0`, `jina-v5-nano`, `lfm2`, `dbrx`, `smaug-bpe` |
 | Qwen2 | `qwen2`, `deepseek-r1-qwen`, `kormo`, `f2llmv2`, `domyn-edge`, `megrez`, `stablelm2`, `hunyuan`, `solar-open`, `grok-2` |
-| Qwen3.5 | `qwen35` |
+| Qwen3.5 | `qwen35`, `qwen35moe` |
 | MiniCPM5 | `minicpm5` |
 | Single digits | `smollm`, `starcoder`, `refact`, `command-r`, `codeshell`, `exaone`, `minerva-7b`, `mellum2` |
 | GPT-2 | `gpt2`, `gpt-2`, `phi-2`, `gigachat`, `a.x-4.0`, `mellum`, `exaone4`, `mpt`, `olmo`, `jais`, `trillion`, `granite-docling` |

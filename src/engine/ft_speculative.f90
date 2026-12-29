@@ -9,9 +9,10 @@ module ft_speculative
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use ft_kinds, only: int32, int64, real32, real64
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
-                       FT_ERR_INVALID_ARG, FT_ERR_LIMIT, FT_ERR_UNSUPPORTED
+                       FT_ERR_INVALID_ARG, FT_ERR_LIMIT
   use ft_kernels_ref, only: ft_argmax_f32_ref
-  use ft_kv_cache, only: ft_kv_cache_t
+  use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_reset, ft_kv_cache_mark, &
+                         ft_kv_cache_unmark, ft_kv_cache_has_mark, ft_kv_cache_rewind
   use ft_model, only: ft_model_t, ft_workspace_t
   use ft_rng, only: ft_rng_t, ft_rng_uniform_f32
   use ft_tokenizer, only: ft_detok_stream_t, ft_detok_stream_init, &
@@ -156,10 +157,11 @@ contains
     type(ft_spec_stats_t), intent(out), optional :: spec_stats
 
     logical :: do_eos, do_opt, do_par, do_det, do_cb, greedy, rejected, stop_now, cancel_cb
-    integer :: n_p, n_v, k_max, kv_cap, cur_pos, n_gen, k_step, i, j, n_acc, n_before
+    logical :: has_final, had_t_mark, had_d_mark
+    integer :: n_p, n_v, k_max, kv_cap, cur_pos, n_gen, k_step, i, j, n_acc, n_before, kept
     integer :: n_drafted, n_accepted, n_rounds
     integer(int32) :: t_pick, corr_tok, final_tok, dum_id
-    integer(int32), allocatable :: buf(:), cand(:)
+    integer(int32), allocatable :: buf(:), cand(:), replay(:)
     real(real32) :: dum_l1, dum_l2, u32
     real(real32), allocatable :: d_logits(:, :), t_logits(:, :)
     real(real64), allocatable :: p_vec(:), q_vec(:)
@@ -176,11 +178,6 @@ contains
     end if
     if (target_m%hp%n_vocab /= draft_m%hp%n_vocab) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "target and draft models must share the same vocab size")
-      return
-    end if
-    if (target_m%hp%n_recurrent > 0 .or. draft_m%hp%n_recurrent > 0) then
-      status = ft_status_err(FT_ERR_UNSUPPORTED, "guessing ahead needs a model that can go back, " // &
-                             "and linear attention layers cannot")
       return
     end if
     n_p = size(prompt_ids)
@@ -213,15 +210,15 @@ contains
 
     st_local = ft_spec_stats_t()
     st_local%n_prompt = n_p
-    allocate (buf(max(1, max_new_tokens)), cand(k_max))
+    allocate (buf(max(1, max_new_tokens)), cand(k_max), replay(k_max + 1))
     allocate (d_logits(n_v, k_max), t_logits(n_v, k_max + 1))
     if (.not. greedy) allocate (p_vec(n_v), q_vec(n_v))
     if (do_cb) call ft_detok_stream_init(dstream, .false.)
 
     call system_clock(c_start, crate)
 
-    target_kv%n_used = 0
-    draft_kv%n_used = 0
+    call ft_kv_cache_reset(target_kv)
+    call ft_kv_cache_reset(draft_kv)
     ! Prefill both target and draft models on prompt_ids
     call ft_prefill_ref(target_m, target_kv, target_ws, prompt_ids, status, &
                         use_opt=do_opt, use_par=do_par, deterministic=do_det)
@@ -269,7 +266,20 @@ contains
         cycle
       end if
 
-      ! 1. Draft k_step candidate tokens sequentially with the fast draft model
+      ! 1. Snapshot recurrent states before drafting/verifying so rejections
+      !    can rewind bit-identically to cur_pos.
+      had_t_mark = .false.
+      had_d_mark = .false.
+      if (target_m%hp%n_recurrent > 0) then
+        had_t_mark = ft_kv_cache_has_mark(target_kv, cur_pos)
+        call ft_kv_cache_mark(target_kv)
+      end if
+      if (draft_m%hp%n_recurrent > 0) then
+        had_d_mark = ft_kv_cache_has_mark(draft_kv, cur_pos)
+        call ft_kv_cache_mark(draft_kv)
+      end if
+
+      ! Draft k_step candidate tokens sequentially with the fast draft model
       d_logits(:, 1) = draft_ws%logits(1:n_v)
       if (greedy) then
         call ft_argmax_f32_ref(d_logits(:, 1), n_v, cand(1), dum_l1, dum_id, dum_l2)
@@ -352,27 +362,111 @@ contains
       ! Commit only emitted tokens, including a callback's final token but
       ! excluding EOG. Discard unconsumed verified suffixes on every exit.
       n_acc = min(n_acc, n_gen - n_before)
-      target_kv%n_used = cur_pos + n_acc
-      draft_kv%n_used = cur_pos + min(n_acc, k_step - 1)
-      if (n_acc == k_step) then
-        call ft_forward_token_ref(draft_m, draft_kv, draft_ws, cand(k_step), cur_pos + k_step - 1, status, &
-                                  use_opt=do_opt, use_par=do_par, deterministic=do_det, &
-                                  compute_logits=(n_gen == n_before + n_acc))
-        if (.not. ft_is_ok(status)) goto 900
-      end if
-      cur_pos = cur_pos + n_acc
-      if (n_gen > n_before + n_acc) then
-        call ft_forward_token_ref(target_m, target_kv, target_ws, final_tok, cur_pos, status, &
-                                  use_opt=do_opt, use_par=do_par, deterministic=do_det)
-        if (.not. ft_is_ok(status)) goto 900
-        call ft_forward_token_ref(draft_m, draft_kv, draft_ws, final_tok, cur_pos, status, &
-                                  use_opt=do_opt, use_par=do_par, deterministic=do_det)
-        if (.not. ft_is_ok(status)) goto 900
-        cur_pos = cur_pos + 1
+      has_final = (n_gen > n_before + n_acc)
+
+      if (target_m%hp%n_recurrent == 0) then
+        target_kv%n_used = cur_pos + n_acc
+        if (has_final) then
+          call ft_forward_token_ref(target_m, target_kv, target_ws, final_tok, cur_pos + n_acc, status, &
+                                    use_opt=do_opt, use_par=do_par, deterministic=do_det)
+          if (.not. ft_is_ok(status)) goto 900
+        else
+          target_ws%logits(:n_v) = t_logits(:, n_acc + 1)
+        end if
       else
-        target_ws%logits(:n_v) = t_logits(:, n_acc + 1)
-        if (n_acc < k_step) draft_ws%logits(:n_v) = d_logits(:, n_acc + 1)
+        if (n_acc == k_step) then
+          if (has_final) then
+            call ft_forward_token_ref(target_m, target_kv, target_ws, final_tok, cur_pos + k_step, status, &
+                                      use_opt=do_opt, use_par=do_par, deterministic=do_det)
+            if (.not. ft_is_ok(status)) goto 900
+          else
+            target_ws%logits(:n_v) = t_logits(:, k_step + 1)
+          end if
+        else
+          call ft_kv_cache_rewind(target_kv, cur_pos, kept)
+          if (kept /= cur_pos) then
+            status = ft_status_err(FT_ERR_INVALID_ARG, "target recurrent snapshot missing at rollback position")
+            goto 900
+          end if
+          if (has_final) then
+            if (n_acc > 0) replay(1:n_acc) = cand(1:n_acc)
+            replay(n_acc + 1) = final_tok
+            call ft_prefill_ref(target_m, target_kv, target_ws, replay(1:n_acc + 1), status, &
+                                use_opt=do_opt, use_par=do_par, deterministic=do_det, start_pos0=cur_pos)
+            if (.not. ft_is_ok(status)) goto 900
+          else if (n_acc > 0) then
+            call ft_prefill_ref(target_m, target_kv, target_ws, cand(1:n_acc), status, &
+                                use_opt=do_opt, use_par=do_par, deterministic=do_det, start_pos0=cur_pos)
+            if (.not. ft_is_ok(status)) goto 900
+          else
+            target_ws%logits(:n_v) = t_logits(:, 1)
+          end if
+        end if
+        if (.not. had_t_mark) call ft_kv_cache_unmark(target_kv, cur_pos)
       end if
+
+      if (draft_m%hp%n_recurrent == 0) then
+        draft_kv%n_used = cur_pos + min(n_acc, k_step - 1)
+        if (n_acc == k_step) then
+          call ft_forward_token_ref(draft_m, draft_kv, draft_ws, cand(k_step), cur_pos + k_step - 1, status, &
+                                    use_opt=do_opt, use_par=do_par, deterministic=do_det, &
+                                    compute_logits=(.not. has_final))
+          if (.not. ft_is_ok(status)) goto 900
+        end if
+        if (has_final) then
+          call ft_forward_token_ref(draft_m, draft_kv, draft_ws, final_tok, cur_pos + n_acc, status, &
+                                    use_opt=do_opt, use_par=do_par, deterministic=do_det)
+          if (.not. ft_is_ok(status)) goto 900
+        else if (n_acc < k_step) then
+          draft_ws%logits(:n_v) = d_logits(:, n_acc + 1)
+        end if
+      else
+        if (n_acc == k_step) then
+          if (has_final) then
+            replay(1) = cand(k_step)
+            replay(2) = final_tok
+            call ft_prefill_ref(draft_m, draft_kv, draft_ws, replay(1:2), status, &
+                                use_opt=do_opt, use_par=do_par, deterministic=do_det, &
+                                start_pos0=cur_pos + k_step - 1)
+            if (.not. ft_is_ok(status)) goto 900
+          else
+            call ft_forward_token_ref(draft_m, draft_kv, draft_ws, cand(k_step), cur_pos + k_step - 1, status, &
+                                      use_opt=do_opt, use_par=do_par, deterministic=do_det, &
+                                      compute_logits=.true.)
+            if (.not. ft_is_ok(status)) goto 900
+          end if
+        else if (n_acc == k_step - 1) then
+          if (has_final) then
+            call ft_forward_token_ref(draft_m, draft_kv, draft_ws, final_tok, cur_pos + n_acc, status, &
+                                      use_opt=do_opt, use_par=do_par, deterministic=do_det)
+            if (.not. ft_is_ok(status)) goto 900
+          else
+            draft_ws%logits(:n_v) = d_logits(:, k_step)
+          end if
+        else
+          call ft_kv_cache_rewind(draft_kv, cur_pos, kept)
+          if (kept /= cur_pos) then
+            status = ft_status_err(FT_ERR_INVALID_ARG, "draft recurrent snapshot missing at rollback position")
+            goto 900
+          end if
+          if (has_final) then
+            if (n_acc > 0) replay(1:n_acc) = cand(1:n_acc)
+            replay(n_acc + 1) = final_tok
+            call ft_prefill_ref(draft_m, draft_kv, draft_ws, replay(1:n_acc + 1), status, &
+                                use_opt=do_opt, use_par=do_par, deterministic=do_det, start_pos0=cur_pos)
+            if (.not. ft_is_ok(status)) goto 900
+          else if (n_acc > 0) then
+            call ft_prefill_ref(draft_m, draft_kv, draft_ws, cand(1:n_acc), status, &
+                                use_opt=do_opt, use_par=do_par, deterministic=do_det, start_pos0=cur_pos)
+            if (.not. ft_is_ok(status)) goto 900
+          else
+            draft_ws%logits(:n_v) = d_logits(:, 1)
+          end if
+        end if
+        if (.not. had_d_mark) call ft_kv_cache_unmark(draft_kv, cur_pos)
+      end if
+
+      cur_pos = cur_pos + n_acc + merge(1, 0, has_final)
     end do
 
     if (do_cb .and. .not. st_local%stopped_by_cb) then
@@ -411,6 +505,7 @@ contains
 900 continue
     if (allocated(buf)) deallocate (buf)
     if (allocated(cand)) deallocate (cand)
+    if (allocated(replay)) deallocate (replay)
     if (allocated(d_logits)) deallocate (d_logits)
     if (allocated(t_logits)) deallocate (t_logits)
     if (allocated(p_vec)) deallocate (p_vec)
@@ -468,13 +563,13 @@ contains
     procedure(ft_token_cb_iface), optional :: on_token
     type(ft_spec_stats_t), intent(out), optional :: spec_stats
 
-    integer :: n_p, n_v, ng, dk, n_gen, n_hist, cur_pos, k_step, n_acc, j, m, p, rem_tok, rem_ctx
+    integer :: n_p, n_v, ng, dk, n_gen, n_hist, cur_pos, k_step, n_acc, j, m, p, rem_tok, rem_ctx, kept
     integer :: n_drafted, n_accepted, n_rounds
     integer(int32) :: cur_tok, ver_tok, dum_id
     real(real32) :: dum_l1, dum_l2
     integer(int32), allocatable :: buf(:), hist(:), batch_ids(:)
     real(real32), allocatable :: b_logits(:, :)
-    logical :: do_eos, do_opt, do_par, do_det, do_cb, stop_now, have_first, cancel_cb, match_ok, rejected
+    logical :: do_eos, do_opt, do_par, do_det, do_cb, stop_now, have_first, cancel_cb, match_ok, rejected, had_mark
     type(ft_detok_stream_t) :: dstream
     type(ft_spec_stats_t) :: st_local
     character(len=:), allocatable :: piece
@@ -487,11 +582,6 @@ contains
     do_det = .false.; if (present(deterministic)) do_det = deterministic
     do_cb  = present(on_token)
 
-    if (model%hp%n_recurrent > 0) then
-      status = ft_status_err(FT_ERR_UNSUPPORTED, "guessing ahead needs a model that can go back, " // &
-                             "and linear attention layers cannot")
-      return
-    end if
     n_p = size(prompt_ids)
     n_v = model%hp%n_vocab
     ng  = max(1, min(8, ngram_n))
@@ -507,6 +597,7 @@ contains
 
     call system_clock(c_start, crate)
     st_local%n_prompt = n_p
+    call ft_kv_cache_reset(kv)
     call ft_prefill_ref(model, kv, ws, prompt_ids, status, &
                         use_opt=do_opt, use_par=do_par, deterministic=do_det)
     if (.not. ft_is_ok(status)) return
@@ -581,6 +672,11 @@ contains
         end if
       else
         ! Batched verification of [cur_tok, draft(1..k_step)] in ONE weight sweep
+        had_mark = .false.
+        if (model%hp%n_recurrent > 0) then
+          had_mark = ft_kv_cache_has_mark(kv, cur_pos)
+          call ft_kv_cache_mark(kv)
+        end if
         batch_ids(1) = cur_tok
         n_drafted = n_drafted + k_step
         call ft_forward_batch_logits(model, kv, ws, batch_ids(1:k_step + 1), cur_pos, &
@@ -613,8 +709,22 @@ contains
           end if
         end do
 
-        ! Roll KV cache back to cur_pos + 1 + n_acc (cur_tok + accepted drafts)
-        kv%n_used = cur_pos + 1 + n_acc
+        ! Roll KV/recurrent state back to cur_pos + 1 + n_acc (cur_tok + accepted drafts)
+        if (model%hp%n_recurrent == 0) then
+          kv%n_used = cur_pos + 1 + n_acc
+        else
+          if (n_acc < k_step) then
+            call ft_kv_cache_rewind(kv, cur_pos, kept)
+            if (kept /= cur_pos) then
+              status = ft_status_err(FT_ERR_INVALID_ARG, "recurrent snapshot missing at lookup rollback position")
+              goto 910
+            end if
+            call ft_prefill_ref(model, kv, ws, batch_ids(1:1 + n_acc), status, &
+                                use_opt=do_opt, use_par=do_par, deterministic=do_det, start_pos0=cur_pos)
+            if (.not. ft_is_ok(status)) goto 910
+          end if
+          if (.not. had_mark) call ft_kv_cache_unmark(kv, cur_pos)
+        end if
         cur_pos = cur_pos + 1 + n_acc
 
         ! Bonus token when all k_step drafts were accepted

@@ -865,7 +865,11 @@ contains
     end if
 
     do i = 1, n_prompt
-      if (i == n_prompt - MARK_TAIL + 1 .and. p0 + i > 1) call ft_kv_cache_mark(kv)
+      if (model%hp%n_recurrent > 0) then
+        if (i == 1 .and. p0 > 0 .and. p0 - max(0, kv%n_marked) >= width) call ft_kv_cache_mark(kv)
+        if (i > 1 .and. mod(i - 1, width) == 0) call ft_kv_cache_mark(kv)
+        if (i == n_prompt - MARK_TAIL + 1 .and. p0 + i > 1) call ft_kv_cache_mark(kv)
+      end if
       if (i == n_prompt .and. present(last_trace)) then
         call ft_forward_token_ref(model, kv, ws, prompt_ids(i), p0 + i - 1, status, &
                                   dump_unit=dump_unit, trace=last_trace, &
@@ -960,7 +964,7 @@ contains
     logical, intent(in), optional :: features_only
     real(real32), contiguous, intent(out), optional :: all_logits(:, :)
     integer :: n_prompt, d, n_ff, q_dim, kv_dim, n_rot, max_dim, n_q8_blk, n_qk_sb
-    integer :: start_idx, nb, t, l, pos0, n_pos, win_s, tile, slot, mark_idx
+    integer :: start_idx, nb, t, l, pos0, n_pos, win_s, tile, slot
     integer :: tq, tk, tv, tg, tu
     logical :: do_trace, is_last_chunk, do_all_logits
     real(real32), allocatable :: x_blk(:, :), xb_blk(:, :), xb2_blk(:, :)
@@ -1037,19 +1041,19 @@ contains
       return
     end if
 
-    mark_idx = 0
     if (model%hp%n_recurrent > 0) then
       call ft_delta_work_init(delta, model%hp%delta, tile, status)
       if (.not. ft_is_ok(status)) return
       call go_to(kv, p0, status)
       if (.not. ft_is_ok(status)) return
-      if (n_prompt >= MARK_TAIL .and. .not. do_all_logits) mark_idx = tile * ((n_prompt - MARK_TAIL) / tile) + 1
     end if
 
     do start_idx = 1, n_prompt, tile
       if (model%hp%n_recurrent > 0) then
         kv%n_seen = p0 + start_idx - 1
-        if (start_idx == mark_idx .and. kv%n_seen > 0) call ft_kv_cache_mark(kv)
+        if (.not. do_all_logits .and. kv%n_seen > 0) then
+          if (start_idx > 1 .or. kv%n_seen - max(0, kv%n_marked) >= width) call ft_kv_cache_mark(kv)
+        end if
         kv%n_seen = -1
       end if
       nb = min(tile, n_prompt - start_idx + 1)
@@ -2221,8 +2225,8 @@ contains
     type(ft_workspace_t), intent(inout) :: ws
     logical, intent(in) :: do_opt, do_par, do_det
     type(ft_status_t), intent(out) :: status
-    integer :: d, k, n_ff_e, e, r, tg, tu, i, s
-    real(real32) :: w_e
+    integer :: d, k, n_ff_e, e, r, tg, tu, tgs, tus, i, s
+    real(real32) :: w_e, sh_gate(1), g_s
 
     status = ft_status_ok()
 
@@ -2262,6 +2266,28 @@ contains
         x_out(i) = x_out(i) + w_e * ws%moe_out(i)
       end do
     end do
+
+    ! 4. Optional gated shared expert (qwen35moe)
+    if (layer%has_shared_exp) then
+      tgs = ggml_to_qt(layer%wgate_shexp%ggml_type)
+      tus = ggml_to_qt(layer%wup_shexp%ggml_type)
+      if ((needs_q8_0(tgs) .or. needs_q8_0(tus)) .and. .not. (needs_q8_0(tg) .or. needs_q8_0(tu))) then
+        call ft_quantize_q8_0_ref(x_in, d, ws%moe_x_q8_sc, ws%moe_x_q8_q)
+      end if
+      if ((needs_q8_k(tgs) .or. needs_q8_k(tus)) .and. .not. (needs_q8_k(tg) .or. needs_q8_k(tu))) then
+        call ft_quantize_q8_k_ref(x_in, d, ws%moe_x_qk_sc, ws%moe_x_qk_q, ws%moe_x_qk_bs)
+      end if
+      call expert_token(layer%wgate_shexp, layer%wup_shexp, layer%wdown_shexp, &
+                        tgs, tus, d, hp%n_ff_shexp, x_in, ws, do_opt, do_par, do_det)
+      call matvec_weight_dispatch(sh_gate, layer%wmoe_shexp_gate, x_in, &
+                                  ws%act_q8_scales, ws%act_q8_vals, &
+                                  ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, &
+                                  do_opt, do_par)
+      g_s = ft_sigmoid(sh_gate(1), do_det)
+      do i = 1, d
+        x_out(i) = x_out(i) + g_s * ws%moe_out(i)
+      end do
+    end if
 
   end subroutine moe_ffn_token
 
@@ -2321,6 +2347,7 @@ contains
     logical, intent(in) :: do_opt, do_par, do_det
     type(ft_status_t), intent(out) :: status
     integer :: d, k, n_ff, e, r, t, g, n_g, i, tg, tu, s
+    real(real32) :: sh_gate(1), g_s
 
     status = ft_status_ok()
     d = hp%n_embd
@@ -2379,6 +2406,35 @@ contains
         end do
       end do
     end do
+
+    if (layer%has_shared_exp) then
+      do t = 1, nb
+        moe%x(1:d, t) = x(1:d, t)
+      end do
+      tg = ggml_to_qt(layer%wgate_shexp%ggml_type)
+      tu = ggml_to_qt(layer%wup_shexp%ggml_type)
+      if (needs_q8_0(tg) .or. needs_q8_0(tu)) then
+        do t = 1, nb
+          call ft_quantize_q8_0_ref(moe%x(:, t), d, moe%q8_sc(:, t), moe%q8_q(:, t))
+        end do
+      end if
+      if (needs_q8_k(tg) .or. needs_q8_k(tu)) then
+        do t = 1, nb
+          call ft_quantize_q8_k_wide(moe%x(:, t), d, moe%qk_sc(:, t), moe%qk_q(:, t), moe%qk_bs(:, t))
+        end do
+      end if
+      call expert_batch(layer%wgate_shexp, layer%wup_shexp, layer%wdown_shexp, hp%n_ff_shexp, nb, moe, do_det)
+      do t = 1, nb
+        call matvec_weight_dispatch(sh_gate, layer%wmoe_shexp_gate, x(:, t), &
+                                    ws%act_q8_scales, ws%act_q8_vals, &
+                                    ws%act_qk_scales, ws%act_qk_vals, ws%act_qk_bsums, &
+                                    do_opt, do_par)
+        g_s = ft_sigmoid(sh_gate(1), do_det)
+        do i = 1, d
+          y(i, t) = y(i, t) + g_s * moe%out(i, t)
+        end do
+      end do
+    end if
   end subroutine moe_ffn_batch
 
   !> One expert applied to the n_g gathered columns of moe%x, into moe%out.
@@ -2411,7 +2467,7 @@ contains
     integer :: d, f, k, n8, nk
 
     d = hp%n_embd
-    f = hp%n_ff_exp
+    f = max(hp%n_ff_exp, hp%n_ff_shexp)
     k = hp%n_experts_used
     n8 = (max(d, f) + FT_QK8_0 - 1) / FT_QK8_0
     nk = (max(d, f) + FT_QK_K - 1) / FT_QK_K

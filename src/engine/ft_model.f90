@@ -78,6 +78,7 @@ module ft_model
     integer :: n_experts = 0
     integer :: n_experts_used = 0
     integer :: n_ff_exp = 0
+    integer :: n_ff_shexp = 0
     logical :: moe_norm_weights = .false.
     real(real32) :: moe_weights_scale = 1.0_real32
     integer :: pooling = 0       ! GGUF pooling_type: 0 not given, 1 mean, 2 first token, 3 last token, 4 rank
@@ -108,10 +109,15 @@ module ft_model
     real(real32), allocatable :: bup(:)
     real(real32), allocatable :: bdown(:)
     logical :: is_moe = .false.
+    logical :: has_shared_exp = .false.
     type(ft_weight_2d_t) :: wmoe_gate
     type(ft_weight_2d_t), allocatable :: wgate_exps(:)
     type(ft_weight_2d_t), allocatable :: wup_exps(:)
     type(ft_weight_2d_t), allocatable :: wdown_exps(:)
+    type(ft_weight_2d_t) :: wmoe_shexp_gate
+    type(ft_weight_2d_t) :: wgate_shexp
+    type(ft_weight_2d_t) :: wup_shexp
+    type(ft_weight_2d_t) :: wdown_shexp
     logical :: use_rope = .true.
     integer :: swa_window = 0
     integer :: slot = 0             ! place in the KV cache, among layers of the same kind
@@ -201,7 +207,7 @@ module ft_model
 
 contains
 
-  !> Load a supported model (llama, qwen2, qwen3, qwen35, smollm3, olmo2, olmoe, qwen3moe)
+  !> Load a supported model (llama, qwen2, qwen3, qwen35, qwen35moe, smollm3, olmo2, olmoe, qwen3moe)
   !> and its tokenizer from a single or multi-shard split GGUF v3 file.
   !> max_bytes refuses a file whose tensors plus the largest loading copy exceed
   !> the budget, before any tensor is read. header_only stops at the same point
@@ -222,9 +228,9 @@ contains
     character(len=32) :: lnum
     integer(int64) :: v_ctx, v_embd, v_layers, v_ff, v_heads, v_kv, v_dhead, v_rot
     integer(int64) :: resident
-    integer(int64) :: v_swa, v_norope, v_exp, v_exp_used, v_ff_exp, s_idx, t_idx
+    integer(int64) :: v_swa, v_norope, v_exp, v_exp_used, v_ff_exp, v_ff_shexp, s_idx, t_idx
     real(real64) :: r_eps, r_base, r_scale, r_wscale
-    logical :: found, is_split_load, b_norm
+    logical :: found, is_split_load, b_norm, is_qwen35
     integer :: l, q_dim, q_out, kv_dim, n_sh, qn_dim, kn_dim, s, n_file_layers, n_rec
 
     call ft_f16_init_lut()
@@ -266,20 +272,21 @@ contains
     end if
     if (arch /= "llama" .and. arch /= "qwen2" .and. arch /= "qwen3" .and. &
         arch /= "smollm3" .and. arch /= "olmo2" .and. arch /= "qwen35" .and. &
-        arch /= "olmoe" .and. arch /= "qwen3moe") then
+        arch /= "qwen35moe" .and. arch /= "olmoe" .and. arch /= "qwen3moe") then
       status = ft_status_err(FT_ERR_UNSUPPORTED, &
-        "loader supports llama, qwen2, qwen3, qwen35, smollm3, olmo2, olmoe, and qwen3moe; got: " // &
+        "loader supports llama, qwen2, qwen3, qwen35, qwen35moe, smollm3, olmo2, olmoe, and qwen3moe; got: " // &
         ft_display_text(arch, .true.))
       goto 900
     end if
 
+    is_qwen35 = (arch == "qwen35" .or. arch == "qwen35moe")
     model%hp%arch = arch
     model%hp%rope_is_neox = (arch == "qwen2" .or. arch == "qwen3" .or. &
-                             arch == "olmo2" .or. arch == "olmoe" .or. arch == "qwen3moe" .or. arch == "qwen35")
+                             arch == "olmo2" .or. arch == "olmoe" .or. arch == "qwen3moe" .or. is_qwen35)
     model%hp%qk_norm_full = (arch == "olmo2" .or. arch == "olmoe")
     model%hp%is_post_norm = (arch == "olmo2")
-    model%hp%moe_norm_weights = (arch == "qwen3moe")
-    model%hp%gated_attention = (arch == "qwen35")
+    model%hp%moe_norm_weights = (arch == "qwen3moe" .or. arch == "qwen35moe")
+    model%hp%gated_attention = is_qwen35
     model%hp%moe_weights_scale = 1.0_real32
     if (arch == "smollm3") then
       call ft_gguf_get_int64(shards(1), arch // ".rope.no_rope_layer_step", v_norope, found)
@@ -313,9 +320,11 @@ contains
     if (.not. found) v_exp_used = 0_int64
     call ft_gguf_get_int64(shards(1), arch // ".expert_feed_forward_length", v_ff_exp, found)
     if (.not. found) v_ff_exp = v_ff
+    call ft_gguf_get_int64(shards(1), arch // ".expert_shared_feed_forward_length", v_ff_shexp, found)
+    if (.not. found) v_ff_shexp = 0_int64
 
     ! A dense architecture name with experts loads as a mixture too.
-    if (arch == "olmoe" .or. arch == "qwen3moe" .or. v_exp /= 0_int64) then
+    if (arch == "olmoe" .or. arch == "qwen3moe" .or. arch == "qwen35moe" .or. v_exp /= 0_int64) then
       if (v_exp <= 0_int64 .or. v_exp > 1024_int64) then
         status = ft_status_err(FT_ERR_FORMAT, "invalid or missing expert_count for MoE model")
         goto 900
@@ -328,7 +337,15 @@ contains
         status = ft_status_err(FT_ERR_FORMAT, "invalid expert_feed_forward_length for MoE model")
         goto 900
       end if
-      if (v_ff <= 0_int64) v_ff = v_ff_exp
+      if (arch == "qwen35moe" .and. v_ff_shexp == 0_int64) then
+        v_ff_shexp = merge(v_ff, v_ff_exp, v_ff > 0_int64)
+      end if
+      if (v_ff_shexp < 0_int64 .or. v_ff_shexp > FT_MODEL_MAX_DIM .or. &
+          (arch == "qwen35moe" .and. v_ff_shexp <= 0_int64)) then
+        status = ft_status_err(FT_ERR_FORMAT, "invalid expert_shared_feed_forward_length for MoE model")
+        goto 900
+      end if
+      if (v_ff <= 0_int64) v_ff = max(v_ff_exp, v_ff_shexp)
       if (v_ff > FT_MODEL_MAX_DIM) then
         status = ft_status_err(FT_ERR_FORMAT, "invalid feed_forward_length")
         goto 900
@@ -336,6 +353,7 @@ contains
     else
       v_exp_used = 0_int64
       v_ff_exp = 0_int64
+      v_ff_shexp = 0_int64
       if (v_ff <= 0_int64 .or. v_ff > FT_MODEL_MAX_DIM) then
         status = ft_status_err(FT_ERR_FORMAT, "missing or invalid feed_forward_length")
         goto 900
@@ -344,6 +362,7 @@ contains
     model%hp%n_experts = int(v_exp)
     model%hp%n_experts_used = int(v_exp_used)
     model%hp%n_ff_exp = int(v_ff_exp)
+    model%hp%n_ff_shexp = int(v_ff_shexp)
     call ft_gguf_get_bool(shards(1), arch // ".expert_weights_norm", b_norm, found)
     if (found) model%hp%moe_norm_weights = b_norm
     call ft_gguf_get_real64(shards(1), arch // ".expert_weights_scale", r_wscale, found)
@@ -500,7 +519,7 @@ contains
     call ft_gguf_get_int64(shards(1), arch // ".pooling_type", v_rot, found)
     if (found .and. v_rot >= 0_int64 .and. v_rot <= 4_int64) model%hp%pooling = int(v_rot)
 
-    if (arch == "qwen35") then
+    if (is_qwen35) then
       call read_linear_attention(shards(1), arch, model%hp, status)
       if (.not. ft_is_ok(status)) goto 900
     end if
@@ -616,7 +635,7 @@ contains
                                 model%layers(l)%attn_norm, status)
         if (.not. ft_is_ok(status)) goto 900
         ! Qwen3.5 gives this name to the norm before the feed-forward block.
-        if (arch /= "qwen35") call load_optional_f32_1d_shards(shards, streams, &
+        if (.not. is_qwen35) call load_optional_f32_1d_shards(shards, streams, &
           prefix // "post_attention_norm.weight", model%hp%n_embd, model%layers(l)%attn_post_norm, status)
         if (.not. ft_is_ok(status)) goto 900
       end if
@@ -656,8 +675,8 @@ contains
         call load_optional_f32_1d_shards(shards, streams, prefix // "attn_k_norm.weight", kn_dim, &
                                          model%layers(l)%attn_k_norm, status)
         if (.not. ft_is_ok(status)) goto 900
-        if (arch == "qwen35" .and. .not. (allocated(model%layers(l)%attn_q_norm) .and. &
-                                          allocated(model%layers(l)%attn_k_norm))) then
+        if (is_qwen35 .and. .not. (allocated(model%layers(l)%attn_q_norm) .and. &
+                                   allocated(model%layers(l)%attn_k_norm))) then
           status = ft_status_err(FT_ERR_FORMAT, "missing the query or key norm of " // prefix)
           goto 900
         end if
@@ -678,7 +697,7 @@ contains
         if (.not. ft_is_ok(status)) goto 900
       else
         call load_f32_1d_shards(shards, streams, prefix // trim(merge("post_attention_norm.weight", &
-                                "ffn_norm.weight           ", arch == "qwen35")), model%hp%n_embd, &
+                                "ffn_norm.weight           ", is_qwen35)), model%hp%n_embd, &
                                 model%layers(l)%ffn_norm, status)
         if (.not. ft_is_ok(status)) goto 900
         call load_optional_f32_1d_shards(shards, streams, prefix // "post_ffw_norm.weight", model%hp%n_embd, &
@@ -695,6 +714,29 @@ contains
         if (.not. ft_is_ok(status)) goto 900
         call load_experts(model, shards, streams, prefix, l, status)
         if (.not. ft_is_ok(status)) goto 900
+        call find_tensor_in_shards(shards, prefix // "ffn_gate_shexp.weight", s_idx, t_idx)
+        if (arch == "qwen35moe" .or. t_idx > 0_int64) then
+          if (model%hp%n_ff_shexp <= 0) then
+            status = ft_status_err(FT_ERR_FORMAT, "shared expert requires positive expert_shared_feed_forward_length")
+            goto 900
+          end if
+          model%layers(l)%has_shared_exp = .true.
+          call load_weight_2d_shards(shards, streams, prefix // "ffn_gate_inp_shexp.weight", &
+                                     model%hp%n_embd, 1, model%layers(l)%wmoe_shexp_gate, status)
+          if (.not. ft_is_ok(status)) goto 900
+          call load_weight_2d_shards(shards, streams, prefix // "ffn_gate_shexp.weight", &
+                                     model%hp%n_embd, model%hp%n_ff_shexp, model%layers(l)%wgate_shexp, status)
+          if (.not. ft_is_ok(status)) goto 900
+          call load_weight_2d_shards(shards, streams, prefix // "ffn_up_shexp.weight", &
+                                     model%hp%n_embd, model%hp%n_ff_shexp, model%layers(l)%wup_shexp, status)
+          if (.not. ft_is_ok(status)) goto 900
+          call load_weight_2d_shards(shards, streams, prefix // "ffn_down_shexp.weight", &
+                                     model%hp%n_ff_shexp, model%hp%n_embd, model%layers(l)%wdown_shexp, status)
+          if (.not. ft_is_ok(status)) goto 900
+        end if
+      else if (arch == "qwen35moe") then
+        status = ft_status_err(FT_ERR_FORMAT, "missing required tensor: " // prefix // "ffn_gate_inp.weight")
+        goto 900
       else
         model%layers(l)%is_moe = .false.
         call load_weight_2d_shards(shards, streams, prefix // "ffn_gate.weight", model%hp%n_embd, model%hp%n_ff, &
@@ -932,15 +974,19 @@ contains
       known = .true. ! a whole layer that the main pass does not run
       return
     end if
-    if (arch == "qwen35") then
+    if (arch == "qwen35" .or. arch == "qwen35moe") then
       select case (name(5 + dot:))
       case ("attn_norm.weight", "post_attention_norm.weight", &
             "attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight", &
             "attn_q_norm.weight", "attn_k_norm.weight", &
             "attn_qkv.weight", "attn_gate.weight", "ssm_conv1d.weight", "ssm_dt.bias", "ssm_a", &
-            "ssm_alpha.weight", "ssm_beta.weight", "ssm_norm.weight", "ssm_out.weight", &
-            "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight")
+            "ssm_alpha.weight", "ssm_beta.weight", "ssm_norm.weight", "ssm_out.weight")
         known = .true.
+      case ("ffn_gate.weight", "ffn_up.weight", "ffn_down.weight")
+        known = arch == "qwen35"
+      case ("ffn_gate_inp.weight", "ffn_gate_exps.weight", "ffn_up_exps.weight", "ffn_down_exps.weight", &
+            "ffn_gate_inp_shexp.weight", "ffn_gate_shexp.weight", "ffn_up_shexp.weight", "ffn_down_shexp.weight")
+        known = arch == "qwen35moe" .and. experts
       end select
       return
     end if
@@ -1060,6 +1106,10 @@ contains
         call free_weight_2d(model%layers(l)%wup)
         call free_weight_2d(model%layers(l)%wdown)
         call free_weight_2d(model%layers(l)%wmoe_gate)
+        call free_weight_2d(model%layers(l)%wmoe_shexp_gate)
+        call free_weight_2d(model%layers(l)%wgate_shexp)
+        call free_weight_2d(model%layers(l)%wup_shexp)
+        call free_weight_2d(model%layers(l)%wdown_shexp)
         if (allocated(model%layers(l)%wgate_exps)) then
           do e = 1, size(model%layers(l)%wgate_exps)
             call free_weight_2d(model%layers(l)%wgate_exps(e))
@@ -1079,6 +1129,7 @@ contains
           deallocate (model%layers(l)%wdown_exps)
         end if
         model%layers(l)%is_moe = .false.
+        model%layers(l)%has_shared_exp = .false.
         if (allocated(model%layers(l)%bgate)) deallocate (model%layers(l)%bgate)
         if (allocated(model%layers(l)%bup)) deallocate (model%layers(l)%bup)
         if (allocated(model%layers(l)%bdown)) deallocate (model%layers(l)%bdown)
@@ -1157,7 +1208,7 @@ contains
     q = int(hp%n_heads, int64) * int(hp%d_head, int64)
     kv = int(hp%n_kv_heads, int64) * int(hp%d_head, int64)
     d = int(hp%n_embd, int64)
-    f = int(max(hp%n_ff, hp%n_ff_exp), int64)
+    f = int(max(hp%n_ff, max(hp%n_ff_exp, hp%n_ff_shexp)), int64)
     if (max(q, kv, d, f) > FT_MODEL_MAX_DIM .or. int(n_ctx, int64) > FT_MODEL_MAX_CTX) return
     widest = max(d, f, q)
     if (hp%n_recurrent > 0) widest = max(widest, int(hp%delta%d, int64) * int(hp%delta%heads, int64))
@@ -1214,12 +1265,12 @@ contains
     n_pairs = hp%n_rot / 2
     q_out   = q_dim
     if (hp%gated_attention) q_out = 2 * q_dim
-    max_in  = max(hp%n_embd, max(max(hp%n_ff, hp%n_ff_exp), q_dim))
+    max_in  = max(hp%n_embd, max(max(hp%n_ff, max(hp%n_ff_exp, hp%n_ff_shexp)), q_dim))
     if (hp%n_recurrent > 0) max_in = max(max_in, hp%delta%d * hp%delta%heads)
     max_q8_blocks = max(1, (max_in + FT_QK8_0 - 1) / FT_QK8_0)
     max_qk_blocks = max(1, (max_in + FT_QK_K - 1) / FT_QK_K)
 
-    n_ff = max(hp%n_ff, hp%n_ff_exp)
+    n_ff = max(hp%n_ff, max(hp%n_ff_exp, hp%n_ff_shexp))
     n_exp = max(1, hp%n_experts)
     n_sel = max(1, hp%n_experts_used)
     allocate (ws%x(hp%n_embd), ws%xb(hp%n_embd), ws%xb2(hp%n_embd), &

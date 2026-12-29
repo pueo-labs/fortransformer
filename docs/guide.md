@@ -6,34 +6,55 @@ A practical guide to using `fortransformer` from the CLI or as an `fpm` Fortran 
 
 `fortransformer` is a 100% standard Fortran 2018 transformer inference engine and math/AI evaluation workbench with zero external dependencies, zero C interop, zero OpenMP pragmas in source, and zero network calls.
 
-- **Supported architectures:** `llama` (Llama-2, Llama-3 to 3.3, TinyLlama, SmolLM2), `qwen2` (Qwen2/2.5 with QKV biases and NeoX RoPE), `qwen3` (per-head QK-Norm), `qwen35` ([Qwen3.5 text models](#linear-attention-models), linear attention in three of four layers), `smollm3` (NoPE periodic non-RoPE layers), `olmo2` / OLMo-3 (full-dimension QK-Norm, post-norm blocks, sliding-window attention, NeoX RoPE), and Wave 14 Sparse Mixture-of-Experts `olmoe` (64-expert top-8 routing + full QK-Norm) and `qwen3moe` (top-k weight-normalized Sparse MoE + per-head QK-Norm).
+- **Supported architectures:** `llama` (Llama-2, Llama-3 to 3.3, TinyLlama, SmolLM2), `qwen2` (Qwen2/2.5 with QKV biases and NeoX RoPE), `qwen3` (per-head QK-Norm), `qwen35` and `qwen35moe` ([Qwen3.5 dense and MoE text models](#linear-attention-models), linear attention in three of four layers), `smollm3` (NoPE periodic non-RoPE layers), `olmo2` / OLMo-3 (full-dimension QK-Norm, post-norm blocks, sliding-window attention, NeoX RoPE), and Wave 14 Sparse Mixture-of-Experts `olmoe` (64-expert top-8 routing + full QK-Norm) and `qwen3moe` (top-k weight-normalized Sparse MoE + per-head QK-Norm).
 - **Supported quantization formats:** `F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q5_0`, `Q5_1`, `Q3_K`, `Q4_K`, `Q5_K`, `Q6_K`, `IQ4_XS` and `IQ4_NL` weights, so files named `Q3_K_S` to `Q6_K` and `IQ4_XS` load ([limits](inference-comparison.md#small-weight-types)), with `F32`, `F16` (`--kv-f16`, `2.0x`), or `Q8_0` (`--kv-q8`, `3.76x`) KV cache.
 - **Supported tokenizers and chat templates:** SentencePiece unigram/BPE with byte fallback, Byte-level BPE (`gpt2`/`qwen2`/`llama3`/`smollm` regex pre-tokenizers), auto-detected ChatML and Llama-3 templates (`--chat auto`), multi-EOG stopping, and `--no-think` support for reasoning models.
 - **Explicit limits:**
   - Models are loaded into host RAM via standard Fortran `access="stream"` I/O (no `mmap`). Ensure free RAM exceeds model file size plus active KV cache (`--ctx`).
   - Context budget is strict: `prompt_len + max_tokens <= active_ctx` (no silent context shifting).
-  - Models with linear attention cannot take back a token, so `--draft` and `--lookup` stop with an error. Core `src/` and `app/` remain strictly inference-only (the standalone opt-in micro-trainer lives separately in `samples/model_foundry/`).
+  - Core `src/` and `app/` remain strictly inference-only (the standalone opt-in micro-trainer lives separately in `samples/model_foundry/`).
   - A model file with a tensor or tokenizer rule this engine does not know is [refused](gguf.md#what-the-model-loader-refuses).
   - Small local models hallucinate; never rely on them for factual authority.
 
 ### Linear attention models
 
-Qwen3.5 uses gated linear attention in three of every four layers. Such a layer
-has no keys and values to store. It keeps one state of fixed size, which each
-token updates. For Qwen3.5-0.8B a longer context then costs a quarter of the
-memory it would cost with full attention everywhere.
+Qwen3.5 (`qwen35`) and Qwen3.5 MoE (`qwen35moe`) use gated linear attention in
+three of every four layers. Such a layer has no keys and values to store; it
+keeps one state of fixed size, which each token updates. For Qwen3.5-0.8B a
+longer context costs a quarter of the KV memory it would cost with full
+attention everywhere. `qwen35moe` pairs those hybrid attention layers with
+top-k weight-normalized routed experts (compatible with `--expert-cache`) plus
+a sigmoid-gated shared expert in each block.
 
-The state has taken in every earlier token, so the engine cannot drop the last
-few and go on from there. It keeps one copy near the end of each long prompt.
-`chat` returns to that copy, or starts again, when a new message changes earlier
-text. The answer is the same as from a fresh start.
+Because the recurrent state absorbs every earlier token, the engine cannot
+simply truncate a suffix. Instead, `ft_kv_cache_t` preallocates a bounded bank
+of `FT_RECURRENT_MAX_SNAPS` (8) in-memory snapshots captured at prefill tile
+ends (and across multi-turn chat boundaries). When history grows past 8 tile
+ends, gap-minimizing eviction keeps checkpoints spread across the conversation
+while keeping recent tile ends dense. When `chat` or `ft_kv_cache_rewind`
+edits an earlier message, execution resumes bit-for-bit from the latest common
+snapshot instead of restarting from token 0. On an offline synthetic 8-layer
+`qwen35` benchmark (`d=64`, Ryzen 9 5950X, release build), resuming an edited
+512-token chat cuts prefill from 18.59-92.20 ms down to 5.95-9.43 ms
+(`2.34x-15.50x`, depending on edit depth) with bit-exact logits; a 768-token
+chat under eviction resumes `2.36x-7.72x` faster, and an 8-layer Q8_0
+`qwen35moe` edit at token 350 drops from 45.36 ms to 6.33 ms (`7.17x`).
 
-`--save-kv` stores the state and that copy beside the keys and values, and
-`--load-kv` goes on from either one. `--kv-dir` stores a prompt up to the copy,
-which lies 8 to 71 tokens before its end. A first prompt of fewer than 72 tokens
-stores nothing. With Qwen3.5-0.8B and a 735-token prompt that shares all but its
-question, one run on a Ryzen 9 5950X took 7 seconds in place of 19, with the same
-words.
+Speculative decoding (`--draft`) and prompt lookup (`--lookup`) also work on
+linear-attention models by taking an in-memory snapshot before each
+verification batch. Full acceptance commits directly with zero rollback; on a
+rejected draft token, the engine rewinds to the pre-batch snapshot and replays
+only the accepted prefix (plus correction token) in one batched pass, matching
+uninterrupted greedy decode bit-for-bit. Snapshot mark+rewind overhead is
+11-18 us on the synthetic 8-layer benchmarks (real multi-billion-parameter
+GGUF wall-clock measurements for `qwen35moe` and speculative decoding remain
+to be verified on published model files).
+
+`--save-kv` stores the live state and the latest earlier snapshot beside the
+keys and values (`FTKV0002`), and `--load-kv` resumes from either one.
+`--kv-dir` stores a prompt up to the latest resumable snapshot. With
+Qwen3.5-0.8B and a 735-token prompt that shares all but its question, one run
+on a Ryzen 9 5950X took 7 seconds in place of 19, with the same words.
 
 The chat template in the file says how a reply opens. The 0.8B model answers
 directly and `/think on` in `chat` lets it think first. The larger models think

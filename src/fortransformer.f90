@@ -74,9 +74,12 @@ module fortransformer
                      ft_chat_detect_template, ft_chat_format_tokens, &
                      ft_chat_opens_reasoning, ft_chat_drop_reasoning, ft_chat_find_call
   use ft_kv_cache, only: FT_KV_F32, FT_KV_F16, FT_KV_Q8_0, FT_KV_Q8_BLK, &
+                         FT_RECURRENT_MAX_SNAPS, &
                          ft_kv_cache_t, ft_kv_cache_init, &
                          ft_kv_cache_reset, ft_kv_cache_free, ft_kv_cache_store, &
-                         ft_kv_cache_mark, ft_kv_cache_rewind, ft_kv_cache_bytes, ft_kv_cache_save, ft_kv_cache_load, &
+                         ft_kv_cache_mark, ft_kv_cache_unmark, ft_kv_cache_has_mark, &
+                         ft_kv_cache_snap_count, ft_kv_cache_rewind, ft_kv_cache_bytes, &
+                         ft_kv_cache_save, ft_kv_cache_load, &
                          ft_kv_radix_key, ft_kv_radix_save, ft_kv_radix_load_longest
   use ft_kv_pool, only: FT_KV_POOL_DEFAULT_BLOCK, FT_KV_POOL_MAX_BYTES, &
                         ft_kv_pool_stats_t, ft_kv_pool_meta_t, ft_kv_pool_t, &
@@ -268,10 +271,12 @@ module fortransformer
   public :: FT_CHAT_AUTO, FT_CHAT_CHATML, FT_CHAT_LLAMA3, ft_chat_msg_t, &
             ft_chat_detect_template, ft_chat_format_tokens, &
             ft_chat_opens_reasoning, ft_chat_drop_reasoning, ft_chat_find_call
-  public :: FT_KV_F32, FT_KV_F16, FT_KV_Q8_0, FT_KV_Q8_BLK, &
+  public :: FT_KV_F32, FT_KV_F16, FT_KV_Q8_0, FT_KV_Q8_BLK, FT_RECURRENT_MAX_SNAPS, &
             ft_kv_cache_t, ft_kv_cache_init, &
             ft_kv_cache_reset, ft_kv_cache_free, ft_kv_cache_store, &
-            ft_kv_cache_mark, ft_kv_cache_rewind, ft_kv_cache_bytes, ft_kv_cache_save, ft_kv_cache_load, &
+            ft_kv_cache_mark, ft_kv_cache_unmark, ft_kv_cache_has_mark, &
+            ft_kv_cache_snap_count, ft_kv_cache_rewind, ft_kv_cache_bytes, &
+            ft_kv_cache_save, ft_kv_cache_load, &
             ft_kv_radix_key, ft_kv_radix_save, ft_kv_radix_load_longest
   public :: FT_KV_POOL_DEFAULT_BLOCK, FT_KV_POOL_MAX_BYTES, &
             ft_kv_pool_stats_t, ft_kv_pool_meta_t, ft_kv_pool_t, &

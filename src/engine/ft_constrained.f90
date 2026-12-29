@@ -11,7 +11,8 @@ module ft_constrained
   use ft_kinds, only: int32, int64, real32, real64
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
                        FT_ERR_INVALID_ARG, FT_ERR_FORMAT, FT_ERR_LIMIT
-  use ft_kv_cache, only: ft_kv_cache_t, ft_recurrent_t, ft_kv_cache_mark, ft_kv_cache_rewind
+  use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_mark, ft_kv_cache_unmark, &
+                         ft_kv_cache_has_mark, ft_kv_cache_rewind
   use ft_model, only: ft_model_t, ft_workspace_t, ft_token_table_t
   use ft_forward, only: ft_gen_stats_t, ft_prefill_ref, ft_forward_token_ref
   use ft_sampler, only: ft_sampler_params_t, ft_sample_next_token
@@ -348,12 +349,11 @@ contains
     type(ft_status_t), intent(out) :: status
     logical, intent(in), optional :: use_opt, use_par, deterministic
     integer, intent(in), optional :: start_pos0
-    integer :: nc, c, n_p, p0, n_total, t, n_c, best_c, v_sz, kept, old_n_marked, ios
-    logical :: has_old_mark
+    integer :: nc, c, n_p, p0, n_total, t, n_c, best_c, v_sz, kept, ios
+    logical :: had_mark
     integer(int32), allocatable :: c_ids(:)
     real(real32), allocatable :: base_logits(:)
     real(real64), allocatable :: logps(:)
-    type(ft_recurrent_t), allocatable :: old_marked(:)
     real(real64) :: lp, max_lp, sum_e, ent, p
     real(real64), parameter :: INV_LN2 = 1.44269504088896340736_real64
 
@@ -396,18 +396,7 @@ contains
     end if
     base_logits = ws%logits(1:v_sz)
 
-    has_old_mark = .false.
-    old_n_marked = -1
-    if (allocated(kv%recurrent) .and. kv%n_marked > 0 .and. kv%n_marked < n_total) then
-      call copy_recurrent_state(kv%marked, old_marked, ios)
-      if (ios /= 0) then
-        deallocate (base_logits, logps)
-        status = ft_status_err(FT_ERR_LIMIT, "cannot save recurrent mark for choice scoring")
-        return
-      end if
-      old_n_marked = kv%n_marked
-      has_old_mark = .true.
-    end if
+    had_mark = ft_kv_cache_has_mark(kv, n_total)
     call ft_kv_cache_mark(kv)
 
     do c = 1, nc
@@ -415,32 +404,32 @@ contains
       if (.not. ft_is_ok(status)) then
         deallocate (base_logits, logps)
         if (allocated(c_ids)) deallocate (c_ids)
-        call restore_choices_kv(kv, n_total, has_old_mark, old_n_marked, old_marked)
+        call restore_choices_kv(kv, n_total, had_mark)
         status = ft_status_err(FT_ERR_FORMAT, "cannot tokenize choice: " // trim(choices(c)))
         return
       end if
       if (.not. allocated(c_ids)) then
         deallocate (base_logits, logps)
-        call restore_choices_kv(kv, n_total, has_old_mark, old_n_marked, old_marked)
+        call restore_choices_kv(kv, n_total, had_mark)
         status = ft_status_err(FT_ERR_FORMAT, "empty choice tokenization: " // trim(choices(c)))
         return
       end if
       if (size(c_ids) == 0) then
         deallocate (base_logits, logps, c_ids)
-        call restore_choices_kv(kv, n_total, has_old_mark, old_n_marked, old_marked)
+        call restore_choices_kv(kv, n_total, had_mark)
         status = ft_status_err(FT_ERR_FORMAT, "empty choice tokenization: " // trim(choices(c)))
         return
       end if
       if (any(c_ids < 0_int32) .or. any(int(c_ids) >= v_sz)) then
         deallocate (base_logits, logps, c_ids)
-        call restore_choices_kv(kv, n_total, has_old_mark, old_n_marked, old_marked)
+        call restore_choices_kv(kv, n_total, had_mark)
         status = ft_status_err(FT_ERR_FORMAT, "choice token out of vocabulary range: " // trim(choices(c)))
         return
       end if
       n_c = size(c_ids)
       if (int(n_total, int64) + int(n_c, int64) > int(kv%n_ctx, int64)) then
         deallocate (base_logits, logps, c_ids)
-        call restore_choices_kv(kv, n_total, has_old_mark, old_n_marked, old_marked)
+        call restore_choices_kv(kv, n_total, had_mark)
         status = ft_status_err(FT_ERR_LIMIT, "prompt + choice exceeds active context")
         return
       end if
@@ -450,7 +439,7 @@ contains
       call ft_kv_cache_rewind(kv, n_total, kept)
       if (kept /= n_total) then
         deallocate (base_logits, logps, c_ids)
-        call restore_choices_kv(kv, n_total, has_old_mark, old_n_marked, old_marked)
+        call restore_choices_kv(kv, n_total, had_mark)
         status = ft_status_err(FT_ERR_INVALID_ARG, "KV cache could not rewind to prompt end")
         return
       end if
@@ -461,7 +450,7 @@ contains
                                   use_opt=use_opt, use_par=use_par, deterministic=deterministic)
         if (.not. ft_is_ok(status)) then
           deallocate (base_logits, logps, c_ids)
-          call restore_choices_kv(kv, n_total, has_old_mark, old_n_marked, old_marked)
+          call restore_choices_kv(kv, n_total, had_mark)
           return
         end if
         lp = lp + log_softmax_at(ws%logits, v_sz, c_ids(t + 1))
@@ -470,7 +459,7 @@ contains
       deallocate (c_ids)
     end do
 
-    call restore_choices_kv(kv, n_total, has_old_mark, old_n_marked, old_marked)
+    call restore_choices_kv(kv, n_total, had_mark)
 
     max_lp = logps(1)
     best_c = 1
@@ -503,43 +492,14 @@ contains
     status = ft_status_ok()
   end subroutine ft_generate_choices_constrained
 
-  subroutine copy_recurrent_state(src, dst, ios)
-    type(ft_recurrent_t), intent(in) :: src(:)
-    type(ft_recurrent_t), allocatable, intent(out) :: dst(:)
-    integer, intent(out) :: ios
-    integer :: l, n
-
-    n = size(src)
-    allocate (dst(n), stat=ios)
-    if (ios /= 0) return
-    do l = 1, n
-      allocate (dst(l)%s(size(src(l)%s, 1), size(src(l)%s, 2), size(src(l)%s, 3)), &
-                dst(l)%hist(size(src(l)%hist, 1), size(src(l)%hist, 2)), stat=ios)
-      if (ios /= 0) then
-        deallocate (dst)
-        return
-      end if
-      dst(l)%s = src(l)%s
-      dst(l)%hist = src(l)%hist
-    end do
-  end subroutine copy_recurrent_state
-
-  subroutine restore_choices_kv(kv, n_total, has_old_mark, old_n_marked, old_marked)
+  subroutine restore_choices_kv(kv, n_total, had_mark)
     type(ft_kv_cache_t), intent(inout) :: kv
-    integer, intent(in) :: n_total, old_n_marked
-    logical, intent(in) :: has_old_mark
-    type(ft_recurrent_t), allocatable, intent(inout) :: old_marked(:)
-    integer :: kept, l
+    integer, intent(in) :: n_total
+    logical, intent(in) :: had_mark
+    integer :: kept
 
     call ft_kv_cache_rewind(kv, n_total, kept)
-    if (has_old_mark .and. allocated(old_marked) .and. allocated(kv%marked)) then
-      do l = 1, min(size(old_marked), size(kv%marked))
-        kv%marked(l)%s = old_marked(l)%s
-        kv%marked(l)%hist = old_marked(l)%hist
-      end do
-      kv%n_marked = old_n_marked
-    end if
-    if (allocated(old_marked)) deallocate (old_marked)
+    if (.not. had_mark) call ft_kv_cache_unmark(kv, n_total)
   end subroutine restore_choices_kv
 
   pure real(real64) function log_softmax_at(logits, n, tid0) result(lp)

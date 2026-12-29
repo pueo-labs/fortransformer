@@ -53,7 +53,7 @@ contains
     per_col = per_col + 3_int64 * dim + 4_int64 * blocks(dim, FT_QK8_0) + 68_int64 * blocks(dim, FT_QK_K)
     per_col = per_col + 4_int64 * int(max(1, n_end), int64) * int(hp%n_heads, int64)
     if (hp%n_experts > 0) then
-      fe = int(hp%n_ff_exp, int64)
+      fe = int(max(hp%n_ff_exp, hp%n_ff_shexp), int64)
       k = int(hp%n_experts_used, int64)
       dim = max(d, fe)
       per_col = per_col + 8_int64 * k + 8_int64 + 4_int64 * (2_int64 * d + 3_int64 * fe + d * k)
@@ -68,7 +68,7 @@ contains
     ! panels (bounded to 384 KiB) plus token-major scales and group sums for
     ! up to 32 tokens rounded up to 8.
     dim = max(d, f, q)
-    if (hp%n_experts > 0) dim = max(dim, int(hp%n_ff_exp, int64))
+    if (hp%n_experts > 0) dim = max(dim, int(max(hp%n_ff_exp, hp%n_ff_shexp), int64))
     if (hp%n_recurrent > 0) dim = max(dim, int(hp%delta%d, int64) * int(hp%delta%heads, int64))
     nbytes = tile * per_col + 8_int64 * ((min(tile, 32_int64) + 7_int64) / 8_int64) * 36_int64 * blocks(dim, FT_QK_K) + &
              2_int64 * min(dim * min(tile, 32_int64), 196608_int64)
