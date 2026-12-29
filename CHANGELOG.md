@@ -1,5 +1,14 @@
 # Release notes
 
+## 1.12.0
+
+`Q4_K` and `Q6_K` projections now include a pure Fortran 2018 8-bit byte-product kernel path selected at compile time via `compiler_options()` when targeting Arm64 `FEAT_DotProd`, keeping bit-exact (`T0`) parity with the existing 16-bit path.
+
+- Add selectable pure-Fortran 2018 `int8` byte-product `Q4_K` (per-32-term group scaling) and `Q6_K` (per-16-term group scaling) matvec, batched matmul, and fused Gate+Up kernels in `ft_kernels_par`, staying on the 16-bit path for x86_64, generic Armv8-A, `+nodotprod`, and GPU offload builds (#143, #180).
+- Add `test_kquant_i8_dot` (selector matrix, exhaustive 256-byte unpacking, `T0`/`T2` checks across widths 1..65 and odd rows, dense `Q4_K_M` and Sparse MoE `Q4_K` prefill, and planted negative controls), `--compare-i8` paired A-B timing mode in `measure_projection`, and Arm64 build and assembly documentation (#143, #180).
+
+Library users should rebuild their module files.
+
 ## 1.11.0
 
 CPU prefill feed-forward projections now pack activation panels with 4x2 tile blocking and fused Gate+Up sweeps, and linear-attention models keep an 8-slot in-memory tile snapshot bank, support speculative decoding rollback, and load `qwen35moe`.
