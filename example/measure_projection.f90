@@ -1,30 +1,44 @@
 ! Synthetic Q4_K, Q6_K, Q8_0, and fused Gate+Up feed-forward projections with no model file.
 ! Pass --breakdown to additionally time pack, unpack, integer dot, and rescale stages separately.
+! Pass --compare-i8 to benchmark int16 vs int8 byte-product Q4_K and Q6_K paths side-by-side.
 program measure_projection
   use ft_kinds, only: int8, int16, int32, int64, real32, real64
   use ft_f16, only: ft_f16_init_lut
   use ft_quant_ref, only: FT_QK8_0, FT_Q8_0_BYTES, ft_quantize_q8_0_ref, ft_quantize_q8_0_bytes_ref
   use ft_kquants_ref, only: FT_QK_K, FT_Q4_K_BYTES, FT_Q6_K_BYTES, ft_quantize_q8_k_ref, &
     ft_pack_q4_k_block_ref, ft_pack_q6_k_block_ref
-  use ft_kernels_par, only: FT_PREFILL_TBLK, &
+  use ft_kernels_par, only: FT_PREFILL_TBLK, ft_kquant_dot_i8_active, &
+    ft_matvec_q4_k_dc, ft_matvec_q6_k_dc, ft_matvec_q4_k_i8_dc, ft_matvec_q6_k_i8_dc, &
     ft_matmul_q4_k_dc, ft_matmul_q6_k_dc, ft_matmul_q8_0_dc, &
-    ft_matmul_gate_up_q4_k_dc, ft_quantize_q8_k_wide
+    ft_matmul_q4_k_i8_dc, ft_matmul_q6_k_i8_dc, &
+    ft_matmul_gate_up_q4_k_dc, ft_matmul_gate_up_q4_k_i8_dc, &
+    ft_matmul_gate_up_q6_k_dc, ft_matmul_gate_up_q6_k_i8_dc, &
+    ft_quantize_q8_k_wide
   use ft_kernels_opt, only: ft_matvec_q4_k_opt, ft_matvec_q6_k_opt, ft_matvec_q8_0_opt
   implicit none
   integer(int64) :: hz
-  integer :: argc
+  integer :: argc, iarg
   character(len=64) :: arg
-  logical :: do_breakdown
+  logical :: do_breakdown, do_compare_i8
 
   call ft_f16_init_lut()
   call system_clock(count_rate=hz)
   if (hz < 1) error stop "no clock"
 
   do_breakdown = .false.
+  do_compare_i8 = .false.
   argc = command_argument_count()
-  if (argc >= 1) then
-    call get_command_argument(1, arg)
+  do iarg = 1, argc
+    call get_command_argument(iarg, arg)
     if (trim(arg) == "--breakdown") do_breakdown = .true.
+    if (trim(arg) == "--compare-i8") do_compare_i8 = .true.
+  end do
+
+  if (do_compare_i8) then
+    print '(a,l1)', "DOT_I8 compile-time default active=", ft_kquant_dot_i8_active()
+    call measure_i8_compare(2048, 6144, 4)
+    call measure_i8_compare(6144, 2048, 6)
+    stop
   end if
 
   call measure_k(2048, 6144, 4)
@@ -417,4 +431,192 @@ contains
         " quant/panel/unpack/dot/rescale ms", ms_quant, ms_panel, ms_unpack, ms_dot, ms_rescale
     end do
   end subroutine measure_stage_breakdown
+
+  !> Paired alternating A-B timing of default path vs int8 byte-product dot path
+  !> for Q4_K / Q6_K single-token matvec, batched matmul (1..65), and fused Gate+Up.
+  subroutine measure_i8_compare(n, rows, bits)
+    integer, intent(in) :: n, rows, bits
+    integer, parameter :: widths(*) = [1, 3, 4, 7, 8, 15, 16, 31, 32, 63, 64, 65]
+    integer, parameter :: cols = maxval(widths)
+    integer(int8), allocatable :: wg(:), wu(:), q(:, :)
+    integer(int16), allocatable :: wide(:, :)
+    integer(int32), allocatable :: sums(:, :)
+    real(real32), allocatable :: scales(:, :), x(:, :), y1(:, :), y2(:, :), yg(:, :), yu(:, :)
+    real(real32), allocatable :: ref_g(:, :), ref_u(:, :), v1(:), v2(:)
+    real(real32) :: block(FT_QK_K)
+    integer :: i, j, bytes, t, nb, rep, k, start, last_col, chunk
+    integer(int64) :: t0, t1, offset
+    real(real64) :: ms_def(0:5), ms_i8(0:5), med_def, med_i8
+
+    bytes = merge(FT_Q4_K_BYTES, FT_Q6_K_BYTES, bits == 4)
+    allocate(wg(rows*(n/FT_QK_K)*bytes), wu(rows*(n/FT_QK_K)*bytes), &
+             q(n, cols), wide(n, cols), sums(16*(n/FT_QK_K), cols), scales(n/FT_QK_K, cols), &
+             x(n, cols), y1(rows, cols), y2(rows, cols), yg(rows, cols), yu(rows, cols), &
+             ref_g(rows, cols), ref_u(rows, cols), v1(rows), v2(rows))
+    do j = 0, rows*(n/FT_QK_K) - 1
+      offset = 1_int64 + int(j, int64) * int(bytes, int64)
+      do i = 1, FT_QK_K
+        block(i) = real(mod(67*i + 31*j, 509) - 254, real32) / 256.0_real32
+      end do
+      if (bits == 4) then
+        call ft_pack_q4_k_block_ref(block, wg, offset, .true.)
+      else
+        call ft_pack_q6_k_block_ref(block, wg, offset, .true.)
+      end if
+      do i = 1, FT_QK_K
+        block(i) = real(mod(43*i + 59*j, 509) - 254, real32) / 256.0_real32
+      end do
+      if (bits == 4) then
+        call ft_pack_q4_k_block_ref(block, wu, offset, .true.)
+      else
+        call ft_pack_q6_k_block_ref(block, wu, offset, .true.)
+      end if
+    end do
+    do t = 1, cols
+      do i = 1, n
+        x(i, t) = real(mod(53*i + 71*t, 251) - 125, real32) / 128.0_real32
+      end do
+      call ft_quantize_q8_k_ref(x(:, t), n, scales(:, t), q(:, t), sums(:, t))
+      call ft_quantize_q8_k_wide(x(:, t), n, scales(:, t), wide(:, t), sums(:, t))
+      if (bits == 4) then
+        call ft_matvec_q4_k_opt(ref_g(:, t), wg, n, rows, .true., scales(:, t), q(:, t), sums(:, t))
+        call ft_matvec_q4_k_opt(ref_u(:, t), wu, n, rows, .true., scales(:, t), q(:, t), sums(:, t))
+      else
+        call ft_matvec_q6_k_opt(ref_g(:, t), wg, n, rows, .true., scales(:, t), q(:, t))
+        call ft_matvec_q6_k_opt(ref_u(:, t), wu, n, rows, .true., scales(:, t), q(:, t))
+      end if
+    end do
+
+    ! Single-token matvec A-B
+    do rep = 0, 5
+      call system_clock(t0)
+      if (bits == 4) then
+        call ft_matvec_q4_k_dc(v1, wg, n, rows, .true., scales(:, 1), q(:, 1), sums(:, 1))
+      else
+        call ft_matvec_q6_k_dc(v1, wg, n, rows, .true., scales(:, 1), q(:, 1))
+      end if
+      call system_clock(t1)
+      ms_def(rep) = real(t1 - t0, real64) * 1000.0_real64 / real(hz, real64)
+
+      call system_clock(t0)
+      if (bits == 4) then
+        call ft_matvec_q4_k_i8_dc(v2, wg, n, rows, .true., scales(:, 1), q(:, 1), sums(:, 1))
+      else
+        call ft_matvec_q6_k_i8_dc(v2, wg, n, rows, .true., scales(:, 1), q(:, 1))
+      end if
+      call system_clock(t1)
+      ms_i8(rep) = real(t1 - t0, real64) * 1000.0_real64 / real(hz, real64)
+
+      do i = 1, rows
+        if (transfer(ref_g(i, 1), 0_int32) /= transfer(v1(i), 0_int32)) error stop "matvec default mismatch"
+        if (transfer(ref_g(i, 1), 0_int32) /= transfer(v2(i), 0_int32)) error stop "matvec i8 mismatch"
+      end do
+    end do
+    med_def = median5(ms_def(1:5))
+    med_i8 = median5(ms_i8(1:5))
+    print '(a,i0,a,f10.4,a,f10.4,a,f7.2,a)', "I8_CMP Q", bits, "_K matvec     def_ms=", med_def, &
+      "  i8_ms=", med_i8, "  ratio=", med_def / max(med_i8, 1.0e-9_real64), "x  T0=EXACT"
+
+    ! Batched matmul A-B
+    do k = 1, size(widths)
+      nb = widths(k)
+      do rep = 0, 5
+        call system_clock(t0)
+        do start = 1, nb, FT_PREFILL_TBLK
+          last_col = min(nb, start + FT_PREFILL_TBLK - 1)
+          chunk = last_col - start + 1
+          if (bits == 4) then
+            call ft_matmul_q4_k_dc(y1(:, start:last_col), wg, n, rows, .true., &
+              scales(:, start:last_col), wide(:, start:last_col), sums(:, start:last_col), chunk)
+          else
+            call ft_matmul_q6_k_dc(y1(:, start:last_col), wg, n, rows, .true., &
+              scales(:, start:last_col), wide(:, start:last_col), chunk)
+          end if
+        end do
+        call system_clock(t1)
+        ms_def(rep) = real(t1 - t0, real64) * 1000.0_real64 / real(hz, real64)
+
+        call system_clock(t0)
+        do start = 1, nb, FT_PREFILL_TBLK
+          last_col = min(nb, start + FT_PREFILL_TBLK - 1)
+          chunk = last_col - start + 1
+          if (bits == 4) then
+            call ft_matmul_q4_k_i8_dc(y2(:, start:last_col), wg, n, rows, .true., &
+              scales(:, start:last_col), wide(:, start:last_col), sums(:, start:last_col), chunk)
+          else
+            call ft_matmul_q6_k_i8_dc(y2(:, start:last_col), wg, n, rows, .true., &
+              scales(:, start:last_col), wide(:, start:last_col), chunk)
+          end if
+        end do
+        call system_clock(t1)
+        ms_i8(rep) = real(t1 - t0, real64) * 1000.0_real64 / real(hz, real64)
+
+        do t = 1, nb
+          do i = 1, rows
+            if (transfer(ref_g(i, t), 0_int32) /= transfer(y1(i, t), 0_int32)) error stop "matmul default mismatch"
+            if (transfer(ref_g(i, t), 0_int32) /= transfer(y2(i, t), 0_int32)) error stop "matmul i8 mismatch"
+          end do
+        end do
+      end do
+      med_def = median5(ms_def(1:5))
+      med_i8 = median5(ms_i8(1:5))
+      print '(a,i0,a,i2,a,f10.4,a,f10.4,a,f7.2,a)', "I8_CMP Q", bits, "_K nb=", nb, &
+        "      def_ms=", med_def, "  i8_ms=", med_i8, "  ratio=", med_def / max(med_i8, 1.0e-9_real64), "x  T0=EXACT"
+    end do
+
+    ! Fused Gate+Up at nb=64
+    nb = 64
+    do rep = 0, 5
+      call system_clock(t0)
+      if (bits == 4) then
+        call ft_matmul_gate_up_q4_k_dc(yg(:, 1:nb), yu(:, 1:nb), wg, wu, n, rows, .true., &
+          scales(:, 1:nb), wide(:, 1:nb), sums(:, 1:nb), nb)
+      else
+        call ft_matmul_gate_up_q6_k_dc(yg(:, 1:nb), yu(:, 1:nb), wg, wu, n, rows, .true., &
+          scales(:, 1:nb), wide(:, 1:nb), nb)
+      end if
+      call system_clock(t1)
+      ms_def(rep) = real(t1 - t0, real64) * 1000.0_real64 / real(hz, real64)
+
+      call system_clock(t0)
+      if (bits == 4) then
+        call ft_matmul_gate_up_q4_k_i8_dc(y1(:, 1:nb), y2(:, 1:nb), wg, wu, n, rows, .true., &
+          scales(:, 1:nb), wide(:, 1:nb), sums(:, 1:nb), nb)
+      else
+        call ft_matmul_gate_up_q6_k_i8_dc(y1(:, 1:nb), y2(:, 1:nb), wg, wu, n, rows, .true., &
+          scales(:, 1:nb), wide(:, 1:nb), nb)
+      end if
+      call system_clock(t1)
+      ms_i8(rep) = real(t1 - t0, real64) * 1000.0_real64 / real(hz, real64)
+
+      do t = 1, nb
+        do i = 1, rows
+          if (transfer(ref_g(i, t), 0_int32) /= transfer(yg(i, t), 0_int32)) error stop "gate_up def g mismatch"
+          if (transfer(ref_u(i, t), 0_int32) /= transfer(yu(i, t), 0_int32)) error stop "gate_up def u mismatch"
+          if (transfer(ref_g(i, t), 0_int32) /= transfer(y1(i, t), 0_int32)) error stop "gate_up i8 g mismatch"
+          if (transfer(ref_u(i, t), 0_int32) /= transfer(y2(i, t), 0_int32)) error stop "gate_up i8 u mismatch"
+        end do
+      end do
+    end do
+    med_def = median5(ms_def(1:5))
+    med_i8 = median5(ms_i8(1:5))
+    print '(a,i0,a,f10.4,a,f10.4,a,f7.2,a)', "I8_CMP Q", bits, "_K gate_up64  def_ms=", med_def, &
+      "  i8_ms=", med_i8, "  ratio=", med_def / max(med_i8, 1.0e-9_real64), "x  T0=EXACT"
+  end subroutine measure_i8_compare
+
+  pure real(real64) function median5(a) result(m)
+    real(real64), intent(in) :: a(5)
+    real(real64) :: v(5), tmp
+    integer :: i, j
+
+    v = a
+    do i = 1, 4
+      do j = i + 1, 5
+        if (v(j) < v(i)) then
+          tmp = v(i); v(i) = v(j); v(j) = tmp
+        end if
+      end do
+    end do
+    m = v(3)
+  end function median5
 end program measure_projection

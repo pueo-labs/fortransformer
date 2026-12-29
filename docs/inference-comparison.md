@@ -405,6 +405,95 @@ at `nb = 64` (AVX2, ms):
 - Branch-fused `F32` Gate+Up (`if (j <= n_ff)` inside `do concurrent (t = 1:nb, j = 1:2*n_ff)`) regressed to `0.69x` to `0.97x` on both SSE2 and AVX2 because the branch broke auto-vectorization; it was rejected and `F32` keeps separate `ft_matmul_f32_dc` calls.
 - All timings above are single-thread Windows `gfortran 16.2.0` on a shared host. Multi-thread Gorgon Halo `amdflang` and same-host native `llama.cpp` comparisons for [Issue #95](https://github.com/pueo-labs/fortransformer/issues/95) remain open until measured on that machine.
 
+### 8-bit K-quant dot products for Arm
+
+On Arm64 targets with `FEAT_DotProd`, `sdot v.4s, v.16b, v.16b` accumulates 16
+signed 8-bit products per instruction versus 4 widening 16-bit products for
+`smlal`. `src/kernels/ft_kernels_par.f90` now provides a second, pure Fortran
+2018 `Q4_K` and `Q6_K` kernel path (`ft_matvec_{q4_k,q6_k}_i8_dc`,
+`ft_matmul_{q4_k,q6_k}_i8_dc`, `ft_matmul_gate_up_{q4_k,q6_k}_i8_dc`) that keeps
+unpacked weight codes and packed activation panels as signed `int8` bytes and
+scales each group dot product in `int32`:
+
+- **`Q4_K` (8 groups of 32 terms):** unpacks nibble codes (`0..15`) directly to
+  `int8` with pure byte bit/arithmetic ops (zero `int(..., int8)` or `int8`
+  shifts inside `do concurrent`), runs `s = s + int(q, int32) * int(a, int32)`
+  over each 32-byte group (2 `sdot` instructions per group, 16 per 256-element
+  superblock), and accumulates `sc(g) * s` in `int32` (`|aux| <= 30,965,760`).
+- **`Q6_K` (16 groups of 16 terms):** unpacks centered 6-bit codes (`-32..31`)
+  directly to `int8`, runs the same `int8` inner dot over each 16-byte group
+  (1 full 128-bit `sdot` per group, 16 per superblock), and accumulates
+  `sc(g) * s` with signed `int8` scales (`-128..127`) in `int32`
+  (`|aux| <= 134,217,728`).
+- **Bit-exact parity:** integer sums are algebraically identical to the `int16`
+  path and single-token `_opt` kernels, so every output keeps exact `T0` bits.
+  Packed `int8` activation panels also halve the panel footprint (`<= 192 KiB`
+  vs `384 KiB`).
+
+#### Compiler-option selection and assembly inspection
+
+The compile-time parameter `DOT_I8` reads `compiler_options()` (verified by
+`ft_kquant_dot_i8_options` in `test/test_kquant_i8_dot.f90`) and selects the
+8-bit path automatically when the build targets an Arm64 CPU with `FEAT_DotProd`:
+
+- **Apple Silicon (macOS Arm64):** `-mcpu=apple-m1` (or `apple-m2`..`apple-m4`,
+  or targets carrying `arm64-apple` / `aarch64-apple`).
+- **Linux Arm64 with dotprod:** `-march=armv8.2-a+dotprod`, `-march=armv8.4-a`
+  through `-march=armv8.9-a`, `-march=armv9-a`, or `-mcpu=neoverse-n1` /
+  `neoverse-v1` / `neoverse-n2`.
+- **Stays on the `int16` path:** x86_64 (SSE2 and AVX2 `-march=x86-64-v3
+  -mllvm -vectorizer-maximize-bandwidth`), generic Linux Arm (`-march=armv8-a`,
+  which lacks `sdot`), explicit `+nodotprod`, and NVIDIA GPU offload
+  (`nvfortran -stdpar=gpu`).
+
+To verify `sdot` lowering and run paired A-B measurements on an Arm64 host:
+
+```sh
+# 1. Inspect generated Arm64 assembly for sdot vs generic Armv8-A smlal
+flang -O3 -ffp-contract=off -mcpu=apple-m1 -S src/kernels/ft_kernels_par.f90 -o /tmp/par_apple.s
+grep -c 'sdot' /tmp/par_apple.s
+
+# Linux Arm64: compare generic armv8-a (no sdot) against armv8.2-a+dotprod
+flang -O3 -ffp-contract=off -march=armv8-a -S src/kernels/ft_kernels_par.f90 -o /tmp/par_arm_generic.s
+flang -O3 -ffp-contract=off -march=armv8.2-a+dotprod -S src/kernels/ft_kernels_par.f90 -o /tmp/par_arm_dot.s
+grep -c 'sdot' /tmp/par_arm_generic.s /tmp/par_arm_dot.s
+
+# 2. Paired kernel A-B timing (int16 vs int8) with T0 bit-exact check in one run
+fpm run --compiler flang --flag "-O3 -ffp-contract=off -fopenmp -fdo-concurrent-to-openmp=host -mcpu=apple-m1" \
+  --link-flag "-fopenmp" --example measure_projection -- --compare-i8
+
+# 3. Whole-model A-B timing (generic vs dotprod) on the same GGUF
+fpm run --compiler flang --flag "-O3 -ffp-contract=off -fopenmp -fdo-concurrent-to-openmp=host -mcpu=apple-m1" \
+  --link-flag "-fopenmp" --example measure_model -- model.gguf 140 16 f16 5
+```
+
+#### Local x86_64 control measurements and Arm64 status
+
+Paired alternating A-B control (`measure_projection --compare-i8`, median of 5
+repetitions after warmup, single-thread `gfortran 16.2.0` on Windows Ryzen 9
+5950X; `DOT_I8 = F` on x86_64, `T0 = EXACT` on every workload):
+
+| Workload (`T0 = EXACT`) | Width | SSE2 `int16` | SSE2 `int8` | SSE2 ratio | AVX2 `int16` | AVX2 `int8` | AVX2 ratio |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `Q4_K` `2048 -> 6144` matvec | 1 | 2.45 ms | 2.63 ms | 0.93x | 2.25 ms | 2.45 ms | 0.92x |
+| `Q4_K` `2048 -> 6144` batched | 4 | 2.59 ms | 3.31 ms | 0.78x | 2.48 ms | 4.05 ms | 0.61x |
+| `Q4_K` `2048 -> 6144` batched | 16 | 10.71 ms | 15.07 ms | 0.71x | 5.58 ms | 11.36 ms | 0.49x |
+| `Q4_K` `2048 -> 6144` batched | 64 | 25.96 ms | 53.49 ms | 0.49x | 23.03 ms | 50.20 ms | 0.46x |
+| `Q4_K` Gate+Up `2048 -> 6144 x2` | 64 | 72.54 ms | 120.21 ms | 0.60x | 50.12 ms | 107.55 ms | 0.47x |
+| `Q6_K` `6144 -> 2048` matvec | 1 | 7.35 ms | 9.56 ms | 0.77x | 4.03 ms | 6.03 ms | 0.67x |
+| `Q6_K` `6144 -> 2048` batched | 4 | 4.36 ms | 6.23 ms | 0.70x | 3.35 ms | 5.66 ms | 0.59x |
+| `Q6_K` `6144 -> 2048` batched | 16 | 10.40 ms | 20.00 ms | 0.52x | 6.06 ms | 14.99 ms | 0.40x |
+| `Q6_K` `6144 -> 2048` batched | 64 | 36.68 ms | 76.87 ms | 0.48x | 20.59 ms | 59.37 ms | 0.35x |
+| `Q6_K` Gate+Up `6144 -> 2048 x2` | 64 | 75.20 ms | 152.44 ms | 0.49x | 43.65 ms | 122.81 ms | 0.36x |
+
+This x86_64 control confirms that without a hardware signed 8-bit `sdot`
+instruction, the `int16` `vpmaddwd` path remains faster on x86_64, validating
+compile-time target gating via `DOT_I8`. Hosted macOS Arm64 (Apple M1) kernel
+and whole-model A-B timings (subject to the 20% whole-model gate in
+[Issue #143](https://github.com/pueo-labs/fortransformer/issues/143)) and Linux
+Arm64 `sdot` assembly / separate download qualification remain open until run on
+Arm64 hardware.
+
 ### Small weight types
 
 Wave 61 added `Q3_K`, `IQ4_XS`, `IQ4_NL` and `Q5_1`. The same model in three files, one core, gfortran 16.2 with
