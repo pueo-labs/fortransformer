@@ -37,6 +37,8 @@ module ft_kernels_par
   public :: ft_matvec_lowbit, ft_matmul_lowbit_dc, ft_matmul_smallblock_dc
   public :: ft_matmul_q8_0_dc, ft_matmul_q4_0_dc, ft_matmul_q5_0_dc
   public :: ft_matmul_q4_k_dc, ft_matmul_q5_k_dc, ft_matmul_q6_k_dc, ft_quantize_q8_k_wide
+  public :: ft_matmul_gate_up_q4_k_dc, ft_matmul_gate_up_q5_k_dc, &
+            ft_matmul_gate_up_q6_k_dc, ft_matmul_gate_up_q8_0_dc
   public :: ft_attention_gqa_f32_dc, ft_attention_gqa_f16kv_dc, &
             ft_attention_gqa_q8kv_dc
   public :: ft_attention_gqa_f16kv_grouped_dc, ft_grouped_heads_fit
@@ -61,6 +63,8 @@ module ft_kernels_par
   integer, parameter :: FT_PREFILL_TBLK = 64
   integer(int8), parameter :: TOP_BIT = -huge(1_int8) - 1_int8
   integer, parameter :: ROW_BLOCK = 4 !! output rows that share one pass over the activations
+  integer, parameter :: MAX_GROUP = 32 !! max prompt tokens packed per L1-resident panel pass
+  integer, parameter :: PANEL_ELEMS_MAX = 196608 !! 384 KiB ceiling for packed int16 activation panel
   ! LLVM fills a whole register with 16-bit products only under this option, and
   ! then one running sum is fastest. Without it, or on Arm, four sums are. The
   ! results are the same exact integers. See docs/inference-comparison.md.
@@ -2274,45 +2278,206 @@ contains
     end do
   end subroutine ft_matmul_bf16_dc
 
-  !> Multi-token batched Q8_0 matmul (1 <= nb <= FT_PREFILL_TBLK): loads each Q8_0
-  !> weight block ONCE from DRAM across all nb prompt tokens (T0 bit-identical).
+  !> Compute one 4-row block of a Q8_0 projection against packed int16 panels.
+  pure subroutine matmul_q8_0_tile(w_raw, jb, n_blocks, n_out, row_bytes, is_le, &
+                                   act_p, scale_t, group, n_tc, tc2, rows, sumf)
+    integer(int8), contiguous, intent(in) :: w_raw(:)
+    integer, intent(in) :: jb, n_blocks, n_out, group, n_tc, tc2
+    integer(int64), intent(in) :: row_bytes
+    logical, intent(in) :: is_le
+    integer(int16), intent(in) :: act_p(FT_QK8_0, group, 0:n_blocks - 1)
+    real(real32), intent(in) :: scale_t(MAX_GROUP, 0:n_blocks - 1)
+    integer, intent(out) :: rows
+    real(real32), intent(out) :: sumf(MAX_GROUP, ROW_BLOCK)
+    integer(int16) :: wblk(FT_QK8_0, ROW_BLOCK)
+    real(real32) :: d_w(ROW_BLOCK), sc0, sc1
+    integer(int32) :: a10, a20, a30, a40, a11, a21, a31, a41, x0, x1
+    integer(int64) :: row_off, off, qoff
+    integer :: b, l, r, tc
+
+    rows = min(ROW_BLOCK, n_out - jb * ROW_BLOCK)
+    do r = 1, rows
+      do tc = 1, n_tc
+        sumf(tc, r) = 0.0_real32
+      end do
+    end do
+    do b = 0, n_blocks - 1
+      do r = 1, rows
+        row_off = int(jb * ROW_BLOCK + r - 1, int64) * row_bytes + 1_int64
+        off = row_off + int(b, int64) * int(FT_Q8_0_BYTES, int64)
+        d_w(r) = f16_decode_bytes_dc(w_raw, off, is_le)
+        qoff = off + 1_int64
+        do l = 1, FT_QK8_0
+          wblk(l, r) = w_raw(qoff + int(l, int64))
+        end do
+      end do
+      if (rows == ROW_BLOCK) then
+        do tc = 1, tc2, 2
+          a10 = 0_int32; a20 = 0_int32; a30 = 0_int32; a40 = 0_int32
+          a11 = 0_int32; a21 = 0_int32; a31 = 0_int32; a41 = 0_int32
+          do l = 1, FT_QK8_0
+            x0 = int(act_p(l, tc, b), int32)
+            x1 = int(act_p(l, tc + 1, b), int32)
+            a10 = a10 + int(wblk(l, 1), int32) * x0
+            a20 = a20 + int(wblk(l, 2), int32) * x0
+            a30 = a30 + int(wblk(l, 3), int32) * x0
+            a40 = a40 + int(wblk(l, 4), int32) * x0
+            a11 = a11 + int(wblk(l, 1), int32) * x1
+            a21 = a21 + int(wblk(l, 2), int32) * x1
+            a31 = a31 + int(wblk(l, 3), int32) * x1
+            a41 = a41 + int(wblk(l, 4), int32) * x1
+          end do
+          sc0 = scale_t(tc, b)
+          sc1 = scale_t(tc + 1, b)
+          sumf(tc, 1) = sumf(tc, 1) + real(a10, real32) * (d_w(1) * sc0)
+          sumf(tc, 2) = sumf(tc, 2) + real(a20, real32) * (d_w(2) * sc0)
+          sumf(tc, 3) = sumf(tc, 3) + real(a30, real32) * (d_w(3) * sc0)
+          sumf(tc, 4) = sumf(tc, 4) + real(a40, real32) * (d_w(4) * sc0)
+          sumf(tc + 1, 1) = sumf(tc + 1, 1) + real(a11, real32) * (d_w(1) * sc1)
+          sumf(tc + 1, 2) = sumf(tc + 1, 2) + real(a21, real32) * (d_w(2) * sc1)
+          sumf(tc + 1, 3) = sumf(tc + 1, 3) + real(a31, real32) * (d_w(3) * sc1)
+          sumf(tc + 1, 4) = sumf(tc + 1, 4) + real(a41, real32) * (d_w(4) * sc1)
+        end do
+        do tc = tc2 + 1, n_tc
+          a10 = 0_int32; a20 = 0_int32; a30 = 0_int32; a40 = 0_int32
+          do l = 1, FT_QK8_0
+            x0 = int(act_p(l, tc, b), int32)
+            a10 = a10 + int(wblk(l, 1), int32) * x0
+            a20 = a20 + int(wblk(l, 2), int32) * x0
+            a30 = a30 + int(wblk(l, 3), int32) * x0
+            a40 = a40 + int(wblk(l, 4), int32) * x0
+          end do
+          sc0 = scale_t(tc, b)
+          sumf(tc, 1) = sumf(tc, 1) + real(a10, real32) * (d_w(1) * sc0)
+          sumf(tc, 2) = sumf(tc, 2) + real(a20, real32) * (d_w(2) * sc0)
+          sumf(tc, 3) = sumf(tc, 3) + real(a30, real32) * (d_w(3) * sc0)
+          sumf(tc, 4) = sumf(tc, 4) + real(a40, real32) * (d_w(4) * sc0)
+        end do
+      else
+        do r = 1, rows
+          do tc = 1, n_tc
+            a10 = 0_int32
+            do l = 1, FT_QK8_0
+              a10 = a10 + int(wblk(l, r), int32) * int(act_p(l, tc, b), int32)
+            end do
+            sumf(tc, r) = sumf(tc, r) + real(a10, real32) * (d_w(r) * scale_t(tc, b))
+          end do
+        end do
+      end if
+    end do
+  end subroutine matmul_q8_0_tile
+
+  !> Multi-token batched Q8_0 matmul (1 <= nb <= FT_PREFILL_TBLK): packs the
+  !> active token group into contiguous int16 block panels (avoiding 4K cache-set
+  !> aliasing on power-of-two hidden dimensions) and computes 4 output rows
+  !> together per pass (T0 bit-identical to ft_matvec_q8_0_dc).
   pure subroutine ft_matmul_q8_0_dc(y, w_raw, n_in, n_out, is_le, act_scales, act_q, nb)
     real(real32), contiguous, intent(out) :: y(:, :)
     integer(int8), contiguous, intent(in) :: w_raw(:), act_q(:, :)
     real(real32), contiguous, intent(in) :: act_scales(:, :)
     integer, intent(in) :: n_in, n_out, nb
     logical, intent(in) :: is_le
-    integer :: n_blocks, j, b, l, abase, t
-    integer(int64) :: row_bytes, row_off, off, qoff
-    integer(int32) :: s_b
-    real(real32) :: sumf(FT_PREFILL_TBLK), d_w
+    integer :: n_blocks, jb, r, rows, b, l, t, t0, t1, group, tc, n_tc, tc2, abase
+    integer(int64) :: row_bytes
+    integer(int16) :: act_p(FT_QK8_0, tile_group(n_in, nb), 0:n_in / FT_QK8_0 - 1)
+    real(real32) :: scale_t(MAX_GROUP, 0:n_in / FT_QK8_0 - 1)
+    real(real32) :: sumf(MAX_GROUP, ROW_BLOCK)
 
     n_blocks = n_in / FT_QK8_0
     row_bytes = int(n_blocks, int64) * int(FT_Q8_0_BYTES, int64)
+    group = tile_group(n_in, nb)
 
-    do concurrent (j = 1:n_out) default(none) &
-        shared(y, w_raw, act_scales, act_q, n_blocks, row_bytes, is_le, nb) &
-        local(row_off, off, qoff, sumf, d_w, b, l, abase, t, s_b)
-      row_off = int(j - 1, int64) * row_bytes + 1_int64
-      sumf(1:nb) = 0.0_real32
+    do t0 = 1, nb, group
+      t1 = min(nb, t0 + group - 1)
+      n_tc = t1 - t0 + 1
+      tc2 = merge(0, 2 * (n_tc / 2), ONE_SUM)
       do b = 0, n_blocks - 1
-        off = row_off + int(b, int64) * int(FT_Q8_0_BYTES, int64)
-        d_w = f16_decode_bytes_dc(w_raw, off, is_le)
-        qoff = off + 1_int64
         abase = b * FT_QK8_0
-        do t = 1, nb
-          s_b = 0_int32
+        do tc = 1, n_tc
+          t = t0 + tc - 1
+          scale_t(tc, b) = act_scales(b + 1, t)
           do l = 1, FT_QK8_0
-            s_b = s_b + int(w_raw(qoff + int(l, int64)), int32) * int(act_q(abase + l, t), int32)
+            act_p(l, tc, b) = act_q(abase + l, t)
           end do
-          sumf(t) = sumf(t) + real(s_b, real32) * (d_w * act_scales(b + 1, t))
         end do
       end do
-      do t = 1, nb
-        y(j, t) = sumf(t)
+
+      do concurrent (jb = 0:(n_out - 1) / ROW_BLOCK) default(none) &
+          shared(y, w_raw, act_p, scale_t, n_blocks, n_out, row_bytes, is_le, &
+                 t0, group, n_tc, tc2) &
+          local(sumf, r, rows, tc)
+        call matmul_q8_0_tile(w_raw, jb, n_blocks, n_out, row_bytes, is_le, &
+                              act_p, scale_t, group, n_tc, tc2, rows, sumf)
+        do r = 1, rows
+          do tc = 1, n_tc
+            y(jb * ROW_BLOCK + r, t0 + tc - 1) = sumf(tc, r)
+          end do
+        end do
       end do
     end do
   end subroutine ft_matmul_q8_0_dc
+
+  !> Fused Gate + Up batched Q8_0 matmul: packs activation panels once per token
+  !> group and dispatches gate and up row blocks in a single do concurrent pass
+  !> (T0 bit-identical to separate ft_matmul_q8_0_dc calls).
+  pure subroutine ft_matmul_gate_up_q8_0_dc(yg, yu, wg_raw, wu_raw, n_in, n_out, is_le, &
+                                            act_scales, act_q, nb)
+    real(real32), contiguous, intent(out) :: yg(:, :), yu(:, :)
+    integer(int8), contiguous, intent(in) :: wg_raw(:), wu_raw(:), act_q(:, :)
+    real(real32), contiguous, intent(in) :: act_scales(:, :)
+    integer, intent(in) :: n_in, n_out, nb
+    logical, intent(in) :: is_le
+    integer :: n_blocks, n_blk, jb, jg, r, rows, b, l, t, t0, t1, group, tc, n_tc, tc2, abase
+    integer(int64) :: row_bytes
+    integer(int16) :: act_p(FT_QK8_0, tile_group(n_in, nb), 0:n_in / FT_QK8_0 - 1)
+    real(real32) :: scale_t(MAX_GROUP, 0:n_in / FT_QK8_0 - 1)
+    real(real32) :: sumf(MAX_GROUP, ROW_BLOCK)
+
+    n_blocks = n_in / FT_QK8_0
+    n_blk = (n_out - 1) / ROW_BLOCK + 1
+    row_bytes = int(n_blocks, int64) * int(FT_Q8_0_BYTES, int64)
+    group = tile_group(n_in, nb)
+
+    do t0 = 1, nb, group
+      t1 = min(nb, t0 + group - 1)
+      n_tc = t1 - t0 + 1
+      tc2 = merge(0, 2 * (n_tc / 2), ONE_SUM)
+      do b = 0, n_blocks - 1
+        abase = b * FT_QK8_0
+        do tc = 1, n_tc
+          t = t0 + tc - 1
+          scale_t(tc, b) = act_scales(b + 1, t)
+          do l = 1, FT_QK8_0
+            act_p(l, tc, b) = act_q(abase + l, t)
+          end do
+        end do
+      end do
+
+      do concurrent (jb = 0:2 * n_blk - 1) default(none) &
+          shared(yg, yu, wg_raw, wu_raw, act_p, scale_t, n_blocks, n_blk, n_out, row_bytes, &
+                 is_le, t0, group, n_tc, tc2) &
+          local(sumf, jg, r, rows, tc)
+        if (jb < n_blk) then
+          call matmul_q8_0_tile(wg_raw, jb, n_blocks, n_out, row_bytes, is_le, &
+                                act_p, scale_t, group, n_tc, tc2, rows, sumf)
+          do r = 1, rows
+            do tc = 1, n_tc
+              yg(jb * ROW_BLOCK + r, t0 + tc - 1) = sumf(tc, r)
+            end do
+          end do
+        else
+          jg = jb - n_blk
+          call matmul_q8_0_tile(wu_raw, jg, n_blocks, n_out, row_bytes, is_le, &
+                                act_p, scale_t, group, n_tc, tc2, rows, sumf)
+          do r = 1, rows
+            do tc = 1, n_tc
+              yu(jg * ROW_BLOCK + r, t0 + tc - 1) = sumf(tc, r)
+            end do
+          end do
+        end if
+      end do
+    end do
+  end subroutine ft_matmul_gate_up_q8_0_dc
 
   !> Multi-token batched Q4_0 matmul (1 <= nb <= FT_PREFILL_TBLK): unpacks each Q4_0
   !> weight block ONCE across all nb prompt tokens (T0 bit-identical).
@@ -2437,13 +2602,15 @@ contains
     end do
   end subroutine ft_quantize_q8_k_wide
 
-  !> Prompt tokens to take per pass over the rows. Every row reads all of them,
-  !> so wide layers use groups that stay in the second-level cache.
+  !> Prompt tokens to take per pass over the rows. Bounded so the packed
+  !> superblock activation panel stays L2-resident (<= 384 KiB) and each
+  !> superblock slice fits in L1D without 4K set aliasing.
   pure integer function tile_group(n_in, nb) result(group)
     integer, intent(in) :: n_in, nb
 
-    group = max(1, nb)
-    if (n_in * nb > 131072) group = 16
+    group = max(1, min(nb, MAX_GROUP))
+    if (n_in * group > PANEL_ELEMS_MAX) group = min(group, 16)
+    if (n_in * group > PANEL_ELEMS_MAX) group = min(group, 8)
   end function tile_group
 
   !> Tokens rounded up to whole vectors.
@@ -2453,32 +2620,47 @@ contains
     n = TOKEN_LANES * ((nb + TOKEN_LANES - 1) / TOKEN_LANES)
   end function padded
 
-  !> Turn activation scales and group sums so that tokens come first. The end of
-  !> each superblock then works on TOKEN_LANES tokens at a time. Lanes past the
-  !> last token hold zeros and are never copied out.
-  pure subroutine by_token(act_sc, scale_t, nb, act_bs, pair_t)
+  !> Pack active token group t0..t1 into contiguous superblock activation panels
+  !> act_p(FT_QK_K, 1:n_tc, 0:n_sb-1) (512-byte column stride, eliminating 4K
+  !> cache-set aliasing on 2048/4096/6144-wide layers) and token-major scales
+  !> and paired group sums padded with zeros to whole TOKEN_LANES vectors.
+  pure subroutine pack_k_panel(act_q, act_sc, act_p, scale_t, n_sb, t0, t1, act_bs, pair_t)
+    integer(int16), contiguous, intent(in) :: act_q(:, :)
     real(real32), contiguous, intent(in) :: act_sc(:, :)
+    integer(int16), contiguous, intent(out) :: act_p(:, :, 0:)
     real(real32), contiguous, intent(out) :: scale_t(:, 0:)
-    integer, intent(in) :: nb
+    integer, intent(in) :: n_sb, t0, t1
     integer(int32), contiguous, intent(in), optional :: act_bs(:, :)
     integer(int32), contiguous, intent(out), optional :: pair_t(:, 0:, 0:)
-    integer :: b, g, t
+    integer :: b, g, l, t, tc, n_tc, n_pad, base
 
-    scale_t = 0.0_real32
-    if (present(pair_t)) pair_t = 0_int32
-    do b = 0, ubound(scale_t, 2)
-      do t = 1, nb
-        scale_t(t, b) = act_sc(b + 1, t)
+    n_tc = t1 - t0 + 1
+    n_pad = padded(n_tc)
+    do b = 0, n_sb - 1
+      base = b * FT_QK_K
+      do tc = 1, n_tc
+        t = t0 + tc - 1
+        scale_t(tc, b) = act_sc(b + 1, t)
+        do l = 1, FT_QK_K
+          act_p(l, tc, b) = act_q(base + l, t)
+        end do
+      end do
+      do tc = n_tc + 1, n_pad
+        scale_t(tc, b) = 0.0_real32
       end do
       if (present(pair_t)) then
         do g = 0, 7
-          do t = 1, nb
-            pair_t(t, g, b) = act_bs(16 * b + 2 * g + 1, t) + act_bs(16 * b + 2 * g + 2, t)
+          do tc = 1, n_tc
+            t = t0 + tc - 1
+            pair_t(tc, g, b) = act_bs(16 * b + 2 * g + 1, t) + act_bs(16 * b + 2 * g + 2, t)
+          end do
+          do tc = n_tc + 1, n_pad
+            pair_t(tc, g, b) = 0_int32
           end do
         end do
       end if
     end do
-  end subroutine by_token
+  end subroutine pack_k_panel
 
   !> Weight coefficients of a Q4_K superblock: a six-bit scale times a four-bit
   !> code. w starts at the 12 bytes of scales and minimums. Fixed sizes let the
@@ -2568,46 +2750,128 @@ contains
     end do
   end subroutine scales_unpack
 
-  !> Exact dot products of one decoded superblock with tokens t0 to t1. Four
-  !> sums at a time keep the multiplier busy, where one sum waits for itself
-  !> unless the compiler splits it.
-  pure subroutine tile_dots(coeff, act_q, base, t0, t1, acc)
-    integer(int16), intent(in) :: coeff(FT_QK_K)
-    integer(int16), contiguous, intent(in) :: act_q(:, :)
-    integer, intent(in) :: base, t0, t1
-    integer(int32), intent(inout) :: acc(FT_PREFILL_TBLK)
-    integer(int32) :: a0, a1, a2, a3
-    integer :: l, t, t4
+  !> Exact integer dot products of up to ROW_BLOCK decoded superblocks against
+  !> n_tc contiguous packed activation columns in act_blk(:, 1:n_tc).
+  !> Full 4-row blocks use 4x2 register blocking (6 vector loads for 8 int16
+  !> multiply-adds, zero stack spills in 16 vector registers) unless ONE_SUM is
+  !> set for wide-bandwidth LLVM vectorizers, which use 4x1.
+  pure subroutine tile_dots_4(coeff, act_blk, group, rows, n_tc, acc)
+    integer(int16), intent(in) :: coeff(FT_QK_K, ROW_BLOCK)
+    integer, intent(in) :: group, rows, n_tc
+    integer(int16), intent(in) :: act_blk(FT_QK_K, group)
+    integer(int32), intent(inout) :: acc(MAX_GROUP, ROW_BLOCK)
+    integer(int32) :: a10, a20, a30, a40, a11, a21, a31, a41, x0, x1
+    integer :: l, tc, tc2, r
 
-    t4 = t0 + 4 * ((t1 - t0 + 1) / 4)
-    if (ONE_SUM) t4 = t0
-    do t = t0, t4 - 1, 4
-      a0 = 0_int32
-      a1 = 0_int32
-      a2 = 0_int32
-      a3 = 0_int32
-      do l = 1, FT_QK_K
-        a0 = a0 + int(coeff(l), int32) * int(act_q(base + l, t), int32)
-        a1 = a1 + int(coeff(l), int32) * int(act_q(base + l, t + 1), int32)
-        a2 = a2 + int(coeff(l), int32) * int(act_q(base + l, t + 2), int32)
-        a3 = a3 + int(coeff(l), int32) * int(act_q(base + l, t + 3), int32)
+    if (rows == ROW_BLOCK) then
+      if (ONE_SUM) then
+        tc2 = 0
+      else
+        tc2 = 2 * (n_tc / 2)
+      end if
+      do tc = 1, tc2, 2
+        a10 = 0_int32; a20 = 0_int32; a30 = 0_int32; a40 = 0_int32
+        a11 = 0_int32; a21 = 0_int32; a31 = 0_int32; a41 = 0_int32
+        do l = 1, FT_QK_K
+          x0 = int(act_blk(l, tc), int32)
+          x1 = int(act_blk(l, tc + 1), int32)
+          a10 = a10 + int(coeff(l, 1), int32) * x0
+          a20 = a20 + int(coeff(l, 2), int32) * x0
+          a30 = a30 + int(coeff(l, 3), int32) * x0
+          a40 = a40 + int(coeff(l, 4), int32) * x0
+          a11 = a11 + int(coeff(l, 1), int32) * x1
+          a21 = a21 + int(coeff(l, 2), int32) * x1
+          a31 = a31 + int(coeff(l, 3), int32) * x1
+          a41 = a41 + int(coeff(l, 4), int32) * x1
+        end do
+        acc(tc, 1) = a10; acc(tc, 2) = a20; acc(tc, 3) = a30; acc(tc, 4) = a40
+        acc(tc + 1, 1) = a11; acc(tc + 1, 2) = a21; acc(tc + 1, 3) = a31; acc(tc + 1, 4) = a41
       end do
-      acc(t) = a0
-      acc(t + 1) = a1
-      acc(t + 2) = a2
-      acc(t + 3) = a3
-    end do
-    do t = t4, t1
-      a0 = 0_int32
-      do l = 1, FT_QK_K
-        a0 = a0 + int(coeff(l), int32) * int(act_q(base + l, t), int32)
+      do tc = tc2 + 1, n_tc
+        a10 = 0_int32; a20 = 0_int32; a30 = 0_int32; a40 = 0_int32
+        do l = 1, FT_QK_K
+          x0 = int(act_blk(l, tc), int32)
+          a10 = a10 + int(coeff(l, 1), int32) * x0
+          a20 = a20 + int(coeff(l, 2), int32) * x0
+          a30 = a30 + int(coeff(l, 3), int32) * x0
+          a40 = a40 + int(coeff(l, 4), int32) * x0
+        end do
+        acc(tc, 1) = a10; acc(tc, 2) = a20; acc(tc, 3) = a30; acc(tc, 4) = a40
       end do
-      acc(t) = a0
-    end do
-  end subroutine tile_dots
+    else
+      do r = 1, rows
+        do tc = 1, n_tc
+          a10 = 0_int32
+          do l = 1, FT_QK_K
+            a10 = a10 + int(coeff(l, r), int32) * int(act_blk(l, tc), int32)
+          end do
+          acc(tc, r) = a10
+        end do
+      end do
+    end if
+  end subroutine tile_dots_4
 
-  !> Wave 20 GPU-offload-pure batched Q4_K matmul (1 <= nb <= FT_PREFILL_TBLK):
-  !> fused zero-tile nibble unpack + scalar int32 inner reductions (T0 bit-identical).
+  !> Compute one 4-row block of a Q4_K projection against packed superblock panels.
+  pure subroutine matmul_q4_k_tile(w_raw, jb, n_sb, n_out, row_bytes, is_le, &
+                                   act_p, scale_t, pair_t, group, n_tc, n_pad, rows, sumf)
+    integer(int8), contiguous, intent(in) :: w_raw(:)
+    integer, intent(in) :: jb, n_sb, n_out, group, n_tc, n_pad
+    integer(int64), intent(in) :: row_bytes
+    logical, intent(in) :: is_le
+    integer(int16), intent(in) :: act_p(FT_QK_K, group, 0:n_sb - 1)
+    real(real32), intent(in) :: scale_t(MAX_GROUP, 0:n_sb - 1)
+    integer(int32), intent(in) :: pair_t(MAX_GROUP, 0:7, 0:n_sb - 1)
+    integer, intent(out) :: rows
+    real(real32), intent(out) :: sumf(MAX_GROUP, ROW_BLOCK)
+    integer(int16) :: coeff(FT_QK_K, ROW_BLOCK), mn(0:7, ROW_BLOCK)
+    integer(int32) :: acc(MAX_GROUP, ROW_BLOCK), sumi
+    real(real32) :: d_w(ROW_BLOCK), dmin_w(ROW_BLOCK)
+    integer(int64) :: row_off, off
+    integer :: b, g, i, t, tc, r
+
+    rows = min(ROW_BLOCK, n_out - jb * ROW_BLOCK)
+    do r = 1, rows
+      do tc = 1, n_pad
+        sumf(tc, r) = 0.0_real32
+        acc(tc, r) = 0_int32
+      end do
+    end do
+    do b = 0, n_sb - 1
+      do r = 1, rows
+        row_off = int(jb * ROW_BLOCK + r - 1, int64) * row_bytes + 1_int64
+        off = row_off + int(b, int64) * int(FT_Q4_K_BYTES, int64)
+        d_w(r)    = f16_decode_bytes_dc(w_raw, off, is_le)
+        dmin_w(r) = f16_decode_bytes_dc(w_raw, off + 2_int64, is_le)
+        call q4_k_unpack(w_raw(off + 4_int64:off + 143_int64), coeff(:, r), mn(:, r))
+      end do
+      call tile_dots_4(coeff, act_p(:, :, b), group, rows, n_tc, acc)
+      do r = 1, rows
+        if (n_tc == 1) then
+          sumi = 0_int32
+          do g = 0, 7
+            sumi = sumi + pair_t(1, g, b) * mn(g, r)
+          end do
+          sumf(1, r) = sumf(1, r) + (d_w(r) * scale_t(1, b)) * real(acc(1, r), real32) - &
+                       (dmin_w(r) * scale_t(1, b)) * real(sumi, real32)
+        else
+          do t = 1, n_tc, TOKEN_LANES
+            do i = t, t + TOKEN_LANES - 1
+              sumi = pair_t(i, 0, b) * mn(0, r) + pair_t(i, 1, b) * mn(1, r) + &
+                     pair_t(i, 2, b) * mn(2, r) + pair_t(i, 3, b) * mn(3, r) + &
+                     pair_t(i, 4, b) * mn(4, r) + pair_t(i, 5, b) * mn(5, r) + &
+                     pair_t(i, 6, b) * mn(6, r) + pair_t(i, 7, b) * mn(7, r)
+              sumf(i, r) = sumf(i, r) + (d_w(r) * scale_t(i, b)) * real(acc(i, r), real32) - &
+                           (dmin_w(r) * scale_t(i, b)) * real(sumi, real32)
+            end do
+          end do
+        end if
+      end do
+    end do
+  end subroutine matmul_q4_k_tile
+
+  !> Batched Q4_K matmul (1 <= nb <= FT_PREFILL_TBLK): packs the active token
+  !> group into L1/L2-friendly superblock panels and evaluates 4 output rows
+  !> together with exact int32 sums (T0 bit-identical to ft_matvec_q4_k_opt).
   pure subroutine ft_matmul_q4_k_dc(y, w_raw, n_in, n_out, is_le, act_sc, act_q, act_bs, nb)
     real(real32), contiguous, intent(out) :: y(:, :)
     integer(int8), contiguous, intent(in) :: w_raw(:)
@@ -2616,75 +2880,151 @@ contains
     integer(int32), contiguous, intent(in) :: act_bs(:, :)
     integer, intent(in) :: n_in, n_out, nb
     logical, intent(in) :: is_le
-    integer :: n_sb, jb, r, rows, b, g, i, t, t0, t1, group
-    integer(int64) :: row_bytes, row_off, off
-    integer(int16) :: coeff(FT_QK_K), mn(0:7)
-    integer(int32) :: sumi, acc(FT_PREFILL_TBLK)
-    real(real32) :: sumf(FT_PREFILL_TBLK, ROW_BLOCK), d_w, dmin_w
-    real(real32) :: scale_t(padded(nb), 0:n_in / FT_QK_K - 1)
-    integer(int32) :: pair_t(padded(nb), 0:7, 0:n_in / FT_QK_K - 1)
+    integer :: n_sb, jb, r, rows, tc, t0, t1, group, n_tc, n_pad
+    integer(int64) :: row_bytes
+    real(real32) :: sumf(MAX_GROUP, ROW_BLOCK)
+    real(real32) :: scale_t(MAX_GROUP, 0:n_in / FT_QK_K - 1)
+    integer(int32) :: pair_t(MAX_GROUP, 0:7, 0:n_in / FT_QK_K - 1)
+    integer(int16) :: act_p(FT_QK_K, tile_group(n_in, nb), 0:n_in / FT_QK_K - 1)
 
     n_sb = n_in / FT_QK_K
     row_bytes = int(n_sb, int64) * int(FT_Q4_K_BYTES, int64)
     group = tile_group(n_in, nb)
-    call by_token(act_sc, scale_t, nb, act_bs, pair_t)
 
-    ! A weight coefficient is a six-bit scale times a four-bit code, at most 945,
-    ! so 16 bits hold it and the 256-term total is exact in 32 bits. Decoding it
-    ! once per superblock leaves one short dot product for each token. Bytes widen
-    ! by assignment and divide, because nvfortran cannot offload int(..., int16)
-    ! or a 16-bit ishft.
     do t0 = 1, nb, group
       t1 = min(nb, t0 + group - 1)
+      n_tc = t1 - t0 + 1
+      n_pad = padded(n_tc)
+      call pack_k_panel(act_q, act_sc, act_p, scale_t, n_sb, t0, t1, act_bs, pair_t)
       do concurrent (jb = 0:(n_out - 1) / ROW_BLOCK) default(none) &
-          shared(y, w_raw, act_q, scale_t, pair_t, n_sb, n_out, row_bytes, is_le, t0, t1) &
-          local(row_off, off, sumf, d_w, dmin_w, mn, coeff, acc, sumi, b, g, i, t, r, rows)
-        rows = min(ROW_BLOCK, n_out - jb * ROW_BLOCK)
+          shared(y, w_raw, act_p, scale_t, pair_t, n_sb, n_out, row_bytes, is_le, &
+                 t0, group, n_tc, n_pad) &
+          local(sumf, r, rows, tc)
+        call matmul_q4_k_tile(w_raw, jb, n_sb, n_out, row_bytes, is_le, &
+                              act_p, scale_t, pair_t, group, n_tc, n_pad, rows, sumf)
         do r = 1, rows
-          do t = 1, padded(t1)
-            sumf(t, r) = 0.0_real32
-            acc(t) = 0_int32
-          end do
-        end do
-        do b = 0, n_sb - 1
-          do r = 1, rows
-            row_off = int(jb * ROW_BLOCK + r - 1, int64) * row_bytes + 1_int64
-            off = row_off + int(b, int64) * int(FT_Q4_K_BYTES, int64)
-            d_w    = f16_decode_bytes_dc(w_raw, off, is_le)
-            dmin_w = f16_decode_bytes_dc(w_raw, off + 2_int64, is_le)
-            call q4_k_unpack(w_raw(off + 4_int64:off + 143_int64), coeff, mn)
-            call tile_dots(coeff, act_q, b * FT_QK_K, t0, t1, acc)
-            if (t0 == t1) then
-              sumi = 0_int32
-              do g = 0, 7
-                sumi = sumi + pair_t(t0, g, b) * mn(g)
-              end do
-              sumf(t0, r) = sumf(t0, r) + (d_w * scale_t(t0, b)) * real(acc(t0), real32) - &
-                            (dmin_w * scale_t(t0, b)) * real(sumi, real32)
-              cycle
-            end if
-            do t = t0, t1, TOKEN_LANES
-              do i = t, t + TOKEN_LANES - 1
-                sumi = pair_t(i, 0, b) * mn(0) + pair_t(i, 1, b) * mn(1) + pair_t(i, 2, b) * mn(2) + &
-                       pair_t(i, 3, b) * mn(3) + pair_t(i, 4, b) * mn(4) + pair_t(i, 5, b) * mn(5) + &
-                       pair_t(i, 6, b) * mn(6) + pair_t(i, 7, b) * mn(7)
-                sumf(i, r) = sumf(i, r) + (d_w * scale_t(i, b)) * real(acc(i), real32) - &
-                             (dmin_w * scale_t(i, b)) * real(sumi, real32)
-              end do
-            end do
-          end do
-        end do
-        do r = 1, rows
-          do t = t0, t1
-            y(jb * ROW_BLOCK + r, t) = sumf(t, r)
+          do tc = 1, n_tc
+            y(jb * ROW_BLOCK + r, t0 + tc - 1) = sumf(tc, r)
           end do
         end do
       end do
     end do
   end subroutine ft_matmul_q4_k_dc
 
-  !> Wave 20 GPU-offload-pure batched Q5_K matmul (1 <= nb <= FT_PREFILL_TBLK):
-  !> fused zero-tile unpack + scalar int32 inner reductions (T0 bit-identical).
+  !> Fused Gate + Up batched Q4_K matmul: packs superblock activation panels,
+  !> scales, and block sums ONCE per token group and dispatches both projections
+  !> in a single do concurrent pass (T0 bit-identical to separate calls).
+  pure subroutine ft_matmul_gate_up_q4_k_dc(yg, yu, wg_raw, wu_raw, n_in, n_out, is_le, &
+                                            act_sc, act_q, act_bs, nb)
+    real(real32), contiguous, intent(out) :: yg(:, :), yu(:, :)
+    integer(int8), contiguous, intent(in) :: wg_raw(:), wu_raw(:)
+    integer(int16), contiguous, intent(in) :: act_q(:, :)
+    real(real32), contiguous, intent(in) :: act_sc(:, :)
+    integer(int32), contiguous, intent(in) :: act_bs(:, :)
+    integer, intent(in) :: n_in, n_out, nb
+    logical, intent(in) :: is_le
+    integer :: n_sb, n_blk, jb, jg, r, rows, tc, t0, t1, group, n_tc, n_pad
+    integer(int64) :: row_bytes
+    real(real32) :: sumf(MAX_GROUP, ROW_BLOCK)
+    real(real32) :: scale_t(MAX_GROUP, 0:n_in / FT_QK_K - 1)
+    integer(int32) :: pair_t(MAX_GROUP, 0:7, 0:n_in / FT_QK_K - 1)
+    integer(int16) :: act_p(FT_QK_K, tile_group(n_in, nb), 0:n_in / FT_QK_K - 1)
+
+    n_sb = n_in / FT_QK_K
+    n_blk = (n_out - 1) / ROW_BLOCK + 1
+    row_bytes = int(n_sb, int64) * int(FT_Q4_K_BYTES, int64)
+    group = tile_group(n_in, nb)
+
+    do t0 = 1, nb, group
+      t1 = min(nb, t0 + group - 1)
+      n_tc = t1 - t0 + 1
+      n_pad = padded(n_tc)
+      call pack_k_panel(act_q, act_sc, act_p, scale_t, n_sb, t0, t1, act_bs, pair_t)
+      do concurrent (jb = 0:2 * n_blk - 1) default(none) &
+          shared(yg, yu, wg_raw, wu_raw, act_p, scale_t, pair_t, n_sb, n_blk, n_out, &
+                 row_bytes, is_le, t0, group, n_tc, n_pad) &
+          local(sumf, jg, r, rows, tc)
+        if (jb < n_blk) then
+          call matmul_q4_k_tile(wg_raw, jb, n_sb, n_out, row_bytes, is_le, &
+                                act_p, scale_t, pair_t, group, n_tc, n_pad, rows, sumf)
+          do r = 1, rows
+            do tc = 1, n_tc
+              yg(jb * ROW_BLOCK + r, t0 + tc - 1) = sumf(tc, r)
+            end do
+          end do
+        else
+          jg = jb - n_blk
+          call matmul_q4_k_tile(wu_raw, jg, n_sb, n_out, row_bytes, is_le, &
+                                act_p, scale_t, pair_t, group, n_tc, n_pad, rows, sumf)
+          do r = 1, rows
+            do tc = 1, n_tc
+              yu(jg * ROW_BLOCK + r, t0 + tc - 1) = sumf(tc, r)
+            end do
+          end do
+        end if
+      end do
+    end do
+  end subroutine ft_matmul_gate_up_q4_k_dc
+
+  !> Compute one 4-row block of a Q5_K projection against packed superblock panels.
+  pure subroutine matmul_q5_k_tile(w_raw, jb, n_sb, n_out, row_bytes, is_le, &
+                                   act_p, scale_t, pair_t, group, n_tc, n_pad, rows, sumf)
+    integer(int8), contiguous, intent(in) :: w_raw(:)
+    integer, intent(in) :: jb, n_sb, n_out, group, n_tc, n_pad
+    integer(int64), intent(in) :: row_bytes
+    logical, intent(in) :: is_le
+    integer(int16), intent(in) :: act_p(FT_QK_K, group, 0:n_sb - 1)
+    real(real32), intent(in) :: scale_t(MAX_GROUP, 0:n_sb - 1)
+    integer(int32), intent(in) :: pair_t(MAX_GROUP, 0:7, 0:n_sb - 1)
+    integer, intent(out) :: rows
+    real(real32), intent(out) :: sumf(MAX_GROUP, ROW_BLOCK)
+    integer(int16) :: coeff(FT_QK_K, ROW_BLOCK), mn(0:7, ROW_BLOCK)
+    integer(int32) :: acc(MAX_GROUP, ROW_BLOCK), sumi
+    real(real32) :: d_w(ROW_BLOCK), dmin_w(ROW_BLOCK)
+    integer(int64) :: row_off, off
+    integer :: b, g, i, t, tc, r
+
+    rows = min(ROW_BLOCK, n_out - jb * ROW_BLOCK)
+    do r = 1, rows
+      do tc = 1, n_pad
+        sumf(tc, r) = 0.0_real32
+        acc(tc, r) = 0_int32
+      end do
+    end do
+    do b = 0, n_sb - 1
+      do r = 1, rows
+        row_off = int(jb * ROW_BLOCK + r - 1, int64) * row_bytes + 1_int64
+        off = row_off + int(b, int64) * int(FT_Q5_K_BYTES, int64)
+        d_w(r)    = f16_decode_bytes_dc(w_raw, off, is_le)
+        dmin_w(r) = f16_decode_bytes_dc(w_raw, off + 2_int64, is_le)
+        call q5_k_unpack(w_raw(off + 4_int64:off + 175_int64), coeff(:, r), mn(:, r))
+      end do
+      call tile_dots_4(coeff, act_p(:, :, b), group, rows, n_tc, acc)
+      do r = 1, rows
+        if (n_tc == 1) then
+          sumi = 0_int32
+          do g = 0, 7
+            sumi = sumi + pair_t(1, g, b) * mn(g, r)
+          end do
+          sumf(1, r) = sumf(1, r) + (d_w(r) * scale_t(1, b)) * real(acc(1, r), real32) - &
+                       (dmin_w(r) * scale_t(1, b)) * real(sumi, real32)
+        else
+          do t = 1, n_tc, TOKEN_LANES
+            do i = t, t + TOKEN_LANES - 1
+              sumi = pair_t(i, 0, b) * mn(0, r) + pair_t(i, 1, b) * mn(1, r) + &
+                     pair_t(i, 2, b) * mn(2, r) + pair_t(i, 3, b) * mn(3, r) + &
+                     pair_t(i, 4, b) * mn(4, r) + pair_t(i, 5, b) * mn(5, r) + &
+                     pair_t(i, 6, b) * mn(6, r) + pair_t(i, 7, b) * mn(7, r)
+              sumf(i, r) = sumf(i, r) + (d_w(r) * scale_t(i, b)) * real(acc(i, r), real32) - &
+                           (dmin_w(r) * scale_t(i, b)) * real(sumi, real32)
+            end do
+          end do
+        end if
+      end do
+    end do
+  end subroutine matmul_q5_k_tile
+
+  !> Batched Q5_K matmul (1 <= nb <= FT_PREFILL_TBLK, T0 bit-identical).
   pure subroutine ft_matmul_q5_k_dc(y, w_raw, n_in, n_out, is_le, act_sc, act_q, act_bs, nb)
     real(real32), contiguous, intent(out) :: y(:, :)
     integer(int8), contiguous, intent(in) :: w_raw(:)
@@ -2693,73 +3033,139 @@ contains
     integer(int32), contiguous, intent(in) :: act_bs(:, :)
     integer, intent(in) :: n_in, n_out, nb
     logical, intent(in) :: is_le
-    integer :: n_sb, jb, r, rows, b, g, i, t, t0, t1, group
-    integer(int64) :: row_bytes, row_off, off
-    integer(int16) :: coeff(FT_QK_K), mn(0:7)
-    integer(int32) :: sumi, acc(FT_PREFILL_TBLK)
-    real(real32) :: sumf(FT_PREFILL_TBLK, ROW_BLOCK), d_w, dmin_w
-    real(real32) :: scale_t(padded(nb), 0:n_in / FT_QK_K - 1)
-    integer(int32) :: pair_t(padded(nb), 0:7, 0:n_in / FT_QK_K - 1)
+    integer :: n_sb, jb, r, rows, tc, t0, t1, group, n_tc, n_pad
+    integer(int64) :: row_bytes
+    real(real32) :: sumf(MAX_GROUP, ROW_BLOCK)
+    real(real32) :: scale_t(MAX_GROUP, 0:n_in / FT_QK_K - 1)
+    integer(int32) :: pair_t(MAX_GROUP, 0:7, 0:n_in / FT_QK_K - 1)
+    integer(int16) :: act_p(FT_QK_K, tile_group(n_in, nb), 0:n_in / FT_QK_K - 1)
 
     n_sb = n_in / FT_QK_K
     row_bytes = int(n_sb, int64) * int(FT_Q5_K_BYTES, int64)
     group = tile_group(n_in, nb)
-    call by_token(act_sc, scale_t, nb, act_bs, pair_t)
 
-    ! The coefficient is at most 63 * 31. See ft_matmul_q4_k_dc.
     do t0 = 1, nb, group
       t1 = min(nb, t0 + group - 1)
+      n_tc = t1 - t0 + 1
+      n_pad = padded(n_tc)
+      call pack_k_panel(act_q, act_sc, act_p, scale_t, n_sb, t0, t1, act_bs, pair_t)
       do concurrent (jb = 0:(n_out - 1) / ROW_BLOCK) default(none) &
-          shared(y, w_raw, act_q, scale_t, pair_t, n_sb, n_out, row_bytes, is_le, t0, t1) &
-          local(row_off, off, sumf, d_w, dmin_w, mn, coeff, acc, sumi, b, g, i, t, r, rows)
-        rows = min(ROW_BLOCK, n_out - jb * ROW_BLOCK)
+          shared(y, w_raw, act_p, scale_t, pair_t, n_sb, n_out, row_bytes, is_le, &
+                 t0, group, n_tc, n_pad) &
+          local(sumf, r, rows, tc)
+        call matmul_q5_k_tile(w_raw, jb, n_sb, n_out, row_bytes, is_le, &
+                              act_p, scale_t, pair_t, group, n_tc, n_pad, rows, sumf)
         do r = 1, rows
-          do t = 1, padded(t1)
-            sumf(t, r) = 0.0_real32
-            acc(t) = 0_int32
-          end do
-        end do
-        do b = 0, n_sb - 1
-          do r = 1, rows
-            row_off = int(jb * ROW_BLOCK + r - 1, int64) * row_bytes + 1_int64
-            off = row_off + int(b, int64) * int(FT_Q5_K_BYTES, int64)
-            d_w    = f16_decode_bytes_dc(w_raw, off, is_le)
-            dmin_w = f16_decode_bytes_dc(w_raw, off + 2_int64, is_le)
-            call q5_k_unpack(w_raw(off + 4_int64:off + 175_int64), coeff, mn)
-            call tile_dots(coeff, act_q, b * FT_QK_K, t0, t1, acc)
-            if (t0 == t1) then
-              sumi = 0_int32
-              do g = 0, 7
-                sumi = sumi + pair_t(t0, g, b) * mn(g)
-              end do
-              sumf(t0, r) = sumf(t0, r) + (d_w * scale_t(t0, b)) * real(acc(t0), real32) - &
-                            (dmin_w * scale_t(t0, b)) * real(sumi, real32)
-              cycle
-            end if
-            do t = t0, t1, TOKEN_LANES
-              do i = t, t + TOKEN_LANES - 1
-                sumi = pair_t(i, 0, b) * mn(0) + pair_t(i, 1, b) * mn(1) + pair_t(i, 2, b) * mn(2) + &
-                       pair_t(i, 3, b) * mn(3) + pair_t(i, 4, b) * mn(4) + pair_t(i, 5, b) * mn(5) + &
-                       pair_t(i, 6, b) * mn(6) + pair_t(i, 7, b) * mn(7)
-                sumf(i, r) = sumf(i, r) + (d_w * scale_t(i, b)) * real(acc(i), real32) - &
-                             (dmin_w * scale_t(i, b)) * real(sumi, real32)
-              end do
-            end do
-          end do
-        end do
-        do r = 1, rows
-          do t = t0, t1
-            y(jb * ROW_BLOCK + r, t) = sumf(t, r)
+          do tc = 1, n_tc
+            y(jb * ROW_BLOCK + r, t0 + tc - 1) = sumf(tc, r)
           end do
         end do
       end do
     end do
   end subroutine ft_matmul_q5_k_dc
 
+  !> Fused Gate + Up batched Q5_K matmul (T0 bit-identical).
+  pure subroutine ft_matmul_gate_up_q5_k_dc(yg, yu, wg_raw, wu_raw, n_in, n_out, is_le, &
+                                            act_sc, act_q, act_bs, nb)
+    real(real32), contiguous, intent(out) :: yg(:, :), yu(:, :)
+    integer(int8), contiguous, intent(in) :: wg_raw(:), wu_raw(:)
+    integer(int16), contiguous, intent(in) :: act_q(:, :)
+    real(real32), contiguous, intent(in) :: act_sc(:, :)
+    integer(int32), contiguous, intent(in) :: act_bs(:, :)
+    integer, intent(in) :: n_in, n_out, nb
+    logical, intent(in) :: is_le
+    integer :: n_sb, n_blk, jb, jg, r, rows, tc, t0, t1, group, n_tc, n_pad
+    integer(int64) :: row_bytes
+    real(real32) :: sumf(MAX_GROUP, ROW_BLOCK)
+    real(real32) :: scale_t(MAX_GROUP, 0:n_in / FT_QK_K - 1)
+    integer(int32) :: pair_t(MAX_GROUP, 0:7, 0:n_in / FT_QK_K - 1)
+    integer(int16) :: act_p(FT_QK_K, tile_group(n_in, nb), 0:n_in / FT_QK_K - 1)
+
+    n_sb = n_in / FT_QK_K
+    n_blk = (n_out - 1) / ROW_BLOCK + 1
+    row_bytes = int(n_sb, int64) * int(FT_Q5_K_BYTES, int64)
+    group = tile_group(n_in, nb)
+
+    do t0 = 1, nb, group
+      t1 = min(nb, t0 + group - 1)
+      n_tc = t1 - t0 + 1
+      n_pad = padded(n_tc)
+      call pack_k_panel(act_q, act_sc, act_p, scale_t, n_sb, t0, t1, act_bs, pair_t)
+      do concurrent (jb = 0:2 * n_blk - 1) default(none) &
+          shared(yg, yu, wg_raw, wu_raw, act_p, scale_t, pair_t, n_sb, n_blk, n_out, &
+                 row_bytes, is_le, t0, group, n_tc, n_pad) &
+          local(sumf, jg, r, rows, tc)
+        if (jb < n_blk) then
+          call matmul_q5_k_tile(wg_raw, jb, n_sb, n_out, row_bytes, is_le, &
+                                act_p, scale_t, pair_t, group, n_tc, n_pad, rows, sumf)
+          do r = 1, rows
+            do tc = 1, n_tc
+              yg(jb * ROW_BLOCK + r, t0 + tc - 1) = sumf(tc, r)
+            end do
+          end do
+        else
+          jg = jb - n_blk
+          call matmul_q5_k_tile(wu_raw, jg, n_sb, n_out, row_bytes, is_le, &
+                                act_p, scale_t, pair_t, group, n_tc, n_pad, rows, sumf)
+          do r = 1, rows
+            do tc = 1, n_tc
+              yu(jg * ROW_BLOCK + r, t0 + tc - 1) = sumf(tc, r)
+            end do
+          end do
+        end if
+      end do
+    end do
+  end subroutine ft_matmul_gate_up_q5_k_dc
+
+  !> Compute one 4-row block of a Q6_K projection against packed superblock panels.
+  pure subroutine matmul_q6_k_tile(w_raw, jb, n_sb, n_out, row_bytes, is_le, &
+                                   act_p, scale_t, group, n_tc, n_pad, rows, sumf)
+    integer(int8), contiguous, intent(in) :: w_raw(:)
+    integer, intent(in) :: jb, n_sb, n_out, group, n_tc, n_pad
+    integer(int64), intent(in) :: row_bytes
+    logical, intent(in) :: is_le
+    integer(int16), intent(in) :: act_p(FT_QK_K, group, 0:n_sb - 1)
+    real(real32), intent(in) :: scale_t(MAX_GROUP, 0:n_sb - 1)
+    integer, intent(out) :: rows
+    real(real32), intent(out) :: sumf(MAX_GROUP, ROW_BLOCK)
+    integer(int16) :: coeff(FT_QK_K, ROW_BLOCK)
+    integer(int32) :: acc(MAX_GROUP, ROW_BLOCK)
+    real(real32) :: d_w(ROW_BLOCK)
+    integer(int64) :: row_off, off
+    integer :: b, i, t, tc, r
+
+    rows = min(ROW_BLOCK, n_out - jb * ROW_BLOCK)
+    do r = 1, rows
+      do tc = 1, n_pad
+        sumf(tc, r) = 0.0_real32
+        acc(tc, r) = 0_int32
+      end do
+    end do
+    do b = 0, n_sb - 1
+      do r = 1, rows
+        row_off = int(jb * ROW_BLOCK + r - 1, int64) * row_bytes + 1_int64
+        off = row_off + int(b, int64) * int(FT_Q6_K_BYTES, int64)
+        d_w(r) = f16_decode_bytes_dc(w_raw, off + 208_int64, is_le)
+        call q6_k_unpack(w_raw(off:off + 207_int64), coeff(:, r))
+      end do
+      call tile_dots_4(coeff, act_p(:, :, b), group, rows, n_tc, acc)
+      do r = 1, rows
+        if (n_tc == 1) then
+          sumf(1, r) = sumf(1, r) + (d_w(r) * scale_t(1, b)) * real(acc(1, r), real32)
+        else
+          do t = 1, n_tc, TOKEN_LANES
+            do i = t, t + TOKEN_LANES - 1
+              sumf(i, r) = sumf(i, r) + (d_w(r) * scale_t(i, b)) * real(acc(i, r), real32)
+            end do
+          end do
+        end if
+      end do
+    end do
+  end subroutine matmul_q6_k_tile
+
   !> Batched Q6_K. Decode and scale 256 signed coefficients once per
-  !> superblock per output row. Each is bounded by 128 * 32 = 4096.
-  !> The complete integer dot fits int32 even for activation -128.
-  !> Keep the existing floating-point accumulation order.
+  !> superblock per output row across a 4-row block using packed superblock
+  !> activation panels. Keep the existing floating-point accumulation order.
   pure subroutine ft_matmul_q6_k_dc(y, w_raw, n_in, n_out, is_le, act_sc, act_q, nb)
     real(real32), contiguous, intent(out) :: y(:, :)
     integer(int8), contiguous, intent(in) :: w_raw(:)
@@ -2767,61 +3173,89 @@ contains
     real(real32), contiguous, intent(in) :: act_sc(:, :)
     integer, intent(in) :: n_in, n_out, nb
     logical, intent(in) :: is_le
-    integer :: n_sb, jb, r, rows, b, i, t, t0, t1, group
-    integer(int64) :: row_bytes, row_off, off
-    real(real32) :: sumf(FT_PREFILL_TBLK, ROW_BLOCK), d_w
-    integer(int16) :: coeff(FT_QK_K)
-    integer(int32) :: acc(FT_PREFILL_TBLK)
-    real(real32) :: scale_t(padded(nb), 0:n_in / FT_QK_K - 1)
+    integer :: n_sb, jb, r, rows, tc, t0, t1, group, n_tc, n_pad
+    integer(int64) :: row_bytes
+    real(real32) :: sumf(MAX_GROUP, ROW_BLOCK)
+    real(real32) :: scale_t(MAX_GROUP, 0:n_in / FT_QK_K - 1)
+    integer(int16) :: act_p(FT_QK_K, tile_group(n_in, nb), 0:n_in / FT_QK_K - 1)
 
     n_sb = n_in / FT_QK_K
     row_bytes = int(n_sb, int64) * int(FT_Q6_K_BYTES, int64)
     group = tile_group(n_in, nb)
-    call by_token(act_sc, scale_t, nb)
 
-    ! nvfortran cannot offload int(..., int16) or a 16-bit ishft, so bytes widen by
-    ! assignment and fields move by exact multiplication or division.
     do t0 = 1, nb, group
       t1 = min(nb, t0 + group - 1)
+      n_tc = t1 - t0 + 1
+      n_pad = padded(n_tc)
+      call pack_k_panel(act_q, act_sc, act_p, scale_t, n_sb, t0, t1)
       do concurrent (jb = 0:(n_out - 1) / ROW_BLOCK) default(none) &
-          shared(y, w_raw, act_q, scale_t, n_sb, n_out, row_bytes, is_le, t0, t1) &
-          local(row_off, off, sumf, d_w, coeff, acc, b, i, t, r, rows)
-        rows = min(ROW_BLOCK, n_out - jb * ROW_BLOCK)
+          shared(y, w_raw, act_p, scale_t, n_sb, n_out, row_bytes, is_le, &
+                 t0, group, n_tc, n_pad) &
+          local(sumf, r, rows, tc)
+        call matmul_q6_k_tile(w_raw, jb, n_sb, n_out, row_bytes, is_le, &
+                              act_p, scale_t, group, n_tc, n_pad, rows, sumf)
         do r = 1, rows
-          do t = 1, padded(t1)
-            sumf(t, r) = 0.0_real32
-            acc(t) = 0_int32
-          end do
-        end do
-        do b = 0, n_sb - 1
-          do r = 1, rows
-            row_off = int(jb * ROW_BLOCK + r - 1, int64) * row_bytes + 1_int64
-            off = row_off + int(b, int64) * int(FT_Q6_K_BYTES, int64)
-            d_w = f16_decode_bytes_dc(w_raw, off + 208_int64, is_le)
-            call q6_k_unpack(w_raw(off:off + 207_int64), coeff)
-            call tile_dots(coeff, act_q, b * FT_QK_K, t0, t1, acc)
-            if (t0 == t1) then
-              sumf(t0, r) = sumf(t0, r) + (d_w * scale_t(t0, b)) * real(acc(t0), real32)
-              cycle
-            end if
-            do t = t0, t1, TOKEN_LANES
-              do i = t, t + TOKEN_LANES - 1
-                sumf(i, r) = sumf(i, r) + (d_w * scale_t(i, b)) * real(acc(i), real32)
-              end do
-            end do
-          end do
-        end do
-        do r = 1, rows
-          do t = t0, t1
-            y(jb * ROW_BLOCK + r, t) = sumf(t, r)
+          do tc = 1, n_tc
+            y(jb * ROW_BLOCK + r, t0 + tc - 1) = sumf(tc, r)
           end do
         end do
       end do
     end do
   end subroutine ft_matmul_q6_k_dc
 
+  !> Fused Gate + Up batched Q6_K matmul (T0 bit-identical).
+  pure subroutine ft_matmul_gate_up_q6_k_dc(yg, yu, wg_raw, wu_raw, n_in, n_out, is_le, &
+                                            act_sc, act_q, nb)
+    real(real32), contiguous, intent(out) :: yg(:, :), yu(:, :)
+    integer(int8), contiguous, intent(in) :: wg_raw(:), wu_raw(:)
+    integer(int16), contiguous, intent(in) :: act_q(:, :)
+    real(real32), contiguous, intent(in) :: act_sc(:, :)
+    integer, intent(in) :: n_in, n_out, nb
+    logical, intent(in) :: is_le
+    integer :: n_sb, n_blk, jb, jg, r, rows, tc, t0, t1, group, n_tc, n_pad
+    integer(int64) :: row_bytes
+    real(real32) :: sumf(MAX_GROUP, ROW_BLOCK)
+    real(real32) :: scale_t(MAX_GROUP, 0:n_in / FT_QK_K - 1)
+    integer(int16) :: act_p(FT_QK_K, tile_group(n_in, nb), 0:n_in / FT_QK_K - 1)
+
+    n_sb = n_in / FT_QK_K
+    n_blk = (n_out - 1) / ROW_BLOCK + 1
+    row_bytes = int(n_sb, int64) * int(FT_Q6_K_BYTES, int64)
+    group = tile_group(n_in, nb)
+
+    do t0 = 1, nb, group
+      t1 = min(nb, t0 + group - 1)
+      n_tc = t1 - t0 + 1
+      n_pad = padded(n_tc)
+      call pack_k_panel(act_q, act_sc, act_p, scale_t, n_sb, t0, t1)
+      do concurrent (jb = 0:2 * n_blk - 1) default(none) &
+          shared(yg, yu, wg_raw, wu_raw, act_p, scale_t, n_sb, n_blk, n_out, &
+                 row_bytes, is_le, t0, group, n_tc, n_pad) &
+          local(sumf, jg, r, rows, tc)
+        if (jb < n_blk) then
+          call matmul_q6_k_tile(wg_raw, jb, n_sb, n_out, row_bytes, is_le, &
+                                act_p, scale_t, group, n_tc, n_pad, rows, sumf)
+          do r = 1, rows
+            do tc = 1, n_tc
+              yg(jb * ROW_BLOCK + r, t0 + tc - 1) = sumf(tc, r)
+            end do
+          end do
+        else
+          jg = jb - n_blk
+          call matmul_q6_k_tile(wu_raw, jg, n_sb, n_out, row_bytes, is_le, &
+                                act_p, scale_t, group, n_tc, n_pad, rows, sumf)
+          do r = 1, rows
+            do tc = 1, n_tc
+              yu(jg * ROW_BLOCK + r, t0 + tc - 1) = sumf(tc, r)
+            end do
+          end do
+        end if
+      end do
+    end do
+  end subroutine ft_matmul_gate_up_q6_k_dc
+
   !> The batched kernel for Q3_K and IQ4_XS. Each superblock is unpacked once for
-  !> all tokens, as for Q6_K.
+  !> all tokens across a 4-row block, as for Q6_K.
   pure subroutine ft_matmul_lowbit_dc(y, qtype, w_raw, n_in, n_out, is_le, act_sc, act_q, nb)
     real(real32), contiguous, intent(out) :: y(:, :)
     integer(int8), contiguous, intent(in) :: w_raw(:)
@@ -2829,49 +3263,55 @@ contains
     real(real32), contiguous, intent(in) :: act_sc(:, :)
     integer, intent(in) :: qtype, n_in, n_out, nb
     logical, intent(in) :: is_le
-    integer :: n_sb, jb, r, rows, b, i, t, t0, t1, group
+    integer :: n_sb, jb, r, rows, b, i, t, tc, t0, t1, group, n_tc, n_pad
     integer(int64) :: row_bytes, off
-    real(real32) :: sumf(FT_PREFILL_TBLK, ROW_BLOCK), d_w
-    integer(int16) :: coeff(FT_QK_K)
-    integer(int32) :: acc(FT_PREFILL_TBLK)
-    real(real32) :: scale_t(padded(nb), 0:n_in / FT_QK_K - 1)
+    real(real32) :: sumf(MAX_GROUP, ROW_BLOCK), d_w(ROW_BLOCK)
+    integer(int16) :: coeff(FT_QK_K, ROW_BLOCK)
+    integer(int32) :: acc(MAX_GROUP, ROW_BLOCK)
+    real(real32) :: scale_t(MAX_GROUP, 0:n_in / FT_QK_K - 1)
+    integer(int16) :: act_p(FT_QK_K, tile_group(n_in, nb), 0:n_in / FT_QK_K - 1)
 
     n_sb = n_in / FT_QK_K
     row_bytes = int(n_sb, int64) * lowbit_bytes(qtype)
     group = tile_group(n_in, nb)
-    call by_token(act_sc, scale_t, nb)
 
     do t0 = 1, nb, group
       t1 = min(nb, t0 + group - 1)
+      n_tc = t1 - t0 + 1
+      n_pad = padded(n_tc)
+      call pack_k_panel(act_q, act_sc, act_p, scale_t, n_sb, t0, t1)
       do concurrent (jb = 0:(n_out - 1) / ROW_BLOCK) default(none) &
-          shared(y, qtype, w_raw, act_q, scale_t, n_sb, n_out, row_bytes, is_le, t0, t1) &
-          local(off, sumf, d_w, coeff, acc, b, i, t, r, rows)
+          shared(y, qtype, w_raw, act_p, scale_t, n_sb, n_out, row_bytes, is_le, &
+                 t0, group, n_tc, n_pad) &
+          local(off, sumf, d_w, coeff, acc, b, i, t, tc, r, rows)
         rows = min(ROW_BLOCK, n_out - jb * ROW_BLOCK)
         do r = 1, rows
-          do t = 1, padded(t1)
-            sumf(t, r) = 0.0_real32
-            acc(t) = 0_int32
+          do tc = 1, n_pad
+            sumf(tc, r) = 0.0_real32
+            acc(tc, r) = 0_int32
           end do
         end do
         do b = 0, n_sb - 1
           do r = 1, rows
             off = int(jb * ROW_BLOCK + r - 1, int64) * row_bytes + int(b, int64) * lowbit_bytes(qtype) + 1_int64
-            call lowbit_unpack(qtype, w_raw, off, is_le, d_w, coeff)
-            call tile_dots(coeff, act_q, b * FT_QK_K, t0, t1, acc)
-            if (t0 == t1) then
-              sumf(t0, r) = sumf(t0, r) + (d_w * scale_t(t0, b)) * real(acc(t0), real32)
-              cycle
-            end if
-            do t = t0, t1, TOKEN_LANES
-              do i = t, t + TOKEN_LANES - 1
-                sumf(i, r) = sumf(i, r) + (d_w * scale_t(i, b)) * real(acc(i), real32)
+            call lowbit_unpack(qtype, w_raw, off, is_le, d_w(r), coeff(:, r))
+          end do
+          call tile_dots_4(coeff, act_p(:, :, b), group, rows, n_tc, acc)
+          do r = 1, rows
+            if (n_tc == 1) then
+              sumf(1, r) = sumf(1, r) + (d_w(r) * scale_t(1, b)) * real(acc(1, r), real32)
+            else
+              do t = 1, n_tc, TOKEN_LANES
+                do i = t, t + TOKEN_LANES - 1
+                  sumf(i, r) = sumf(i, r) + (d_w(r) * scale_t(i, b)) * real(acc(i, r), real32)
+                end do
               end do
-            end do
+            end if
           end do
         end do
         do r = 1, rows
-          do t = t0, t1
-            y(jb * ROW_BLOCK + r, t) = sumf(t, r)
+          do tc = 1, n_tc
+            y(jb * ROW_BLOCK + r, t0 + tc - 1) = sumf(tc, r)
           end do
         end do
       end do
