@@ -42,6 +42,7 @@ module ft_fixture_gen
             ft_gen_synthetic_llama_f32_gguf, ft_gen_synthetic_llama_quant_gguf, &
             ft_gen_synthetic_llama_split_f32_gguf, ft_gen_synthetic_moe_gguf, &
             ft_gen_synthetic_qwen35_gguf, &
+            ft_gen_synthetic_qwen35moe_gguf, &
             ft_fixture_truncate_file, ft_fixture_patch_file
 
   type :: ft_byte_builder_t
@@ -1923,6 +1924,187 @@ contains
       call ft_buf_pad_to(b, ALIGN)
     end subroutine add
   end subroutine ft_gen_synthetic_qwen35_gguf
+
+  !> Build a valid miniature Qwen3.5 MoE GGUF v3 file (qwen35moe): hybrid gated
+  !> linear attention + full gated attention, routed top-k experts (3D stacked in
+  !> gtype), and a sigmoid-gated shared expert in every layer.
+  subroutine ft_gen_synthetic_qwen35moe_gguf(path, n_layers, interval, d, n_ff_exp, n_ff_shexp, &
+                                             n_experts, n_used, n_ctx, gtype, status, n_next)
+    character(len=*), intent(in) :: path
+    integer, intent(in) :: n_layers, interval, d, n_ff_exp, n_ff_shexp, n_experts, n_used, n_ctx
+    integer(int32), intent(in) :: gtype
+    type(ft_status_t), intent(out) :: status
+    integer, intent(in), optional :: n_next
+    integer, parameter :: N_VOCAB = 285, N_EMBD = 32, N_HEADS = 2, D_HEAD = 8
+    integer, parameter :: KEY_HEADS = 2, VALUE_HEADS = 4, KERNEL = 4
+    integer(int64), parameter :: ALIGN = 32_int64
+    type(ft_byte_builder_t) :: b
+    real(real32), allocatable :: col(:)
+    integer :: extra, l, pass, n_tensors, values, channels, tag, i, j, e
+    integer(int64) :: rel_off, kv_count
+    character(len=16) :: lnum
+    character(len=:), allocatable :: pfx
+
+    if (n_layers < 1 .or. interval < 1 .or. d < 1 .or. n_ff_exp < 1 .or. n_ff_shexp < 1 .or. &
+        n_experts < 1 .or. n_used < 1 .or. n_used > n_experts .or. n_ctx < 1) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "invalid synthetic Qwen3.5 MoE dimensions")
+      return
+    end if
+    extra = 0
+    if (present(n_next)) extra = n_next
+    values = d * VALUE_HEADS
+    channels = values + 2 * d * KEY_HEADS
+    kv_count = 32_int64
+
+    call ft_buf_init(b, 262144_int64)
+    n_tensors = 2
+    do l = 1, n_layers + extra
+      ! Full attn: 8 attn/norm + 8 MoE/shexp = 16; linear attn: 11 attn/norm + 8 MoE/shexp = 19
+      n_tensors = n_tensors + merge(16, 19, full_attention(l))
+    end do
+    call append_gguf_header(b, 3_int64, int(n_tensors, int64), kv_count, .true.)
+    call append_kv_header(b, "general.architecture", GGUF_TYPE_STRING, .true.)
+    call ft_buf_append_string(b, "qwen35moe", .true.)
+    call append_synthetic_bpe_kvs(b, "qwen35", .true.)
+    call add_u32("general.alignment", int(ALIGN))
+    call add_u32("qwen35moe.context_length", n_ctx)
+    call add_u32("qwen35moe.embedding_length", N_EMBD)
+    call add_u32("qwen35moe.block_count", n_layers + extra)
+    call add_u32("qwen35moe.nextn_predict_layers", extra)
+    call add_u32("qwen35moe.feed_forward_length", n_ff_shexp)
+    call add_u32("qwen35moe.expert_feed_forward_length", n_ff_exp)
+    call add_u32("qwen35moe.expert_shared_feed_forward_length", n_ff_shexp)
+    call add_u32("qwen35moe.expert_count", n_experts)
+    call add_u32("qwen35moe.expert_used_count", n_used)
+    call add_u32("qwen35moe.attention.head_count", N_HEADS)
+    call add_u32("qwen35moe.attention.head_count_kv", 1)
+    call add_u32("qwen35moe.attention.key_length", D_HEAD)
+    call add_u32("qwen35moe.attention.value_length", D_HEAD)
+    call add_u32("qwen35moe.ssm.state_size", d)
+    call add_u32("qwen35moe.ssm.group_count", KEY_HEADS)
+    call add_u32("qwen35moe.ssm.time_step_rank", VALUE_HEADS)
+    call add_u32("qwen35moe.ssm.conv_kernel", KERNEL)
+    call add_u32("qwen35moe.ssm.inner_size", values)
+    call add_u32("qwen35moe.full_attention_interval", interval)
+    call append_kv_header(b, "qwen35moe.attention.layer_norm_rms_epsilon", GGUF_TYPE_FLOAT32, .true.)
+    call ft_buf_append_f32(b, 1.0e-6_real32, .true.)
+    call append_kv_header(b, "qwen35moe.rope.freq_base", GGUF_TYPE_FLOAT32, .true.)
+    call ft_buf_append_f32(b, 1.0e7_real32, .true.)
+
+    allocate (col(max(N_EMBD, max(n_ff_exp, n_ff_shexp))))
+    rel_off = 0_int64
+    do pass = 1, 2
+      tag = 9000
+      call add_f32("token_embd.weight", N_EMBD, N_VOCAB, 0.0_real32, 0.35_real32)
+      call add_f32("output_norm.weight", N_EMBD, 0, 1.0_real32, 0.12_real32)
+      do l = 1, n_layers + extra
+        write (lnum, '(i0)') l - 1
+        pfx = "blk." // trim(lnum) // "."
+        call add_f32(pfx // "attn_norm.weight", N_EMBD, 0, 1.0_real32, 0.12_real32)
+        if (full_attention(l)) then
+          call add_f32(pfx // "attn_q.weight", N_EMBD, 2 * N_HEADS * D_HEAD, 0.0_real32, 0.25_real32)
+          call add_f32(pfx // "attn_k.weight", N_EMBD, D_HEAD, 0.0_real32, 0.25_real32)
+          call add_f32(pfx // "attn_v.weight", N_EMBD, D_HEAD, 0.0_real32, 0.25_real32)
+          call add_f32(pfx // "attn_q_norm.weight", D_HEAD, 0, 1.0_real32, 0.12_real32)
+          call add_f32(pfx // "attn_k_norm.weight", D_HEAD, 0, 1.0_real32, 0.12_real32)
+          call add_f32(pfx // "attn_output.weight", N_HEADS * D_HEAD, N_EMBD, 0.0_real32, 0.22_real32)
+        else
+          call add_f32(pfx // "attn_qkv.weight", N_EMBD, channels, 0.0_real32, 0.25_real32)
+          call add_f32(pfx // "attn_gate.weight", N_EMBD, values, 0.0_real32, 0.25_real32)
+          call add_f32(pfx // "ssm_conv1d.weight", KERNEL, channels, 0.2_real32, 0.5_real32)
+          call add_f32(pfx // "ssm_alpha.weight", N_EMBD, VALUE_HEADS, 0.0_real32, 0.25_real32)
+          call add_f32(pfx // "ssm_beta.weight", N_EMBD, VALUE_HEADS, 0.0_real32, 0.25_real32)
+          call add_f32(pfx // "ssm_a", VALUE_HEADS, 0, -1.0_real32, 0.9_real32)
+          call add_f32(pfx // "ssm_dt.bias", VALUE_HEADS, 0, -2.0_real32, 1.0_real32)
+          call add_f32(pfx // "ssm_norm.weight", d, 0, 1.0_real32, 0.12_real32)
+          call add_f32(pfx // "ssm_out.weight", values, N_EMBD, 0.0_real32, 0.22_real32)
+        end if
+        call add_f32(pfx // "post_attention_norm.weight", N_EMBD, 0, 1.0_real32, 0.12_real32)
+        call add_f32(pfx // "ffn_gate_inp.weight", N_EMBD, n_experts, 0.0_real32, 0.45_real32)
+        call add_3d(pfx // "ffn_gate_exps.weight", N_EMBD, n_ff_exp, n_experts, 0.25_real32)
+        call add_3d(pfx // "ffn_up_exps.weight", N_EMBD, n_ff_exp, n_experts, 0.25_real32)
+        call add_3d(pfx // "ffn_down_exps.weight", n_ff_exp, N_EMBD, n_experts, 0.20_real32)
+        call add_f32(pfx // "ffn_gate_inp_shexp.weight", N_EMBD, 0, 0.0_real32, 0.40_real32)
+        call add_2d_t(pfx // "ffn_gate_shexp.weight", N_EMBD, n_ff_shexp, 0.25_real32)
+        call add_2d_t(pfx // "ffn_up_shexp.weight", N_EMBD, n_ff_shexp, 0.25_real32)
+        call add_2d_t(pfx // "ffn_down_shexp.weight", n_ff_shexp, N_EMBD, 0.20_real32)
+      end do
+      call ft_buf_pad_to(b, ALIGN)
+    end do
+    deallocate (col)
+    call ft_buf_write_file(b, path, status)
+    call ft_buf_free(b)
+
+  contains
+
+    pure logical function full_attention(layer)
+      integer, intent(in) :: layer
+      full_attention = layer > n_layers .or. mod(layer, interval) == 0
+    end function full_attention
+
+    subroutine add_u32(key, val)
+      character(len=*), intent(in) :: key
+      integer, intent(in) :: val
+      call append_kv_header(b, key, GGUF_TYPE_UINT32, .true.)
+      call ft_buf_append_u32(b, int(val, int64), .true.)
+    end subroutine add_u32
+
+    subroutine add_f32(name, n0, n1, center, spread)
+      character(len=*), intent(in) :: name
+      integer, intent(in) :: n0, n1
+      real(real32), intent(in) :: center, spread
+      tag = tag + 1
+      if (pass == 1) then
+        if (n1 == 0) call add_tinfo_1d(b, name, n0, rel_off, ALIGN, .true.)
+        if (n1 > 0) call add_tinfo_2d(b, name, n0, n1, rel_off, ALIGN, .true.)
+        return
+      end if
+      do j = 1, max(1, n1)
+        do i = 1, n0
+          call ft_buf_append_f32(b, center + det_weight(tag, i, j, spread), .true.)
+        end do
+      end do
+      call ft_buf_pad_to(b, ALIGN)
+    end subroutine add_f32
+
+    subroutine add_2d_t(name, n0, n1, spread)
+      character(len=*), intent(in) :: name
+      integer, intent(in) :: n0, n1
+      real(real32), intent(in) :: spread
+      tag = tag + 1
+      if (pass == 1) then
+        call add_tinfo_2d_typed(b, name, n0, n1, gtype, rel_off, ALIGN, .true.)
+        return
+      end if
+      do j = 1, n1
+        do i = 1, n0
+          col(i) = det_weight(tag, i, j, spread)
+        end do
+        call append_col_typed(b, col, n0, gtype, .true.)
+      end do
+      call ft_buf_pad_to(b, ALIGN)
+    end subroutine add_2d_t
+
+    subroutine add_3d(name, n0, n1, n_exp, spread)
+      character(len=*), intent(in) :: name
+      integer, intent(in) :: n0, n1, n_exp
+      real(real32), intent(in) :: spread
+      tag = tag + 1
+      if (pass == 1) then
+        call add_tinfo_3d_typed(b, name, n0, n1, n_exp, gtype, rel_off, ALIGN, .true.)
+        return
+      end if
+      do e = 1, n_exp
+        do j = 1, n1
+          do i = 1, n0
+            col(i) = det_weight(tag + e * 17, i, j, spread)
+          end do
+          call append_col_typed(b, col, n0, gtype, .true.)
+        end do
+      end do
+      call ft_buf_pad_to(b, ALIGN)
+    end subroutine add_3d
+  end subroutine ft_gen_synthetic_qwen35moe_gguf
 
   !> Build a valid miniature Sparse MoE GGUF v3 model (olmoe or qwen3moe) with
   !> QK-Norm, NeoX RoPE, F32 router gate, and 3D stacked expert tensors in gtype.

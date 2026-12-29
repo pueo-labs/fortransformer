@@ -15,11 +15,13 @@ module ft_kv_cache
   implicit none
   private
 
-  public :: FT_KV_F32, FT_KV_F16, FT_KV_Q8_0, FT_KV_Q8_BLK
+  public :: FT_KV_F32, FT_KV_F16, FT_KV_Q8_0, FT_KV_Q8_BLK, FT_RECURRENT_MAX_SNAPS
   public :: ft_kv_cache_t, ft_recurrent_t
   public :: ft_kv_cache_init, ft_kv_cache_reset, ft_kv_cache_free, &
             ft_kv_cache_store, ft_kv_cache_bytes, &
-            ft_kv_cache_add_recurrent, ft_recurrent_bytes, ft_kv_cache_mark, ft_kv_cache_rewind, &
+            ft_kv_cache_add_recurrent, ft_recurrent_bytes, ft_kv_cache_mark, &
+            ft_kv_cache_unmark, ft_kv_cache_has_mark, ft_kv_cache_snap_count, &
+            ft_kv_cache_rewind, &
             ft_kv_cache_save, ft_kv_cache_load, &
             ft_kv_radix_key, ft_kv_radix_save, ft_kv_radix_load_longest
 
@@ -27,6 +29,7 @@ module ft_kv_cache
   integer(int32), parameter :: FT_KV_F16  = 1_int32
   integer(int32), parameter :: FT_KV_Q8_0 = 2_int32
   integer,        parameter :: FT_KV_Q8_BLK = 32
+  integer,        parameter :: FT_RECURRENT_MAX_SNAPS = 8
 
   ! FTKV0001 has eight magic bytes, seven int32 fields and 64 digest bytes.
   integer(int64), parameter :: FT_KV_HEADER_BYTES = 100_int64
@@ -63,11 +66,14 @@ module ft_kv_cache
     integer(int16), allocatable :: v_q8_sc(:, :, :, :)
     ! Models with linear attention layers. K and V rows can be dropped to go
     ! back, but this state has absorbed every token and cannot. n_seen counts
-    ! those tokens, or is -1 after a step that failed part way. One copy can be
-    ! kept at an earlier position.
+    ! those tokens, or is -1 after a step that failed part way. Up to
+    ! FT_RECURRENT_MAX_SNAPS copies are kept at earlier positions (n_marked is
+    ! the latest saved position, or -1 when none are saved).
     integer :: n_seen = 0
     integer :: n_marked = -1
-    type(ft_recurrent_t), allocatable :: recurrent(:), marked(:)
+    integer :: n_snaps = 0
+    integer :: snap_pos(FT_RECURRENT_MAX_SNAPS)
+    type(ft_recurrent_t), allocatable :: recurrent(:), snaps(:, :)
   end type ft_kv_cache_t
 
 contains
@@ -82,7 +88,7 @@ contains
     end if
   end function u16_to_i16
 
-  !> Bytes for the state of n linear attention layers and the copy at the mark.
+  !> Bytes for the live state of n linear attention layers plus all preallocated snapshots.
   pure integer(int64) function ft_recurrent_bytes(n, shape) result(nbytes)
     integer, intent(in) :: n
     type(ft_delta_shape_t), intent(in) :: shape
@@ -91,16 +97,16 @@ contains
     d = int(shape%d, int64)
     nbytes = d * d * int(shape%heads, int64) + &
              d * int(2 * shape%key_heads + shape%heads, int64) * int(max(0, shape%kernel - 1), int64)
-    nbytes = 8_int64 * nbytes * int(n, int64)
+    nbytes = 4_int64 * int(1 + FT_RECURRENT_MAX_SNAPS, int64) * nbytes * int(n, int64)
   end function ft_recurrent_bytes
 
-  !> Give the cache room for n linear attention layers.
+  !> Give the cache room for n linear attention layers and FT_RECURRENT_MAX_SNAPS snapshots.
   subroutine ft_kv_cache_add_recurrent(cache, n, shape, status)
     type(ft_kv_cache_t), intent(inout) :: cache
     integer, intent(in) :: n
     type(ft_delta_shape_t), intent(in) :: shape
     type(ft_status_t), intent(out) :: status
-    integer :: l, channels, astat
+    integer :: l, s, channels, astat
 
     if (n < 1 .or. shape%d < 1 .or. shape%heads < 1 .or. shape%key_heads < 1 .or. shape%kernel < 1) then
       status = ft_status_err(FT_ERR_INVALID_ARG, "recurrent state needs positive sizes")
@@ -111,12 +117,14 @@ contains
       return
     end if
     channels = shape%d * (2 * shape%key_heads + shape%heads)
-    allocate (cache%recurrent(n), cache%marked(n), stat=astat)
+    allocate (cache%recurrent(n), cache%snaps(n, FT_RECURRENT_MAX_SNAPS), stat=astat)
     do l = 1, n
       if (astat == 0) allocate (cache%recurrent(l)%s(shape%d, shape%d, shape%heads), &
-                                cache%recurrent(l)%hist(channels, shape%kernel - 1), &
-                                cache%marked(l)%s(shape%d, shape%d, shape%heads), &
-                                cache%marked(l)%hist(channels, shape%kernel - 1), stat=astat)
+                                cache%recurrent(l)%hist(channels, shape%kernel - 1), stat=astat)
+      do s = 1, FT_RECURRENT_MAX_SNAPS
+        if (astat == 0) allocate (cache%snaps(l, s)%s(shape%d, shape%d, shape%heads), &
+                                  cache%snaps(l, s)%hist(channels, shape%kernel - 1), stat=astat)
+      end do
     end do
     if (astat /= 0) then
       call ft_kv_cache_free(cache)
@@ -133,6 +141,8 @@ contains
 
     cache%n_seen = 0
     cache%n_marked = -1
+    cache%n_snaps = 0
+    cache%snap_pos = -1
     if (.not. allocated(cache%recurrent)) return
     do l = 1, size(cache%recurrent)
       cache%recurrent(l)%s = 0.0_real32
@@ -140,45 +150,194 @@ contains
     end do
   end subroutine clear_recurrent
 
-  !> Remember the present position, so that ft_kv_cache_rewind can return to it.
-  !> A cache without recurrent state can go back anywhere and needs no mark.
+  pure subroutine sync_snap_summary(cache)
+    type(ft_kv_cache_t), intent(inout) :: cache
+    integer :: s, cnt, latest
+
+    cnt = 0
+    latest = -1
+    do s = 1, FT_RECURRENT_MAX_SNAPS
+      if (cache%snap_pos(s) >= 0) then
+        cnt = cnt + 1
+        if (cache%snap_pos(s) > latest) latest = cache%snap_pos(s)
+      end if
+    end do
+    cache%n_snaps = cnt
+    cache%n_marked = latest
+  end subroutine sync_snap_summary
+
+  !> Find slot holding the exact position pos, or 0 if not stored.
+  pure integer function find_exact_snap(cache, pos) result(slot)
+    type(ft_kv_cache_t), intent(in) :: cache
+    integer, intent(in) :: pos
+    integer :: s
+
+    slot = 0
+    if (pos < 0) return
+    do s = 1, FT_RECURRENT_MAX_SNAPS
+      if (cache%snap_pos(s) == pos) then
+        slot = s
+        return
+      end if
+    end do
+  end function find_exact_snap
+
+  !> Find slot with the largest saved position <= limit, or 0 if none.
+  pure integer function find_latest_snap(cache, limit) result(slot)
+    type(ft_kv_cache_t), intent(in) :: cache
+    integer, intent(in) :: limit
+    integer :: s, best_pos
+
+    slot = 0
+    best_pos = -1
+    do s = 1, FT_RECURRENT_MAX_SNAPS
+      if (cache%snap_pos(s) >= 0 .and. cache%snap_pos(s) <= limit) then
+        if (cache%snap_pos(s) > best_pos) then
+          best_pos = cache%snap_pos(s)
+          slot = s
+        end if
+      end if
+    end do
+  end function find_latest_snap
+
+  !> True when an exact recurrent snapshot is stored at pos.
+  pure logical function ft_kv_cache_has_mark(cache, pos) result(yes)
+    type(ft_kv_cache_t), intent(in) :: cache
+    integer, intent(in) :: pos
+
+    yes = allocated(cache%recurrent) .and. find_exact_snap(cache, pos) > 0
+  end function ft_kv_cache_has_mark
+
+  !> Number of occupied in-memory recurrent snapshots.
+  pure integer function ft_kv_cache_snap_count(cache) result(cnt)
+    type(ft_kv_cache_t), intent(in) :: cache
+
+    cnt = cache%n_snaps
+  end function ft_kv_cache_snap_count
+
+  !> Remove a saved recurrent snapshot at exact position pos if present.
+  subroutine ft_kv_cache_unmark(cache, pos)
+    type(ft_kv_cache_t), intent(inout) :: cache
+    integer, intent(in) :: pos
+    integer :: s
+
+    if (.not. allocated(cache%recurrent)) return
+    s = find_exact_snap(cache, pos)
+    if (s > 0) then
+      cache%snap_pos(s) = -1
+      call sync_snap_summary(cache)
+    end if
+  end subroutine ft_kv_cache_unmark
+
+  !> Choose which physical slot to overwrite when all FT_RECURRENT_MAX_SNAPS
+  !> slots are full and new_pos is being inserted. Minimizes the resulting gap
+  !> between neighbors (breaking ties toward older slots so recent tile ends
+  !> stay dense and long histories remain evenly covered).
+  pure integer function pick_evict_slot(snap_pos, new_pos) result(victim)
+    integer, intent(in) :: snap_pos(FT_RECURRENT_MAX_SNAPS), new_pos
+    integer :: p(FT_RECURRENT_MAX_SNAPS + 1), sl(FT_RECURRENT_MAX_SNAPS + 1)
+    integer :: i, j, key_p, key_s, left_p, gap, best_gap
+
+    do i = 1, FT_RECURRENT_MAX_SNAPS
+      p(i) = snap_pos(i)
+      sl(i) = i
+    end do
+    p(FT_RECURRENT_MAX_SNAPS + 1) = new_pos
+    sl(FT_RECURRENT_MAX_SNAPS + 1) = 0
+
+    do i = 2, FT_RECURRENT_MAX_SNAPS + 1
+      key_p = p(i)
+      key_s = sl(i)
+      j = i - 1
+      do while (j >= 1)
+        if (p(j) <= key_p) exit
+        p(j + 1) = p(j)
+        sl(j + 1) = sl(j)
+        j = j - 1
+      end do
+      p(j + 1) = key_p
+      sl(j + 1) = key_s
+    end do
+
+    victim = 1
+    best_gap = huge(1)
+    do i = 1, FT_RECURRENT_MAX_SNAPS + 1
+      if (sl(i) == 0) cycle
+      if (i == 1) then
+        left_p = 0
+      else
+        left_p = p(max(1, i - 1))
+      end if
+      if (i <= FT_RECURRENT_MAX_SNAPS) then
+        gap = p(min(FT_RECURRENT_MAX_SNAPS + 1, i + 1)) - left_p
+      else
+        gap = p(i) - left_p
+      end if
+      if (gap < best_gap) then
+        best_gap = gap
+        victim = sl(i)
+      end if
+    end do
+  end function pick_evict_slot
+
+  !> Remember the present position in the bounded snapshot bank, so that
+  !> ft_kv_cache_rewind can return to it later. A cache without recurrent state
+  !> can go back anywhere and needs no mark.
   subroutine ft_kv_cache_mark(cache)
     type(ft_kv_cache_t), intent(inout) :: cache
-    integer :: l
+    integer :: l, s, target_slot
 
     if (.not. allocated(cache%recurrent) .or. cache%n_seen < 0) return
+    target_slot = find_exact_snap(cache, cache%n_seen)
+    if (target_slot == 0) then
+      do s = 1, FT_RECURRENT_MAX_SNAPS
+        if (cache%snap_pos(s) < 0) then
+          target_slot = s
+          exit
+        end if
+      end do
+    end if
+    if (target_slot == 0) target_slot = pick_evict_slot(cache%snap_pos, cache%n_seen)
     do l = 1, size(cache%recurrent)
-      cache%marked(l)%s = cache%recurrent(l)%s
-      cache%marked(l)%hist = cache%recurrent(l)%hist
+      cache%snaps(l, target_slot)%s = cache%recurrent(l)%s
+      cache%snaps(l, target_slot)%hist = cache%recurrent(l)%hist
     end do
-    cache%n_marked = cache%n_seen
+    cache%snap_pos(target_slot) = cache%n_seen
+    call sync_snap_summary(cache)
   end subroutine ft_kv_cache_mark
 
   !> Go back to at most n tokens and return how many are kept. Without recurrent
-  !> state that is n. With it, it is the present position, the mark, or 0,
-  !> whichever is the latest one not past n. Continue from the returned count.
+  !> state that is n. With it, it is the present position, the latest saved
+  !> snapshot not past n, or 0. Snapshots past kept are dropped while earlier
+  !> ones remain available. Continue from the returned count.
   subroutine ft_kv_cache_rewind(cache, n, kept)
     type(ft_kv_cache_t), intent(inout) :: cache
     integer, intent(in) :: n
     integer, intent(out) :: kept
-    integer :: l
+    integer :: l, s, best
 
     kept = max(0, min(n, cache%n_used))
     if (allocated(cache%recurrent)) then
       if (cache%n_seen >= 0 .and. cache%n_seen <= kept) then
         kept = cache%n_seen
-      else if (cache%n_marked >= 0 .and. cache%n_marked <= kept) then
-        kept = cache%n_marked
-        do l = 1, size(cache%recurrent)
-          cache%recurrent(l)%s = cache%marked(l)%s
-          cache%recurrent(l)%hist = cache%marked(l)%hist
-        end do
-        cache%n_seen = kept
       else
-        kept = 0
-        call clear_recurrent(cache)
+        best = find_latest_snap(cache, kept)
+        if (best > 0) then
+          kept = cache%snap_pos(best)
+          do l = 1, size(cache%recurrent)
+            cache%recurrent(l)%s = cache%snaps(l, best)%s
+            cache%recurrent(l)%hist = cache%snaps(l, best)%hist
+          end do
+          cache%n_seen = kept
+        else
+          kept = 0
+          call clear_recurrent(cache)
+        end if
       end if
-      if (cache%n_marked > kept) cache%n_marked = -1
+      do s = 1, FT_RECURRENT_MAX_SNAPS
+        if (cache%snap_pos(s) > kept) cache%snap_pos(s) = -1
+      end do
+      call sync_snap_summary(cache)
     end if
     cache%n_used = kept
   end subroutine ft_kv_cache_rewind
@@ -187,20 +346,24 @@ contains
   pure integer function resumable(cache, n) result(at)
     type(ft_kv_cache_t), intent(in) :: cache
     integer, intent(in) :: n
+    integer :: best
 
     at = max(0, min(n, cache%n_used))
     if (.not. allocated(cache%recurrent)) return
     if (cache%n_seen >= 0 .and. cache%n_seen <= at) then
       at = cache%n_seen
-    else if (cache%n_marked >= 0 .and. cache%n_marked <= at) then
-      at = cache%n_marked
     else
-      at = 0
+      best = find_latest_snap(cache, at)
+      if (best > 0) then
+        at = cache%snap_pos(best)
+      else
+        at = 0
+      end if
     end if
   end function resumable
 
   !> Return allocated KV cache payload size in bytes (both K and V), with any
-  !> recurrent state.
+  !> recurrent state and preallocated snapshots.
   pure integer(int64) function ft_kv_cache_bytes(cache) result(nbytes)
     type(ft_kv_cache_t), intent(in) :: cache
     integer(int64) :: bpe, head_tok_bytes, n_blk, fixed
@@ -209,7 +372,8 @@ contains
     fixed = 0_int64
     if (allocated(cache%recurrent)) then
       do l = 1, size(cache%recurrent)
-        fixed = fixed + 8_int64 * (size(cache%recurrent(l)%s, kind=int64) + size(cache%recurrent(l)%hist, kind=int64))
+        fixed = fixed + 4_int64 * int(1 + FT_RECURRENT_MAX_SNAPS, int64) * &
+                (size(cache%recurrent(l)%s, kind=int64) + size(cache%recurrent(l)%hist, kind=int64))
       end do
     end if
     if (cache%n_layers <= 0 .or. cache%n_kv_heads <= 0 .or. &
@@ -328,6 +492,7 @@ contains
     cache%n_q8_blocks = n_blk
     cache%n_ctx = n_ctx
     cache%n_used = 0
+    cache%snap_pos = -1
     status = ft_status_ok()
   end subroutine ft_kv_cache_init
 
@@ -358,9 +523,11 @@ contains
     if (allocated(cache%k_q8_sc)) deallocate (cache%k_q8_sc)
     if (allocated(cache%v_q8_sc)) deallocate (cache%v_q8_sc)
     if (allocated(cache%recurrent)) deallocate (cache%recurrent)
-    if (allocated(cache%marked)) deallocate (cache%marked)
+    if (allocated(cache%snaps)) deallocate (cache%snaps)
     cache%n_seen = 0
     cache%n_marked = -1
+    cache%n_snaps = 0
+    cache%snap_pos = -1
     cache%kv_type = FT_KV_F32
     cache%n_layers = 0
     cache%n_kv_heads = 0
@@ -499,7 +666,7 @@ contains
     integer, intent(in), optional :: n_used_override
     logical, intent(in), optional :: replace !! overwrite an existing file
     logical :: over
-    integer :: u, ios, n_save, close_ios
+    integer :: u, ios, n_save, close_ios, s_save, s_mark
     integer(int32) :: endian_tag, n_prompt, n_used32, n_lay32, n_kvh32, d_h32, mark32
     character(len=8) :: magic
     logical :: from_mark
@@ -520,6 +687,7 @@ contains
     end if
     magic = "FTKV0001"
     from_mark = .false.
+    s_save = 0
     if (allocated(cache%recurrent)) then
       if (resumable(cache, n_save) /= n_save) then
         status = ft_status_err(FT_ERR_INVALID_ARG, "the recurrent state was not kept for this position")
@@ -527,6 +695,13 @@ contains
       end if
       magic = "FTKV0002"
       from_mark = cache%n_seen /= n_save
+      if (from_mark) then
+        s_save = find_exact_snap(cache, n_save)
+        if (s_save == 0) then
+          status = ft_status_err(FT_ERR_INVALID_ARG, "the recurrent state was not kept for this position")
+          return
+        end if
+      end if
     end if
     if (size(prompt_ids,kind=int64)>cache%n_ctx) then
       status = ft_status_err(FT_ERR_LIMIT, "KV snapshot prompt exceeds active context length")
@@ -565,14 +740,18 @@ contains
     end if
     if (ios == 0 .and. allocated(cache%recurrent)) then
       mark32 = -1_int32
-      if (.not. from_mark .and. cache%n_marked > 0 .and. cache%n_marked < n_save) mark32 = int(cache%n_marked, int32)
+      s_mark = 0
+      if (n_save > 1) s_mark = find_latest_snap(cache, n_save - 1)
+      if (s_mark > 0) then
+        if (cache%snap_pos(s_mark) > 0) mark32 = int(cache%snap_pos(s_mark), int32)
+      end if
       write (u, iostat=ios) state_shape(cache%recurrent), mark32
       if (from_mark) then
-        if (ios == 0) call write_state(u, cache%marked, ios)
+        if (ios == 0) call write_state(u, cache%snaps(:, s_save), ios)
       else
         if (ios == 0) call write_state(u, cache%recurrent, ios)
-        if (ios == 0 .and. mark32 > 0_int32) call write_state(u, cache%marked, ios)
       end if
+      if (ios == 0 .and. mark32 > 0_int32) call write_state(u, cache%snaps(:, s_mark), ios)
     end if
     ! Leave no half-written snapshot behind.
     if (ios /= 0) then
@@ -830,7 +1009,7 @@ contains
       finite_payload = .true.
       read (u, pos=fsize - merge(2_int64, 1_int64, mark32 > 0_int32) * state_bytes + 1_int64, iostat=ios)
       if (ios == 0) call read_state(u, cache%recurrent, ios, finite_payload)
-      if (ios == 0 .and. mark32 > 0_int32) call read_state(u, cache%marked, ios, finite_payload)
+      if (ios == 0 .and. mark32 > 0_int32) call read_state(u, cache%snaps(:, 1), ios, finite_payload)
       if (ios /= 0 .or. .not. finite_payload) then
         close (u)
         call ft_kv_cache_reset(cache)
@@ -843,7 +1022,9 @@ contains
         return
       end if
       cache%n_seen = int(n_used32)
-      cache%n_marked = int(mark32)
+      cache%snap_pos = -1
+      if (mark32 > 0_int32) cache%snap_pos(1) = int(mark32)
+      call sync_snap_summary(cache)
     end if
     close (u)
     cache%n_used = int(n_used32)
@@ -912,8 +1093,9 @@ contains
     character(len=64) :: key_hex
     character(len=:), allocatable :: fpath
     type(ft_kv_cache_t) :: held
+    type(ft_delta_shape_t) :: dshape
     integer(int32), allocatable :: held_ids(:)
-    integer :: n_p, u, ios
+    integer :: n_p, u, ios, sh(5)
     logical :: exists
 
     n_p = min(n_prefix, min(size(prompt_ids), cache%n_used))
@@ -935,8 +1117,16 @@ contains
       call ft_kv_cache_init(held, cache%n_layers, cache%n_kv_heads, cache%d_h, n_p, status, cache%kv_type)
       if (.not. ft_is_ok(status)) return
       if (allocated(cache%recurrent)) then
-        held%recurrent = cache%recurrent
-        held%marked = cache%recurrent
+        sh = int(state_shape(cache%recurrent))
+        dshape%d = sh(2)
+        dshape%heads = sh(3)
+        dshape%key_heads = max(1, (sh(4) - sh(2) * sh(3)) / (2 * sh(2)))
+        dshape%kernel = sh(5) + 1
+        call ft_kv_cache_add_recurrent(held, sh(1), dshape, status)
+        if (.not. ft_is_ok(status)) then
+          call ft_kv_cache_free(held)
+          return
+        end if
       end if
       call ft_kv_cache_load(fpath, held, model_sha256, held_ids, status)
       call ft_kv_cache_free(held)
