@@ -69,6 +69,11 @@ program main
                             ft_receipt_t, ft_receipt_diff_t, ft_receipt_begin, ft_receipt_read, &
                             ft_receipt_write, ft_receipt_compare, ft_receipt_replay, &
                             FT_RECEIPT_SAME_BITS, FT_RECEIPT_SAME_TOKENS, &
+                            FT_RUN_KIND_AGENT, FT_RUN_KIND_TEAM, &
+                            FT_RUN_DIVERGE_MODEL, &
+                            ft_run_receipt_t, ft_run_receipt_diff_t, ft_receipt_is_run_file, &
+                            ft_run_receipt_init, ft_run_receipt_write, ft_run_receipt_read, &
+                            ft_run_receipt_replay, ft_run_receipt_diverge_name, &
                             ft_sha256_file, ft_sha256_string, ft_sha512_file, ft_sha3_512_file, &
                             FT_SLH_PK_BYTES, FT_SLH_SK_BYTES, FT_SLH_SIG_BYTES, &
                             ft_slh_keygen_from_passphrase, ft_slh_sign_file, ft_slh_verify_file, &
@@ -3319,8 +3324,9 @@ contains
     integer, intent(in) :: total_args
     integer :: idx, max_steps, max_step_tok, ctx_cap, chat_fmt, kv_type, ios
     integer(int64) :: seed
-    logical :: use_opt, use_par, use_det, no_think, json_mode
-    character(len=:), allocatable :: a, v, model_path, goal_text
+    logical :: use_opt, use_par, use_det, no_think, json_mode, has_receipt, path_given, file_exists
+    character(len=:), allocatable :: a, v, model_path, goal_text, receipt_path
+    character(len=64) :: model_sha
     type(ft_model_t) :: model
     type(ft_kv_cache_t) :: kv
     type(ft_workspace_t) :: ws
@@ -3328,6 +3334,7 @@ contains
     type(ft_sampler_params_t) :: sp
     type(ft_rng_t) :: rng
     type(ft_agent_result_t) :: ares
+    type(ft_run_receipt_t), allocatable :: run_rec
     type(ft_status_t) :: st
 
     max_steps = 5
@@ -3337,7 +3344,8 @@ contains
     kv_type = FT_KV_F32
     seed = 42_int64
     use_opt = .false.; use_par = .true.; use_det = .false.
-    no_think = .false.; json_mode = .false.
+    no_think = .false.; json_mode = .false.; has_receipt = .false.; path_given = .false.
+    receipt_path = ""
     sp = ft_sampler_default()
     sp%temperature = 0.0_real32
 
@@ -3390,6 +3398,10 @@ contains
           call fail_usage("--chat must be auto, chatml, or llama3", "agent")
         end if
         idx = idx + 2
+      else if (a == "--receipt") then
+        if (idx + 1 > total_args) call fail_usage("--receipt requires a file path", "agent")
+        call get_arg_alloc(idx + 1, receipt_path)
+        has_receipt = .true.; idx = idx + 2
       else if (a == "--no-think") then
         no_think = .true.; idx = idx + 1
       else if (a == "--kv-f16") then
@@ -3397,7 +3409,7 @@ contains
       else if (a == "--kv-q8") then
         kv_type = FT_KV_Q8_0; idx = idx + 1
       else if (path_option(a, idx, use_opt, use_par)) then
-        continue
+        path_given = .true.
       else if (a == "--deterministic") then
         use_det = .true.; idx = idx + 1
       else if (a == "--json") then
@@ -3414,9 +3426,18 @@ contains
 
     call take_model(idx, total_args, 1, "agent", model_path)
     call take_text(idx, "agent", goal_text)
+    if (has_receipt) then
+      if (sp%temperature > 0.0_real32) &
+        call fail_usage("--receipt on agent requires greedy decoding (--temp 0)", "agent")
+      if (.not. path_given) use_par = .false.
+      inquire (file=receipt_path, exist=file_exists)
+      if (file_exists) call fail_usage("the receipt file already exists", "agent")
+    end if
 
     call ft_model_load(model_path, model, st)
     if (.not. ft_is_ok(st)) call fail_status(st)
+    if (has_receipt .and. model%hp%n_shards > 1) &
+      call fail_usage("--receipt needs a single-file model", "agent")
     ctx_cap = min(ctx_cap, model%hp%n_ctx)
     call ft_model_cache_init(model, kv, ctx_cap, st, kv_type)
     if (.not. ft_is_ok(st)) call fail_status(st)
@@ -3425,10 +3446,28 @@ contains
 
     call ft_context_init(ctx)
     call ft_rng_seed(rng, seed)
-    call ft_agent_run(model, kv, ws, ctx, goal_text, max_steps, max_step_tok, sp, rng, &
-                      ares, st, chat_fmt=chat_fmt, no_think=no_think, on_progress=show_progress, &
-                      use_opt=use_opt, use_par=use_par, deterministic=use_det)
+    if (has_receipt) then
+      call ft_sha256_file(model_path, model_sha, st)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+      allocate (run_rec)
+      call ft_run_receipt_init(run_rec, FT_RUN_KIND_AGENT, model_sha, seed, kv_type, &
+                               use_opt, use_par, use_det, .true., st)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+      call ft_agent_run(model, kv, ws, ctx, goal_text, max_steps, max_step_tok, sp, rng, &
+                        ares, st, chat_fmt=chat_fmt, no_think=no_think, on_progress=show_progress, &
+                        use_opt=use_opt, use_par=use_par, deterministic=use_det, &
+                        run_receipt=run_rec, receipt_role="agent", receipt_round=0, receipt_seed=seed)
+    else
+      call ft_agent_run(model, kv, ws, ctx, goal_text, max_steps, max_step_tok, sp, rng, &
+                        ares, st, chat_fmt=chat_fmt, no_think=no_think, on_progress=show_progress, &
+                        use_opt=use_opt, use_par=use_par, deterministic=use_det)
+    end if
     if (.not. ft_is_ok(st)) call fail_status(st)
+
+    if (has_receipt) then
+      call ft_run_receipt_write(receipt_path, run_rec, st)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+    end if
 
     if (json_mode) then
       write (output_unit, '(a)') ft_agent_format_json(model%hp%name, goal_text, ares)
@@ -3594,15 +3633,16 @@ contains
     integer, intent(in) :: total_args
     integer :: idx, max_rounds, max_steps, max_step_tok, ctx_cap, kv_type, chat_fmt, ios
     integer(int64) :: seed
-    logical :: use_opt, use_par, use_det, no_think, json_mode, has_trace
-    character(len=:), allocatable :: a, v, model_path, goal_text, trace_path
+    logical :: use_opt, use_par, use_det, no_think, json_mode, has_trace, has_receipt, path_given, file_exists
+    character(len=:), allocatable :: a, v, model_path, goal_text, trace_path, receipt_path
     type(ft_sampler_params_t) :: sp
 
     max_rounds = 2; max_steps = 4; max_step_tok = 160; ctx_cap = 2048
     kv_type = FT_KV_F32; chat_fmt = FT_CHAT_AUTO; seed = 42_int64
     use_opt = .false.; use_par = .true.; use_det = .false.
-    no_think = .false.; json_mode = .false.; has_trace = .false.
+    no_think = .false.; json_mode = .false.; has_trace = .false.; has_receipt = .false.; path_given = .false.
     allocate (character(len=0) :: trace_path)
+    allocate (character(len=0) :: receipt_path)
     sp = ft_sampler_default()
     sp%temperature = 0.0_real32
 
@@ -3648,6 +3688,10 @@ contains
         call read_number(v, seed, ios)
         if (ios /= 0) call fail_usage("--seed must be an integer", "team")
         idx = idx + 2
+      else if (a == "--receipt") then
+        if (idx + 1 > total_args) call fail_usage("--receipt requires a file path", "team")
+        call get_arg_alloc(idx + 1, receipt_path)
+        has_receipt = .true.; idx = idx + 2
       else if (a == "--save-trace") then
         if (idx + 1 > total_args) call fail_usage("--save-trace requires a file path", "team")
         call get_arg_alloc(idx + 1, trace_path)
@@ -3659,7 +3703,7 @@ contains
       else if (a == "--kv-q8") then
         kv_type = FT_KV_Q8_0; idx = idx + 1
       else if (path_option(a, idx, use_opt, use_par)) then
-        continue
+        path_given = .true.
       else if (a == "--deterministic") then
         use_det = .true.; idx = idx + 1
       else if (a == "--json") then
@@ -3676,25 +3720,34 @@ contains
 
     call take_model(idx, total_args, 1, "team", model_path)
     call take_text(idx, "team", goal_text)
+    if (has_receipt) then
+      if (sp%temperature > 0.0_real32) &
+        call fail_usage("--receipt on team requires greedy decoding (--temp 0)", "team")
+      if (.not. path_given) use_par = .false.
+      inquire (file=receipt_path, exist=file_exists)
+      if (file_exists) call fail_usage("the receipt file already exists", "team")
+    end if
     call run_team_helper(model_path, goal_text, max_rounds, max_steps, max_step_tok, &
                          ctx_cap, kv_type, chat_fmt, seed, sp, no_think, use_opt, use_par, &
-                         use_det, json_mode, has_trace, trace_path)
+                         use_det, json_mode, has_trace, trace_path, has_receipt, receipt_path)
   end subroutine run_team_cmd
 
   subroutine run_team_helper(model_path, goal_text, max_rounds, max_steps, max_step_tok, &
                              ctx_req, kv_type, chat_fmt, seed, sp, no_think, use_opt, use_par, &
-                             use_det, json_mode, has_trace, trace_path)
-    character(len=*), intent(in) :: model_path, goal_text, trace_path
+                             use_det, json_mode, has_trace, trace_path, has_receipt, receipt_path)
+    character(len=*), intent(in) :: model_path, goal_text, trace_path, receipt_path
     integer, intent(in) :: max_rounds, max_steps, max_step_tok, ctx_req, kv_type, chat_fmt
     integer(int64), intent(in) :: seed
     type(ft_sampler_params_t), intent(in) :: sp
-    logical, intent(in) :: no_think, use_opt, use_par, use_det, json_mode, has_trace
+    logical, intent(in) :: no_think, use_opt, use_par, use_det, json_mode, has_trace, has_receipt
     integer :: ctx_cap
+    character(len=64) :: model_sha
     type(ft_model_t), allocatable :: model
     type(ft_kv_cache_t) :: kv
     type(ft_workspace_t) :: ws
     type(ft_rng_t) :: rng
     type(ft_team_result_t) :: tres
+    type(ft_run_receipt_t), allocatable :: run_rec
     type(ft_status_t) :: st
 
     allocate (model)
@@ -3707,10 +3760,29 @@ contains
     if (.not. ft_is_ok(st)) call fail_status(st)
 
     call ft_rng_seed(rng, seed)
-    call ft_team_run(model, kv, ws, goal_text, max_rounds, max_steps, max_step_tok, &
-                     sp, rng, tres, st, chat_fmt=chat_fmt, no_think=no_think, on_progress=show_progress, &
-                     use_opt=use_opt, use_par=use_par, deterministic=use_det)
+    if (has_receipt) then
+      if (model%hp%n_shards > 1) call fail_usage("--receipt needs a single-file model", "team")
+      call ft_sha256_file(model_path, model_sha, st)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+      allocate (run_rec)
+      call ft_run_receipt_init(run_rec, FT_RUN_KIND_TEAM, model_sha, seed, kv_type, &
+                               use_opt, use_par, use_det, .true., st)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+      call ft_team_run(model, kv, ws, goal_text, max_rounds, max_steps, max_step_tok, &
+                       sp, rng, tres, st, chat_fmt=chat_fmt, no_think=no_think, on_progress=show_progress, &
+                       use_opt=use_opt, use_par=use_par, deterministic=use_det, &
+                       run_receipt=run_rec, receipt_seed=seed)
+    else
+      call ft_team_run(model, kv, ws, goal_text, max_rounds, max_steps, max_step_tok, &
+                       sp, rng, tres, st, chat_fmt=chat_fmt, no_think=no_think, on_progress=show_progress, &
+                       use_opt=use_opt, use_par=use_par, deterministic=use_det)
+    end if
     if (.not. ft_is_ok(st)) call fail_status(st)
+
+    if (has_receipt) then
+      call ft_run_receipt_write(receipt_path, run_rec, st)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+    end if
 
     if (has_trace) then
       call ft_team_save_trace_md(trace_path, model%hp%name, tres, st)
@@ -4404,9 +4476,11 @@ contains
   subroutine run_replay_cmd(total_args)
     integer, intent(in) :: total_args
     integer :: idx, path_mode
-    logical :: force_det
+    logical :: force_det, is_run
     character(len=:), allocatable :: a, model_path, receipt_path
     type(ft_receipt_t), allocatable :: old, new
+    type(ft_run_receipt_t), allocatable :: old_run
+    type(ft_run_receipt_diff_t) :: run_diff
     type(ft_status_t) :: st
 
     path_mode = -1
@@ -4434,12 +4508,88 @@ contains
     call take_model(idx, total_args, 1, "replay", model_path)
     call get_arg_alloc(idx, receipt_path)
 
-    allocate (old, new)
-    call ft_receipt_read(receipt_path, old, st)
+    call ft_receipt_is_run_file(receipt_path, is_run, st)
     if (.not. ft_is_ok(st)) call fail_status(st)
-    call replay_model(model_path, old, new, path_mode, force_det)
-    call replay_report(old, new)
+    if (is_run) then
+      allocate (old_run)
+      call ft_run_receipt_read(receipt_path, old_run, st)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+      call replay_run_model(model_path, old_run, run_diff, path_mode, force_det)
+      call replay_run_report(old_run, run_diff)
+    else
+      allocate (old, new)
+      call ft_receipt_read(receipt_path, old, st)
+      if (.not. ft_is_ok(st)) call fail_status(st)
+      call replay_model(model_path, old, new, path_mode, force_det)
+      call replay_report(old, new)
+    end if
   end subroutine run_replay_cmd
+
+  subroutine replay_run_model(model_path, old_run, diff, path_mode, force_det)
+    character(len=*), intent(in) :: model_path
+    type(ft_run_receipt_t), intent(in) :: old_run
+    type(ft_run_receipt_diff_t), intent(out) :: diff
+    integer, intent(in) :: path_mode
+    logical, intent(in) :: force_det
+    character(len=64) :: sha
+    logical :: do_opt, do_par
+    type(ft_model_t), allocatable :: model
+    type(ft_status_t) :: st
+
+    call ft_sha256_file(model_path, sha, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    if (sha /= old_run%model_sha256) then
+      write (error_unit, '(a)') "error: this is not the recorded model"
+      write (error_unit, '(a,a)') "  recorded  ", old_run%model_sha256
+      write (error_unit, '(a,a)') "  given     ", sha
+      stop 1
+    end if
+    allocate (model)
+    call ft_model_load(model_path, model, st)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    do_opt = merge(old_run%use_opt, path_mode == 1, path_mode < 0)
+    do_par = merge(old_run%use_par, path_mode == 2, path_mode < 0)
+    call ft_run_receipt_replay(model, old_run, diff, st, use_opt=do_opt, use_par=do_par, &
+                               deterministic=old_run%deterministic .or. force_det)
+    if (.not. ft_is_ok(st)) call fail_status(st)
+    call ft_model_free(model)
+  end subroutine replay_run_model
+
+  subroutine replay_run_report(old_run, d)
+    type(ft_run_receipt_t), intent(in) :: old_run
+    type(ft_run_receipt_diff_t), intent(in) :: d
+
+    write (output_unit, '(a,a)') "kind           ", merge("team ", "agent", old_run%run_kind == FT_RUN_KIND_TEAM)
+    write (output_unit, '(a,a)') "recorded with  ", old_run%compiler
+    write (output_unit, '(a,a)') "replayed with  ", trim(ft_compiler_version_str())
+    if (d%outcome == FT_RECEIPT_SAME_BITS) then
+      write (output_unit, '(a,i0,a,i0,a,i0,a,i0,a)') "same bits      all ", d%model_steps_checked, &
+        " model steps (", d%tokens_compared, " tokens), ", d%tool_calls_checked, " tools, ", &
+        d%files_checked, " files match"
+      if (d%posts_checked > 0) then
+        write (output_unit, '(a,i0,a)') "board posts    all ", d%posts_checked, " checked digests match"
+      end if
+    else if (d%outcome == FT_RECEIPT_SAME_TOKENS) then
+      write (output_unit, '(a,i0,a,i0,a)') "same tokens    all ", d%tokens_compared, &
+        " tokens match across ", d%model_steps_checked, " steps, logits differ"
+      write (output_unit, '(a,a,a,i0,a,i0,a,i0,a)') "first diff     model (", d%first_role, &
+        ") step ", d%first_step, ", token ", d%first_token, ", equal digests ", d%same_digests, ""
+    else
+      write (output_unit, '(a,a,a,i0)') "different      first divergence in ", &
+        ft_run_receipt_diverge_name(d%divergence_kind), " at step ", d%first_step
+      if (d%divergence_kind == FT_RUN_DIVERGE_MODEL) then
+        write (output_unit, '(a,a,a,i0)') "location       role ", d%first_role, ", token ", d%first_token
+      else
+        write (output_unit, '(a,a,a,a)') "location       role ", d%first_role, ", item ", d%first_tool
+      end if
+      if (allocated(d%detail)) then
+        if (len_trim(d%detail) > 0) write (output_unit, '(a,a)') "detail         ", trim(d%detail)
+      end if
+    end if
+    flush (output_unit)
+    if (d%outcome == FT_RECEIPT_SAME_TOKENS) stop 3
+    if (d%outcome /= FT_RECEIPT_SAME_BITS) stop 4
+  end subroutine replay_run_report
 
   subroutine replay_model(model_path, old, new, path_mode, force_det)
     character(len=*), intent(in) :: model_path

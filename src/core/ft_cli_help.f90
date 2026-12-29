@@ -109,9 +109,10 @@ contains
           "  --trace --dump-ops     print the two best tokens, or every operation" // NL
     case ("replay")
       t = "Usage: fortransformer replay [options] <model.gguf> <receipt>" // NL // &
-          "Repeat a run saved by 'run --receipt' and report the first difference." // NL // &
+          "Repeat a run saved by 'run --receipt', 'agent --receipt' or 'team --receipt'" // NL // &
+          "and report the first difference (model, tool, file or board)." // NL // &
           "  --par | --opt | --ref  use another path than the recorded one" // NL // DET // &
-          "Exit status: 0 same bits, 3 same tokens, 4 different tokens, 1 or 2 on an error." // NL
+          "Exit status: 0 same bits, 3 same tokens, 4 different, 1 or 2 on an error." // NL
     case ("tokenize")
       t = "Usage: fortransformer tokenize [options] <model.gguf> <text>" // NL // &
           "Show how a model splits text." // NL // &
@@ -195,6 +196,7 @@ contains
           "  --max-steps N          most model turns (5)" // NL // &
           "  --max-tokens N, -n     longest turn (192)" // NL // NO_THINK // CHAT // &
           "  --temp T --seed S      sampling" // NL // &
+          "  --receipt FILE         write a replayable agent run receipt (greedy only)" // NL // &
           "  --json                 one JSON object" // NL // &
           "  --quiet, -q            no progress lines" // NL // &
           "  --ctx C                context size (2048)" // NL // KV // PATHS // DET
@@ -206,6 +208,7 @@ contains
           "  --max-steps N          most turns for each role (4)" // NL // &
           "  --max-tokens N, -n     longest turn (160)" // NL // NO_THINK // &
           "  --temp T --seed S      sampling" // NL // &
+          "  --receipt FILE         write a replayable team run receipt (greedy only)" // NL // &
           "  --save-trace FILE      write the discussion as Markdown" // NL // &
           "  --json                 one JSON object" // NL // &
           "  --quiet, -q            no progress lines" // NL // &

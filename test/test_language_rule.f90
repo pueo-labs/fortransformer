@@ -100,6 +100,7 @@ program test_language_rule
     call check_file("test/test_rng_sampler.f90", "src", violations, files_checked)
     call check_file("test/test_repro.f90", "src", violations, files_checked)
     call check_file("test/test_receipt.f90", "src", violations, files_checked)
+    call check_file("test/test_run_receipt.f90", "src", violations, files_checked)
     call check_file("test/test_schema.f90", "src", violations, files_checked)
     call check_file("test/test_experts.f90", "src", violations, files_checked)
     call check_file("test/test_lora.f90", "src", violations, files_checked)
