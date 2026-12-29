@@ -102,9 +102,9 @@ program check_commands
   call check("verify cmd-suite.tsv cmd-file.sig "//key, 1, "")
 
   ! Agents and protocols
-  call check("agent --json --max-steps 1 -n 2"//C//"goal", 0, '"final_answer":')
+  call check("agent --json --max-steps 1 -n 2"//C//"goal", 0, '"stop_reason":"answered"')
   call check("agent"//C, 2, "needs a goal")
-  call check("team --max-rounds 1 --max-steps 1 -n 2 --save-trace cmd-trace.md"//C//"goal", 0, "")
+  call check("team --json --max-rounds 1 --max-steps 1 -n 2 --save-trace cmd-trace.md"//C//"goal", 0, '"stop_reason":"answered"')
   call check("pi -n 2"//C, 0, "nodes=0", input="/context"//LF//"/quit"//LF)
   call check("graph --query alpha cmd-code.f90", 0, "beta")
   call check("graph --json cmd-code.f90", 0, '"triples":')

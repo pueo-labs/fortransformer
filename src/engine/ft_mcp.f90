@@ -5,11 +5,9 @@
 !> Compatible with MCP stdio hosts (VS Code/Cline, Goose, OpenHands, desktop clients).
 module ft_mcp
   use, intrinsic :: iso_fortran_env, only: input_unit, output_unit, iostat_end, iostat_eor
-  use ft_kinds, only: FT_VERSION, int32, int64, real32, real64
-  use ft_status, only: ft_status_t, ft_status_ok, ft_is_ok
-  use ft_gguf, only: ft_gguf_info_t, ft_gguf_inspect, ft_gguf_free, ft_gguf_get_string
-  use ft_sha256, only: ft_compiler_version_str, ft_sha256_file
-  use ft_sci_tools, only: ft_sci_integrate_str, ft_sci_solve_str, ft_sci_fft_str, ft_sci_units_str
+  use ft_kinds, only: FT_VERSION, int32, int64
+  use ft_status, only: ft_status_t, ft_is_ok
+  use ft_sha256, only: ft_compiler_version_str
   use ft_f16, only: ft_f16_lut_ready
   use ft_kv_cache, only: ft_kv_cache_t, ft_kv_cache_reset
   use ft_model, only: ft_model_t, ft_workspace_t
@@ -19,8 +17,10 @@ module ft_mcp
   use ft_forward, only: ft_gen_stats_t, ft_prefill_ref, ft_generate_sampled_ref
   use ft_eval, only: ft_prob_summary_t, ft_eval_probs, ft_json_escape, ft_json_real64, &
                      ft_json_extract_string, ft_json_extract_id
-  use ft_agent, only: path_is_safe_relative, path_is_hidden, ft_context_t, ft_agent_result_t, ft_calc_eval, &
-                      ft_context_init, ft_agent_run
+  use ft_agent, only: FT_STOP_ANSWERED, FT_TOOL_SCOPE_MCP, ft_tool_registry_t, &
+                      ft_tool_registry_init, ft_tool_registry_find, ft_tools_mcp_list_json, &
+                      ft_json_extract_object, ft_agent_stop_name, &
+                      ft_context_t, ft_agent_result_t, ft_context_init, ft_agent_run
   use ft_team, only: ft_team_result_t, ft_team_run, ft_team_format_json
   implicit none
   private
@@ -36,6 +36,7 @@ module ft_mcp
     logical :: no_think = .true.
     integer :: max_tokens = 128
     logical :: allow_files = .false. !! let the model read files under the working directory
+    type(ft_tool_registry_t) :: registry
   end type ft_mcp_server_t
 
 contains
@@ -87,53 +88,23 @@ contains
     end if
   end function mcp_tool_result
 
-  pure function tools_list_json() result(out)
-    character(len=:), allocatable :: out
-    out = '{"tools":[' // &
-      '{"name":"calculator","description":"Exact IEEE 754 real64 Fortran scientific calculator",' // &
-      '"inputSchema":{"type":"object","properties":{"expr":{"type":"string"}},"required":["expr"]}},' // &
-      '{"name":"integrate","description":"Adaptive Simpson real64 quadrature: expr ; a ; b",' // &
-      '"inputSchema":{"type":"object","properties":{"expr":{"type":"string"}},"required":["expr"]}},' // &
-      '{"name":"solve","description":"Dense real64 linear system solver Ax=b with residual: a11,a12;a21,a22 | b1,b2",' // &
-      '"inputSchema":{"type":"object","properties":{"expr":{"type":"string"}},"required":["expr"]}},' // &
-      '{"name":"fft","description":"Radix-2 Cooley-Tukey real64 FFT power spectrum & Parseval energy",' // &
-      '"inputSchema":{"type":"object","properties":{"expr":{"type":"string"}},"required":["expr"]}},' // &
-      '{"name":"units","description":"SI and engineering dimensional unit converter: value from_unit to_unit",' // &
-      '"inputSchema":{"type":"object","properties":{"expr":{"type":"string"}},"required":["expr"]}},' // &
-      '{"name":"gguf_info","description":"Inspect a local GGUF v3 file header and SHA-256 digest",' // &
-      '"inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}},' // &
-      '{"name":"tokenize","description":"Tokenize text using the active loaded GGUF model",' // &
-      '"inputSchema":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}},' // &
-      '{"name":"generate","description":"Run deterministic pure-Fortran inference on the loaded model",' // &
-      '"inputSchema":{"type":"object","properties":{"prompt":{"type":"string"}},"required":["prompt"]}},' // &
-      '{"name":"eval_probs","description":"Top-5 next-token probabilities and Shannon entropy (bits)",' // &
-      '"inputSchema":{"type":"object","properties":{"prompt":{"type":"string"}},"required":["prompt"]}},' // &
-      '{"name":"agent_run","description":"Run the pure-Fortran ReAct agent loop with local tools",' // &
-      '"inputSchema":{"type":"object","properties":{"goal":{"type":"string"}},"required":["goal"]}},' // &
-      '{"name":"team_run","description":"Run Planner -> Executor -> Verifier bot team on a goal",' // &
-      '"inputSchema":{"type":"object","properties":{"goal":{"type":"string"}},"required":["goal"]}}' // &
-      ']}'
-  end function tools_list_json
-
-  !> Handle one newline-delimited JSON-RPC 2.0 MCP message.
-  !> Sets has_reply=.false. for JSON-RPC notifications (no "id").
-  subroutine ft_mcp_handle_line(srv, line, reply, has_reply, model, kv, ws)
+  !> Dispatch tools/call using the unified tool registry (built-in + custom host tools).
+  subroutine dispatch_mcp_tool_call(srv, reg, id_raw, req_json, tname, has_m_loaded, reply, &
+                                    model, kv, ws)
     type(ft_mcp_server_t), intent(in) :: srv
-    character(len=*), intent(in) :: line
+    type(ft_tool_registry_t), intent(in) :: reg
+    character(len=*), intent(in) :: id_raw, req_json, tname
+    logical, intent(in) :: has_m_loaded
     character(len=:), allocatable, intent(out) :: reply
-    logical, intent(out) :: has_reply
     type(ft_model_t), intent(in), optional :: model
     type(ft_kv_cache_t), intent(inout), optional :: kv
     type(ft_workspace_t), intent(inout), optional :: ws
 
-    character(len=:), allocatable :: s, method, id_raw, tname, uri
-    character(len=:), allocatable :: arg_expr, arg_path, arg_text, arg_prompt, arg_goal
-    character(len=:), allocatable :: out_txt, arch_s, doc_txt
-    character(len=64) :: nbuf, sha_buf
-    logical :: has_id, has_m, fnd, f_t, f_u, has_m_loaded
-    real(real64) :: cval
+    character(len=:), allocatable :: args_json, out_txt, arg_text, arg_prompt, arg_goal, canon
+    character(len=64) :: nbuf
+    integer :: tidx
+    logical :: found, has_args, ok_t, fnd
     type(ft_status_t) :: st
-    type(ft_gguf_info_t) :: ginfo
     integer(int32), allocatable :: ids(:), gids(:)
     type(ft_sampler_params_t) :: sp
     type(ft_rng_t) :: rng
@@ -142,6 +113,163 @@ contains
     type(ft_context_t) :: ctx
     type(ft_agent_result_t) :: ares
     type(ft_team_result_t) :: tres
+
+    call ft_tool_registry_find(reg, tname, tidx, found, scope=FT_TOOL_SCOPE_MCP)
+    if (.not. found) then
+      reply = mcp_err_envelope(id_raw, -32602, "Unknown tool: " // tname)
+      return
+    end if
+
+    call ft_json_extract_object(req_json, "arguments", args_json, has_args, target_depth=2)
+    if (.not. has_args) args_json = "{}"
+
+    ! Unified handler dispatch for shared built-ins, gguf_info, and all custom host tools.
+    if (associated(reg%tools(tidx)%handler)) then
+      call reg%tools(tidx)%handler(args_json, out_txt, ok_t)
+      reply = mcp_ok_envelope(id_raw, mcp_tool_result(out_txt, .not. ok_t))
+      return
+    end if
+
+    ! Model-backed built-in MCP server tools.
+    canon = reg%tools(tidx)%name
+    if (.not. has_m_loaded) then
+      reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: no model loaded in MCP server", .true.))
+      return
+    end if
+
+    select case (canon)
+    case ("tokenize")
+      call extract_json_str(args_json, "text", arg_text, fnd)
+      if (.not. fnd) then
+        reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: missing text", .true.))
+        return
+      end if
+      call ft_tokenizer_encode(model%tok, arg_text, model%tok%add_bos_default, .false., ids, st)
+      if (.not. ft_is_ok(st)) then
+        reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
+      else
+        write (nbuf, '(i0," tokens")') size(ids)
+        reply = mcp_ok_envelope(id_raw, mcp_tool_result(trim(nbuf), .false.))
+        deallocate (ids)
+      end if
+
+    case ("generate")
+      call extract_json_str(args_json, "prompt", arg_prompt, fnd)
+      if (.not. fnd) then
+        reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: missing prompt", .true.))
+        return
+      end if
+      call ft_kv_cache_reset(kv)
+      call ft_tokenizer_encode(model%tok, arg_prompt, model%tok%add_bos_default, .false., ids, st)
+      if (.not. ft_is_ok(st)) then
+        reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
+        return
+      end if
+      sp = ft_sampler_default()
+      call ft_rng_seed(rng, 42_int64)
+      call ft_generate_sampled_ref(model, kv, ws, ids, srv%max_tokens, sp, rng, gids, st, &
+                                   use_opt=srv%use_opt, use_par=srv%use_par, gen_stats=gstats)
+      deallocate (ids)
+      if (.not. ft_is_ok(st)) then
+        reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
+        return
+      end if
+      call ft_tokenizer_detokenize(model%tok, gids, out_txt, st)
+      deallocate (gids)
+      if (.not. ft_is_ok(st)) then
+        reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
+      else
+        reply = mcp_ok_envelope(id_raw, mcp_tool_result(out_txt, .false.))
+      end if
+
+    case ("eval_probs")
+      call extract_json_str(args_json, "prompt", arg_prompt, fnd)
+      if (.not. fnd) then
+        reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: missing prompt", .true.))
+        return
+      end if
+      call ft_kv_cache_reset(kv)
+      call ft_tokenizer_encode(model%tok, arg_prompt, model%tok%add_bos_default, .false., ids, st)
+      if (.not. ft_is_ok(st)) then
+        reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
+        return
+      end if
+      call ft_prefill_ref(model, kv, ws, ids, st, use_opt=srv%use_opt, use_par=srv%use_par)
+      deallocate (ids)
+      if (.not. ft_is_ok(st)) then
+        reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
+        return
+      end if
+      call ft_eval_probs(ws%logits, model%hp%n_vocab, 5, psum, st)
+      if (.not. ft_is_ok(st)) then
+        reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
+        return
+      end if
+      out_txt = "H_bits=" // ft_json_real64(psum%entropy_bits) // &
+                ", top1_prob=" // ft_json_real64(psum%top1_prob) // &
+                ", top5_mass=" // ft_json_real64(psum%top5_mass)
+      reply = mcp_ok_envelope(id_raw, mcp_tool_result(out_txt, .false.))
+
+    case ("agent_run")
+      call extract_json_str(args_json, "goal", arg_goal, fnd)
+      if (.not. fnd) then
+        reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: missing goal", .true.))
+        return
+      end if
+      call ft_context_init(ctx, registry=reg)
+      sp = ft_sampler_default()
+      call ft_rng_seed(rng, 42_int64)
+      call ft_agent_run(model, kv, ws, ctx, arg_goal, 4, srv%max_tokens, sp, rng, ares, st, &
+                        no_think=srv%no_think, use_opt=srv%use_opt, use_par=srv%use_par, &
+                        allow_files=srv%allow_files, registry=reg)
+      if (.not. ft_is_ok(st)) then
+        reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
+      else if (ares%stop_reason /= FT_STOP_ANSWERED .and. len_trim(ares%final_answer) == 0) then
+        reply = mcp_ok_envelope(id_raw, mcp_tool_result( &
+          "error: agent stopped (" // ft_agent_stop_name(ares%stop_reason) // ")", .true.))
+      else
+        reply = mcp_ok_envelope(id_raw, mcp_tool_result(ares%final_answer, .false.))
+      end if
+
+    case ("team_run")
+      call extract_json_str(args_json, "goal", arg_goal, fnd)
+      if (.not. fnd) then
+        reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: missing goal", .true.))
+        return
+      end if
+      sp = ft_sampler_default()
+      call ft_rng_seed(rng, 42_int64)
+      call ft_team_run(model, kv, ws, arg_goal, 2, 3, srv%max_tokens, sp, rng, tres, st, &
+                       no_think=srv%no_think, use_opt=srv%use_opt, use_par=srv%use_par, &
+                       allow_files=srv%allow_files, registry=reg)
+      if (.not. ft_is_ok(st)) then
+        reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
+      else
+        reply = mcp_ok_envelope(id_raw, mcp_tool_result( &
+          ft_team_format_json(model%hp%name, arg_goal, tres), .false.))
+      end if
+
+    case default
+      reply = mcp_err_envelope(id_raw, -32602, "Unknown tool: " // tname)
+    end select
+  end subroutine dispatch_mcp_tool_call
+
+  !> Handle one newline-delimited JSON-RPC 2.0 MCP message.
+  !> Sets has_reply=.false. for JSON-RPC notifications (no "id").
+  subroutine ft_mcp_handle_line(srv, line, reply, has_reply, model, kv, ws, registry)
+    type(ft_mcp_server_t), intent(in) :: srv
+    character(len=*), intent(in) :: line
+    character(len=:), allocatable, intent(out) :: reply
+    logical, intent(out) :: has_reply
+    type(ft_model_t), intent(in), optional :: model
+    type(ft_kv_cache_t), intent(inout), optional :: kv
+    type(ft_workspace_t), intent(inout), optional :: ws
+    type(ft_tool_registry_t), intent(in), optional :: registry
+
+    character(len=:), allocatable :: s, method, id_raw, tname, uri, doc_txt
+    character(len=64) :: nbuf
+    logical :: has_id, has_m, f_t, f_u, has_m_loaded, use_arg_reg
+    type(ft_tool_registry_t) :: default_reg
 
     reply = ""
     has_reply = .false.
@@ -179,6 +307,8 @@ contains
 
     has_reply = .true.
     has_m_loaded = (srv%has_model .and. present(model) .and. present(kv) .and. present(ws))
+    use_arg_reg = .false.
+    if (present(registry)) use_arg_reg = registry%initialized
 
     select case (method)
     case ("initialize")
@@ -241,7 +371,14 @@ contains
       reply = mcp_ok_envelope(id_raw, "{}")
 
     case ("tools/list")
-      reply = mcp_ok_envelope(id_raw, tools_list_json())
+      if (use_arg_reg) then
+        reply = mcp_ok_envelope(id_raw, ft_tools_mcp_list_json(registry))
+      else if (srv%registry%initialized) then
+        reply = mcp_ok_envelope(id_raw, ft_tools_mcp_list_json(srv%registry))
+      else
+        call ft_tool_registry_init(default_reg)
+        reply = mcp_ok_envelope(id_raw, ft_tools_mcp_list_json(default_reg))
+      end if
 
     case ("resources/list")
       reply = mcp_ok_envelope(id_raw, '{"resources":[' // &
@@ -283,225 +420,14 @@ contains
         reply = mcp_err_envelope(id_raw, -32602, "Invalid params: missing tool name")
         return
       end if
-
-      select case (tname)
-      case ("calculator")
-        call extract_json_str(s, "expr", arg_expr, fnd)
-        if (.not. fnd) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: missing expr", .true.))
-          return
-        end if
-        call ft_calc_eval(arg_expr, cval, st)
-        if (.not. ft_is_ok(st)) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
-        else
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result(ft_json_real64(cval), .false.))
-        end if
-
-      case ("integrate")
-        call extract_json_str(s, "expr", arg_expr, fnd)
-        if (.not. fnd) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: missing expr", .true.))
-          return
-        end if
-        call ft_sci_integrate_str(arg_expr, out_txt, st)
-        if (.not. ft_is_ok(st)) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
-        else
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result(out_txt, .false.))
-        end if
-
-      case ("solve")
-        call extract_json_str(s, "expr", arg_expr, fnd)
-        if (.not. fnd) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: missing expr", .true.))
-          return
-        end if
-        call ft_sci_solve_str(arg_expr, out_txt, st)
-        if (.not. ft_is_ok(st)) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
-        else
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result(out_txt, .false.))
-        end if
-
-      case ("fft")
-        call extract_json_str(s, "expr", arg_expr, fnd)
-        if (.not. fnd) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: missing expr", .true.))
-          return
-        end if
-        call ft_sci_fft_str(arg_expr, out_txt, st)
-        if (.not. ft_is_ok(st)) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
-        else
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result(out_txt, .false.))
-        end if
-
-      case ("units")
-        call extract_json_str(s, "expr", arg_expr, fnd)
-        if (.not. fnd) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: missing expr", .true.))
-          return
-        end if
-        call ft_sci_units_str(arg_expr, out_txt, st)
-        if (.not. ft_is_ok(st)) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
-        else
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result(out_txt, .false.))
-        end if
-
-      case ("gguf_info")
-        call extract_json_str(s, "path", arg_path, fnd)
-        if (.not. fnd .or. .not. path_is_safe_relative(arg_path) .or. path_is_hidden(arg_path)) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result( &
-            "error: gguf_info requires a safe relative path without '..' or hidden names", .true.))
-          return
-        end if
-        call ft_gguf_inspect(trim(arg_path), ginfo, st)
-        if (.not. ft_is_ok(st)) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
-          return
-        end if
-        call ft_gguf_get_string(ginfo, "general.architecture", arch_s, fnd)
-        if (.not. fnd) arch_s = "unknown"
-        call ft_sha256_file(trim(arg_path), sha_buf, st)
-        if (.not. ft_is_ok(st)) sha_buf = "unavailable"
-        write (nbuf, '(i0," tensors, ",i0," bytes")') ginfo%tensor_count, ginfo%file_size
-        out_txt = "arch=" // arch_s // ", " // trim(nbuf) // ", sha256=" // sha_buf
-        call ft_gguf_free(ginfo)
-        reply = mcp_ok_envelope(id_raw, mcp_tool_result(out_txt, .false.))
-
-      case ("tokenize")
-        if (.not. has_m_loaded) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: no model loaded in MCP server", .true.))
-          return
-        end if
-        call extract_json_str(s, "text", arg_text, fnd)
-        if (.not. fnd) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: missing text", .true.))
-          return
-        end if
-        call ft_tokenizer_encode(model%tok, arg_text, model%tok%add_bos_default, .false., ids, st)
-        if (.not. ft_is_ok(st)) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
-        else
-          write (nbuf, '(i0," tokens")') size(ids)
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result(trim(nbuf), .false.))
-          deallocate (ids)
-        end if
-
-      case ("generate")
-        if (.not. has_m_loaded) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: no model loaded in MCP server", .true.))
-          return
-        end if
-        call extract_json_str(s, "prompt", arg_prompt, fnd)
-        if (.not. fnd) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: missing prompt", .true.))
-          return
-        end if
-        call ft_kv_cache_reset(kv)
-        call ft_tokenizer_encode(model%tok, arg_prompt, model%tok%add_bos_default, .false., ids, st)
-        if (.not. ft_is_ok(st)) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
-          return
-        end if
-        sp = ft_sampler_default()
-        call ft_rng_seed(rng, 42_int64)
-        call ft_generate_sampled_ref(model, kv, ws, ids, srv%max_tokens, sp, rng, gids, st, &
-                                     use_opt=srv%use_opt, use_par=srv%use_par, gen_stats=gstats)
-        deallocate (ids)
-        if (.not. ft_is_ok(st)) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
-          return
-        end if
-        call ft_tokenizer_detokenize(model%tok, gids, out_txt, st)
-        deallocate (gids)
-        if (.not. ft_is_ok(st)) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
-        else
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result(out_txt, .false.))
-        end if
-
-      case ("eval_probs")
-        if (.not. has_m_loaded) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: no model loaded in MCP server", .true.))
-          return
-        end if
-        call extract_json_str(s, "prompt", arg_prompt, fnd)
-        if (.not. fnd) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: missing prompt", .true.))
-          return
-        end if
-        call ft_kv_cache_reset(kv)
-        call ft_tokenizer_encode(model%tok, arg_prompt, model%tok%add_bos_default, .false., ids, st)
-        if (.not. ft_is_ok(st)) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
-          return
-        end if
-        call ft_prefill_ref(model, kv, ws, ids, st, use_opt=srv%use_opt, use_par=srv%use_par)
-        deallocate (ids)
-        if (.not. ft_is_ok(st)) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
-          return
-        end if
-        call ft_eval_probs(ws%logits, model%hp%n_vocab, 5, psum, st)
-        if (.not. ft_is_ok(st)) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
-          return
-        end if
-        out_txt = "H_bits=" // ft_json_real64(psum%entropy_bits) // &
-                  ", top1_prob=" // ft_json_real64(psum%top1_prob) // &
-                  ", top5_mass=" // ft_json_real64(psum%top5_mass)
-        reply = mcp_ok_envelope(id_raw, mcp_tool_result(out_txt, .false.))
-
-      case ("agent_run")
-        if (.not. has_m_loaded) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: no model loaded in MCP server", .true.))
-          return
-        end if
-        call extract_json_str(s, "goal", arg_goal, fnd)
-        if (.not. fnd) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: missing goal", .true.))
-          return
-        end if
-        call ft_context_init(ctx)
-        sp = ft_sampler_default()
-        call ft_rng_seed(rng, 42_int64)
-        call ft_agent_run(model, kv, ws, ctx, arg_goal, 4, srv%max_tokens, sp, rng, ares, st, &
-                          no_think=srv%no_think, use_opt=srv%use_opt, use_par=srv%use_par, &
-                          allow_files=srv%allow_files)
-        if (.not. ft_is_ok(st)) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
-        else
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result(ares%final_answer, .false.))
-        end if
-
-      case ("team_run")
-        if (.not. has_m_loaded) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: no model loaded in MCP server", .true.))
-          return
-        end if
-        call extract_json_str(s, "goal", arg_goal, fnd)
-        if (.not. fnd) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: missing goal", .true.))
-          return
-        end if
-        sp = ft_sampler_default()
-        call ft_rng_seed(rng, 42_int64)
-        call ft_team_run(model, kv, ws, arg_goal, 2, 3, srv%max_tokens, sp, rng, tres, st, &
-                         no_think=srv%no_think, use_opt=srv%use_opt, use_par=srv%use_par, &
-                          allow_files=srv%allow_files)
-        if (.not. ft_is_ok(st)) then
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result("error: " // st%message, .true.))
-        else
-          reply = mcp_ok_envelope(id_raw, mcp_tool_result( &
-            ft_team_format_json(model%hp%name, arg_goal, tres), .false.))
-        end if
-
-      case default
-        reply = mcp_err_envelope(id_raw, -32602, "Unknown tool: " // tname)
-      end select
+      if (use_arg_reg) then
+        call dispatch_mcp_tool_call(srv, registry, id_raw, s, tname, has_m_loaded, reply, model, kv, ws)
+      else if (srv%registry%initialized) then
+        call dispatch_mcp_tool_call(srv, srv%registry, id_raw, s, tname, has_m_loaded, reply, model, kv, ws)
+      else
+        call ft_tool_registry_init(default_reg)
+        call dispatch_mcp_tool_call(srv, default_reg, id_raw, s, tname, has_m_loaded, reply, model, kv, ws)
+      end if
 
     case default
       reply = mcp_err_envelope(id_raw, -32601, "Method not found: " // method)
@@ -543,11 +469,12 @@ contains
   end subroutine read_stdio_line
 
   !> Run the streaming stdio MCP JSON-RPC 2.0 loop until EOF on input_unit.
-  subroutine ft_mcp_serve_stdio(srv, model, kv, ws)
+  subroutine ft_mcp_serve_stdio(srv, model, kv, ws, registry)
     type(ft_mcp_server_t), intent(in) :: srv
     type(ft_model_t), intent(in), optional :: model
     type(ft_kv_cache_t), intent(inout), optional :: kv
     type(ft_workspace_t), intent(inout), optional :: ws
+    type(ft_tool_registry_t), intent(in), optional :: registry
     integer, parameter :: MCP_MAX_LINE_BYTES = 1048576
     character(len=:), allocatable :: line, reply
     logical :: has_reply, eof, too_long
@@ -561,9 +488,9 @@ contains
         cycle
       end if
       if (present(model) .and. present(kv) .and. present(ws)) then
-        call ft_mcp_handle_line(srv, line, reply, has_reply, model, kv, ws)
+        call ft_mcp_handle_line(srv, line, reply, has_reply, model, kv, ws, registry=registry)
       else
-        call ft_mcp_handle_line(srv, line, reply, has_reply)
+        call ft_mcp_handle_line(srv, line, reply, has_reply, registry=registry)
       end if
       if (has_reply) then
         write (output_unit, '(a)') reply

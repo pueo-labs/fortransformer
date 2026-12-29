@@ -96,15 +96,26 @@ module fortransformer
                         FT_RECEIPT_SAME_BITS, FT_RECEIPT_SAME_TOKENS, FT_RECEIPT_DIFFERENT
   use ft_speculative, only: ft_spec_stats_t, ft_generate_speculative, &
                             ft_generate_prompt_lookup
-  use ft_agent, only: FT_AGENT_MAX_MEM, FT_AGENT_MAX_STEPS, &
+  use ft_agent, only: FT_AGENT_MAX_MEM, FT_AGENT_MAX_STEPS, FT_AGENT_MAX_CALL_RETRIES, &
+                      FT_STOP_NONE, FT_STOP_ANSWERED, FT_STOP_STEP_LIMIT, &
+                      FT_STOP_MALFORMED_CALL, FT_STOP_TRUNCATED_CALL, FT_STOP_TOOL_ERROR, &
+                      FT_STOP_CONTEXT_FULL, FT_STOP_CANCELLED, &
+                      FT_TOOL_MAX_TOOLS, FT_TOOL_MAX_ARGS, FT_TOOL_MAX_ALIASES, &
+                      FT_TOOL_SCOPE_AGENT, FT_TOOL_SCOPE_MCP, FT_TOOL_SCOPE_BOTH, &
                       ft_mem_entry_t, ft_context_t, ft_tool_call_t, &
+                      ft_tool_arg_t, ft_tool_entry_t, ft_tool_registry_t, &
+                      ft_tool_handler_iface, ft_progress_iface, ft_step_reply_iface, &
                       ft_agent_step_t, ft_agent_result_t, &
                       ft_eval_case_t, ft_eval_suite_result_t, &
+                      ft_tool_arg, ft_tool_registry_init, ft_tool_register, &
+                      ft_tool_registry_find, ft_tool_registry_count, &
+                      ft_tools_mcp_list_json, ft_json_extract_object, &
+                      ft_agent_stop_name, ft_agent_format_json, &
                       ft_calc_eval, ft_context_init, ft_context_add_msg, &
                       ft_context_set_memory, ft_context_get_memory, &
                       ft_context_render_tokens, ft_context_meter, ft_cap_tool_output, &
                       ft_agent_default_system_prompt, ft_parse_tool_call, &
-                      ft_agent_exec_tool, ft_agent_run, ft_eval_run_suite, ft_progress_iface, &
+                      ft_agent_exec_tool, ft_agent_run, ft_eval_run_suite, &
                       ft_print_agent_report, ft_print_eval_suite_report
   use ft_decision, only: ft_decision_head_t, ft_decision_result_t, ft_decision_fit, &
                          ft_decision_predict, ft_decision_tokens
@@ -250,15 +261,26 @@ module fortransformer
             ft_project_hidden_to_logits, ft_prefill_ref, ft_prefill_features, &
             ft_generate_greedy_ref, ft_generate_sampled_ref, ft_print_token_trace
   public :: ft_spec_stats_t, ft_generate_speculative, ft_generate_prompt_lookup
-  public :: FT_AGENT_MAX_MEM, FT_AGENT_MAX_STEPS, &
+  public :: FT_AGENT_MAX_MEM, FT_AGENT_MAX_STEPS, FT_AGENT_MAX_CALL_RETRIES, &
+            FT_STOP_NONE, FT_STOP_ANSWERED, FT_STOP_STEP_LIMIT, &
+            FT_STOP_MALFORMED_CALL, FT_STOP_TRUNCATED_CALL, FT_STOP_TOOL_ERROR, &
+            FT_STOP_CONTEXT_FULL, FT_STOP_CANCELLED, &
+            FT_TOOL_MAX_TOOLS, FT_TOOL_MAX_ARGS, FT_TOOL_MAX_ALIASES, &
+            FT_TOOL_SCOPE_AGENT, FT_TOOL_SCOPE_MCP, FT_TOOL_SCOPE_BOTH, &
             ft_mem_entry_t, ft_context_t, ft_tool_call_t, &
+            ft_tool_arg_t, ft_tool_entry_t, ft_tool_registry_t, &
+            ft_tool_handler_iface, ft_progress_iface, ft_step_reply_iface, &
             ft_agent_step_t, ft_agent_result_t, &
             ft_eval_case_t, ft_eval_suite_result_t, &
+            ft_tool_arg, ft_tool_registry_init, ft_tool_register, &
+            ft_tool_registry_find, ft_tool_registry_count, &
+            ft_tools_mcp_list_json, ft_json_extract_object, &
+            ft_agent_stop_name, ft_agent_format_json, &
             ft_calc_eval, ft_context_init, ft_context_add_msg, &
             ft_context_set_memory, ft_context_get_memory, &
             ft_context_render_tokens, ft_context_meter, ft_cap_tool_output, &
             ft_agent_default_system_prompt, ft_parse_tool_call, &
-            ft_agent_exec_tool, ft_agent_run, ft_eval_run_suite, ft_progress_iface, &
+            ft_agent_exec_tool, ft_agent_run, ft_eval_run_suite, &
             ft_print_agent_report, ft_print_eval_suite_report
   public :: ft_decision_head_t, ft_decision_result_t, ft_decision_fit, ft_decision_predict, ft_decision_tokens
   public :: ft_choice_result_t, ft_json_fsm_t, ft_nml_fsm_t, &

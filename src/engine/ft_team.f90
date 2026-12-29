@@ -18,8 +18,9 @@ module ft_team
   use ft_chat, only: FT_CHAT_AUTO
   use ft_retrieval, only: ft_citations_valid, ft_evidence_instruction
   use ft_eval, only: ft_json_escape, ft_json_real64
-  use ft_agent, only: ft_context_t, ft_agent_result_t, ft_context_init, &
-                      ft_agent_default_system_prompt, ft_agent_run, ft_progress_iface
+  use ft_agent, only: FT_STOP_NONE, FT_STOP_ANSWERED, ft_context_t, ft_agent_result_t, &
+                      ft_tool_registry_t, ft_context_init, ft_agent_default_system_prompt, &
+                      ft_agent_run, ft_agent_stop_name, ft_progress_iface
   implicit none
   private
 
@@ -39,6 +40,7 @@ module ft_team
     character(len=:), allocatable :: value
     integer :: tool_calls = 0
     integer :: gen_tokens = 0
+    integer(int32) :: stop_reason = FT_STOP_NONE
   end type ft_bb_entry_t
 
   type :: ft_blackboard_t
@@ -49,6 +51,7 @@ module ft_team
   type :: ft_team_result_t
     integer :: n_rounds = 0
     logical :: verified = .false.
+    integer(int32) :: stop_reason = FT_STOP_NONE
     integer :: total_tool_calls = 0
     integer :: total_generated = 0
     integer :: total_prompts = 0
@@ -95,11 +98,12 @@ contains
     bb%n_entries = 0
   end subroutine ft_bb_init
 
-  subroutine ft_bb_post(bb, round, author, key, val, tool_calls, gen_tokens)
+  subroutine ft_bb_post(bb, round, author, key, val, tool_calls, gen_tokens, stop_reason)
     type(ft_blackboard_t), intent(inout) :: bb
     integer, intent(in) :: round
     character(len=*), intent(in) :: author, key, val
     integer, intent(in), optional :: tool_calls, gen_tokens
+    integer(int32), intent(in), optional :: stop_reason
     integer :: idx
 
     if (bb%n_entries >= FT_TEAM_MAX_POSTS) return
@@ -112,8 +116,10 @@ contains
     bb%entries(idx)%value = val
     bb%entries(idx)%tool_calls = 0
     bb%entries(idx)%gen_tokens = 0
+    bb%entries(idx)%stop_reason = FT_STOP_NONE
     if (present(tool_calls)) bb%entries(idx)%tool_calls = tool_calls
     if (present(gen_tokens)) bb%entries(idx)%gen_tokens = gen_tokens
+    if (present(stop_reason)) bb%entries(idx)%stop_reason = stop_reason
   end subroutine ft_bb_post
 
   subroutine ft_bb_get(bb, key, val, found)
@@ -153,7 +159,7 @@ contains
   !> Run the isolated-context Planner -> Executor -> Verifier/Critic bot team.
   subroutine ft_team_run(model, kv, ws, goal, max_rounds, max_steps_per_bot, max_step_tokens, &
                          sp, rng, res, status, chat_fmt, no_think, use_opt, use_par, deterministic, &
-                         allow_files, evidence, on_progress)
+                         allow_files, evidence, on_progress, registry)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
@@ -167,6 +173,7 @@ contains
     logical, intent(in), optional :: no_think, use_opt, use_par, deterministic, allow_files
     character(*), optional, intent(in) :: evidence
     procedure(ft_progress_iface), optional :: on_progress
+    type(ft_tool_registry_t), intent(in), optional :: registry
     logical :: grounded, files
     character(len=48) :: note
     character(:), allocatable :: task
@@ -202,6 +209,7 @@ contains
     n_lim = max(1, min(max_rounds, FT_TEAM_MAX_ROUNDS))
     res%n_rounds = 0
     res%verified = .false.
+    res%stop_reason = FT_STOP_NONE
     res%total_tool_calls = 0
     res%total_generated = 0
     res%elapsed_secs = 0.0_real64
@@ -228,7 +236,8 @@ contains
     res%total_generated = res%total_generated + ar_p%total_generated
     res%total_prompts = res%total_prompts + sum(ar_p%steps%prompt_tokens)
     plan_txt = ar_p%final_answer
-    call ft_bb_post(res%board, 0, "planner", "plan", plan_txt, 0, ar_p%total_generated)
+    call ft_bb_post(res%board, 0, "planner", "plan", plan_txt, 0, ar_p%total_generated, &
+                    stop_reason=ar_p%stop_reason)
 
     critique_txt = ""
     draft_txt = ""
@@ -237,7 +246,9 @@ contains
 
       ! Stage 2: Executor bot (fresh isolated context + full ReAct tools)
       if (grounded) then
-        call ft_context_init(ctx_e,ft_evidence_instruction())
+        call ft_context_init(ctx_e, ft_evidence_instruction())
+      else if (present(registry)) then
+        call ft_context_init(ctx_e, ft_agent_default_system_prompt(registry))
       else
         call ft_context_init(ctx_e, ft_agent_default_system_prompt())
       end if
@@ -250,11 +261,19 @@ contains
       end if
       write (note, '(a,i0)') ", round ", r
       if (present(on_progress)) call on_progress("executor" // trim(note))
-      call ft_agent_run(model, kv, ws, ctx_e, exec_prompt, max(2, max_steps_per_bot), &
-                        max_step_tokens, sp, rng, ar_e, status, chat_fmt=fmt_eff, &
-                        no_think=do_nt, use_opt=do_opt, use_par=do_par, deterministic=do_det, &
-                        allow_files=files, on_progress=on_progress)
+      if (present(registry)) then
+        call ft_agent_run(model, kv, ws, ctx_e, exec_prompt, max(2, max_steps_per_bot), &
+                          max_step_tokens, sp, rng, ar_e, status, chat_fmt=fmt_eff, &
+                          no_think=do_nt, use_opt=do_opt, use_par=do_par, deterministic=do_det, &
+                          allow_files=files, on_progress=on_progress, registry=registry)
+      else
+        call ft_agent_run(model, kv, ws, ctx_e, exec_prompt, max(2, max_steps_per_bot), &
+                          max_step_tokens, sp, rng, ar_e, status, chat_fmt=fmt_eff, &
+                          no_think=do_nt, use_opt=do_opt, use_par=do_par, deterministic=do_det, &
+                          allow_files=files, on_progress=on_progress)
+      end if
       if (.not. ft_is_ok(status)) return
+      res%stop_reason = ar_e%stop_reason
       res%total_tool_calls = res%total_tool_calls + ar_e%n_tool_calls
       res%total_generated = res%total_generated + ar_e%total_generated
       res%total_prompts = res%total_prompts + sum(ar_e%steps%prompt_tokens)
@@ -272,7 +291,8 @@ contains
         end do
       end if
       if (len(ev_txt) > 0) call ft_bb_post(res%board, r, "executor", "evidence", ev_txt, ar_e%n_tool_calls, 0)
-      call ft_bb_post(res%board, r, "executor", "draft", draft_txt, ar_e%n_tool_calls, ar_e%total_generated)
+      call ft_bb_post(res%board, r, "executor", "draft", draft_txt, ar_e%n_tool_calls, ar_e%total_generated, &
+                      stop_reason=ar_e%stop_reason)
 
       ! Stage 3: Verifier / Critic bot (fresh isolated context, audits draft vs goal + evidence)
       call ft_context_init(ctx_v, &
@@ -293,13 +313,17 @@ contains
       res%total_generated = res%total_generated + ar_v%total_generated
       res%total_prompts = res%total_prompts + sum(ar_v%steps%prompt_tokens)
       critique_txt = ar_v%final_answer
-      call ft_bb_post(res%board, r, "verifier", "verdict", critique_txt, 0, ar_v%total_generated)
+      call ft_bb_post(res%board, r, "verifier", "verdict", critique_txt, 0, ar_v%total_generated, &
+                      stop_reason=ar_v%stop_reason)
 
-      complete = len_trim(draft_txt) > 0 .and. ar_e%n_steps > 0 .and. ar_e%n_tool_calls == ar_e%n_tool_ok
+      complete = (ar_e%stop_reason == FT_STOP_ANSWERED) .and. len_trim(draft_txt) > 0 .and. &
+                 ar_e%n_steps > 0 .and. ar_e%n_tool_calls == ar_e%n_tool_ok
       if (complete) complete = .not. ar_e%steps(ar_e%n_steps)%called_tool
       if (.not. complete) then
-        critique_txt = "REVISE: finish with a nonempty answer and resolve any failed tools."
-        call ft_bb_post(res%board,r,"team","completion_check",critique_txt)
+        critique_txt = "REVISE: executor stopped with " // ft_agent_stop_name(ar_e%stop_reason) // &
+                       "; finish with a nonempty answer and resolve any failed tools."
+        call ft_bb_post(res%board, r, "team", "completion_check", critique_txt, &
+                        stop_reason=ar_e%stop_reason)
       end if
       if (grounded) then
         if (.not. ft_citations_valid(draft_txt,evidence)) then
@@ -349,6 +373,7 @@ contains
           '","rounds":' // trim(s_r) // &
           ',"verified":' // trim(v_b) // &
           ',"verdict":"' // ft_json_escape(res%verdict) // &
+          '","stop_reason":"' // ft_agent_stop_name(res%stop_reason) // &
           '","tool_calls":' // trim(s_tc) // &
           ',"generated_tokens":' // trim(s_gt) // &
           ',"blackboard_entries":' // trim(s_bb) // &
@@ -368,14 +393,22 @@ contains
     write (u, '(a)') "FORTRANSFORMER MULTI-AGENT BOT TEAM TRACE (BLACKBOARD + VERIFIER)"
     write (u, '(a)') repeat("=", 78)
     write (u, '(a,a)') "  model          ", trim(model_name)
-    write (u, '(a,i0,a,a,a,i0,a,i0,a,f6.2,a)') "  summary        rounds=", res%n_rounds, &
-      "  verdict=", trim(res%verdict), "  tools=", res%total_tool_calls, &
-      "  gen_tok=", res%total_generated, "  elapsed=", res%elapsed_secs, " s"
+    write (u, '(a,i0,a,a,a,a,a,i0,a,i0,a,f6.2,a)') "  summary        rounds=", res%n_rounds, &
+      "  verdict=", trim(res%verdict), "  stop=", ft_agent_stop_name(res%stop_reason), &
+      "  tools=", res%total_tool_calls, "  gen_tok=", res%total_generated, &
+      "  elapsed=", res%elapsed_secs, " s"
     write (u, '(a)') repeat("-", 78)
     do i = 1, res%board%n_entries
-      write (u, '(a,i0,a,i0,1x,a,a,a,a)') "  [#", res%board%entries(i)%seq, &
-        " R", res%board%entries(i)%round, res%board%entries(i)%author, "/", &
-        ft_terminal_text(res%board%entries(i)%key), "]"
+      if (res%board%entries(i)%stop_reason /= FT_STOP_NONE) then
+        write (u, '(a,i0,a,i0,1x,a,a,a,a,a,a)') "  [#", res%board%entries(i)%seq, &
+          " R", res%board%entries(i)%round, res%board%entries(i)%author, "/", &
+          ft_terminal_text(res%board%entries(i)%key), " stop=", &
+          ft_agent_stop_name(res%board%entries(i)%stop_reason), "]"
+      else
+        write (u, '(a,i0,a,i0,1x,a,a,a,a)') "  [#", res%board%entries(i)%seq, &
+          " R", res%board%entries(i)%round, res%board%entries(i)%author, "/", &
+          ft_terminal_text(res%board%entries(i)%key), "]"
+      end if
       write (u, '(a,a)') "    ", ft_terminal_text(trim(res%board%entries(i)%value))
     end do
     write (u, '(a)') repeat("=", 78)
@@ -397,6 +430,7 @@ contains
     if (ios == 0) write (u, '(a,a)', iostat=ios) "- **Model:** ", trim(model_name)
     if (ios == 0) write (u, '(a,i0)', iostat=ios) "- **Rounds:** ", res%n_rounds
     if (ios == 0) write (u, '(a,a)', iostat=ios) "- **Verdict:** ", trim(res%verdict)
+    if (ios == 0) write (u, '(a,a)', iostat=ios) "- **Stop reason:** ", ft_agent_stop_name(res%stop_reason)
     if (ios == 0) write (u, '(a,i0)', iostat=ios) "- **Tool calls:** ", res%total_tool_calls
     if (ios == 0) write (u, '(a,i0)', iostat=ios) "- **Generated tokens:** ", res%total_generated
     if (ios == 0) write (u, '(a,a,a)', iostat=ios) "- **Elapsed:** ", ft_json_real64(res%elapsed_secs), " s"
@@ -404,9 +438,15 @@ contains
     if (ios == 0) write (u, '(a)', iostat=ios) "## Blackboard Audit Log"
     do i = 1, res%board%n_entries
       if (ios == 0) write (u, '(a)', iostat=ios) ""
-      if (ios == 0) write (u, '(a,i0,a,i0,1x,a,a,a)', iostat=ios) "### Entry #", res%board%entries(i)%seq, &
-        " (Round ", res%board%entries(i)%round, res%board%entries(i)%author, "/", &
-        res%board%entries(i)%key // ")"
+      if (res%board%entries(i)%stop_reason /= FT_STOP_NONE) then
+        if (ios == 0) write (u, '(a,i0,a,i0,1x,a,a,a,a,a)', iostat=ios) "### Entry #", res%board%entries(i)%seq, &
+          " (Round ", res%board%entries(i)%round, res%board%entries(i)%author, "/", &
+          res%board%entries(i)%key, ", stop: ", ft_agent_stop_name(res%board%entries(i)%stop_reason) // ")"
+      else
+        if (ios == 0) write (u, '(a,i0,a,i0,1x,a,a,a)', iostat=ios) "### Entry #", res%board%entries(i)%seq, &
+          " (Round ", res%board%entries(i)%round, res%board%entries(i)%author, "/", &
+          res%board%entries(i)%key // ")"
+      end if
       if (ios == 0) write (u, '(a)', iostat=ios) ft_terminal_text(trim(res%board%entries(i)%value))
     end do
     close (u, iostat=close_ios)

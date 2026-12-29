@@ -189,7 +189,8 @@ contains
     call assert_true(ft_is_ok(st), "end-to-end bot team run succeeded")
     call assert_true(tres%n_rounds == 1 .and. tres%board%n_entries >= 4, "team populated blackboard")
     js = ft_team_format_json(model%hp%name, "Compute 2+2", tres)
-    call assert_true(index(js, '"rounds":1') > 0 .and. index(js, '"verdict":') > 0, "team JSON valid")
+    call assert_true(index(js, '"rounds":1') > 0 .and. index(js, '"verdict":') > 0 .and. &
+                     index(js, '"stop_reason":"answered"') > 0, "team JSON valid with stop_reason")
     call ft_team_save_trace_md(mdpath, model%hp%name, tres, st)
     call assert_true(ft_is_ok(st), "save team Markdown trace")
     call ft_team_save_trace_md(mdpath, "different", tres, st)

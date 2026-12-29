@@ -8,7 +8,8 @@ module ft_agent
   use, intrinsic :: ieee_exceptions, only: ieee_get_flag, ieee_set_flag, ieee_all
   use ft_kinds, only: int32, int64, real32, real64
   use ft_status, only: ft_status_t, ft_status_ok, ft_status_err, ft_is_ok, &
-                       FT_ERR_INVALID_ARG, FT_ERR_FORMAT, FT_ERR_LIMIT, FT_ERR_IO
+                       FT_ERR_INVALID_ARG, FT_ERR_FORMAT, FT_ERR_LIMIT, FT_ERR_IO, &
+                       FT_ERR_CANCELLED
   use ft_utf8, only: ft_terminal_text
   use ft_gguf, only: ft_gguf_info_t, ft_gguf_inspect, ft_gguf_free, ft_gguf_get_string
   use ft_sha256, only: ft_sha256_file
@@ -21,18 +22,30 @@ module ft_agent
   use ft_rng, only: ft_rng_t
   use ft_sampler, only: ft_sampler_params_t
   use ft_forward, only: ft_gen_stats_t, ft_token_cb_iface, ft_generate_sampled_ref
-  use ft_eval, only: ft_json_escape, ft_json_extract_string
+  use ft_eval, only: ft_json_escape, ft_json_real64, ft_json_extract_string
   implicit none
   private
 
-  public :: FT_AGENT_MAX_MEM, FT_AGENT_MAX_STEPS, path_is_safe_relative, path_is_hidden
+  public :: FT_AGENT_MAX_MEM, FT_AGENT_MAX_STEPS, FT_AGENT_MAX_CALL_RETRIES, &
+            path_is_safe_relative, path_is_hidden
+  public :: FT_STOP_NONE, FT_STOP_ANSWERED, FT_STOP_STEP_LIMIT, &
+            FT_STOP_MALFORMED_CALL, FT_STOP_TRUNCATED_CALL, FT_STOP_TOOL_ERROR, &
+            FT_STOP_CONTEXT_FULL, FT_STOP_CANCELLED
+  public :: FT_TOOL_MAX_TOOLS, FT_TOOL_MAX_ARGS, FT_TOOL_MAX_ALIASES, &
+            FT_TOOL_SCOPE_AGENT, FT_TOOL_SCOPE_MCP, FT_TOOL_SCOPE_BOTH
   public :: ft_mem_entry_t, ft_context_t, ft_tool_call_t, ft_agent_step_t, &
             ft_agent_result_t, ft_eval_case_t, ft_eval_suite_result_t
+  public :: ft_tool_arg_t, ft_tool_entry_t, ft_tool_registry_t
+  public :: ft_tool_handler_iface, ft_progress_iface, ft_step_reply_iface
+  public :: ft_tool_arg, ft_tool_registry_init, ft_tool_register, &
+            ft_tool_registry_find, ft_tool_registry_count, ft_tools_mcp_list_json, &
+            ft_json_extract_object
+  public :: ft_agent_stop_name, ft_agent_format_json
   public :: ft_calc_eval, ft_context_init, ft_context_add_msg, &
             ft_context_set_memory, ft_context_get_memory, &
             ft_context_render_tokens, ft_context_meter, ft_cap_tool_output, &
             ft_agent_default_system_prompt, ft_parse_tool_call, &
-            ft_agent_exec_tool, ft_agent_run, ft_eval_run_suite, ft_progress_iface, &
+            ft_agent_exec_tool, ft_agent_run, ft_eval_run_suite, &
             ft_print_agent_report, ft_print_eval_suite_report
 
   !> Called with one short line at each step of an agent or team.
@@ -43,11 +56,40 @@ module ft_agent
     end subroutine ft_progress_iface
   end interface
 
-  integer, parameter :: FT_AGENT_MAX_MEM   = 32
-  integer, parameter :: FT_AGENT_MAX_STEPS = 16
+  !> Execute a registered tool against its JSON arguments object.
+  abstract interface
+    subroutine ft_tool_handler_iface(args_json, output, ok)
+      implicit none
+      character(len=*), intent(in) :: args_json
+      character(len=:), allocatable, intent(out) :: output
+      logical, intent(out) :: ok
+    end subroutine ft_tool_handler_iface
+  end interface
+
+  integer, parameter :: FT_AGENT_MAX_MEM          = 32
+  integer, parameter :: FT_AGENT_MAX_STEPS        = 16
+  integer, parameter :: FT_AGENT_MAX_CALL_RETRIES = 2
   real(real64), parameter :: LOG_HUGE = log(huge(1.0_real64))
-  integer, parameter :: CALC_MAX_DEPTH     = 32
+  integer, parameter :: CALC_MAX_DEPTH            = 32
   integer(int64), parameter :: MAX_READ_TOOL_BYTES = 2048_int64
+
+  !> Typed stop reasons for ft_agent_run.
+  integer(int32), parameter :: FT_STOP_NONE           = 0_int32
+  integer(int32), parameter :: FT_STOP_ANSWERED       = 1_int32
+  integer(int32), parameter :: FT_STOP_STEP_LIMIT     = 2_int32
+  integer(int32), parameter :: FT_STOP_MALFORMED_CALL = 3_int32
+  integer(int32), parameter :: FT_STOP_TRUNCATED_CALL = 4_int32
+  integer(int32), parameter :: FT_STOP_TOOL_ERROR     = 5_int32
+  integer(int32), parameter :: FT_STOP_CONTEXT_FULL   = 6_int32
+  integer(int32), parameter :: FT_STOP_CANCELLED      = 7_int32
+
+  !> Unified tool registry limits and scope bitmask flags.
+  integer, parameter :: FT_TOOL_MAX_TOOLS   = 64
+  integer, parameter :: FT_TOOL_MAX_ARGS    = 8
+  integer, parameter :: FT_TOOL_MAX_ALIASES = 4
+  integer(int32), parameter :: FT_TOOL_SCOPE_AGENT = 1_int32
+  integer(int32), parameter :: FT_TOOL_SCOPE_MCP   = 2_int32
+  integer(int32), parameter :: FT_TOOL_SCOPE_BOTH  = 3_int32
 
   type :: ft_mem_entry_t
     character(len=:), allocatable :: key
@@ -72,6 +114,10 @@ module ft_agent
 
   type :: ft_tool_call_t
     logical :: valid = .false.
+    logical :: has_tag = .false.
+    logical :: truncated = .false.
+    logical :: malformed = .false.
+    character(len=:), allocatable :: error_msg
     character(len=:), allocatable :: name
     character(len=:), allocatable :: arg_expr
     character(len=:), allocatable :: arg_path
@@ -81,10 +127,69 @@ module ft_agent
     character(len=:), allocatable :: raw_json
   end type ft_tool_call_t
 
+  !> Internal context-aware handler interface for session-bound built-in agent tools.
+  abstract interface
+    subroutine ft_agent_tool_handler_iface(call_in, ctx, tok, output, ok)
+      import :: ft_tool_call_t, ft_context_t, ft_tokenizer_t
+      implicit none
+      type(ft_tool_call_t), intent(in) :: call_in
+      type(ft_context_t), intent(inout) :: ctx
+      type(ft_tokenizer_t), intent(in) :: tok
+      character(len=:), allocatable, intent(out) :: output
+      logical, intent(out) :: ok
+    end subroutine ft_agent_tool_handler_iface
+  end interface
+
+  !> Optional step-level reply provider for deterministic harness testing or replay.
+  abstract interface
+    subroutine ft_step_reply_iface(step, ctx, reply_text, gstats, status)
+      import :: ft_context_t, ft_gen_stats_t, ft_status_t
+      implicit none
+      integer, intent(in) :: step
+      type(ft_context_t), intent(in) :: ctx
+      character(len=:), allocatable, intent(out) :: reply_text
+      type(ft_gen_stats_t), intent(out) :: gstats
+      type(ft_status_t), intent(out) :: status
+    end subroutine ft_step_reply_iface
+  end interface
+
+  !> One argument descriptor in a registered tool's input schema.
+  type :: ft_tool_arg_t
+    character(len=:), allocatable :: name
+    character(len=:), allocatable :: json_type
+    character(len=:), allocatable :: description
+    logical :: required = .true.
+  end type ft_tool_arg_t
+
+  !> One registered tool shared by ft_agent and ft_mcp.
+  type :: ft_tool_entry_t
+    character(len=:), allocatable :: name
+    character(len=:), allocatable :: description
+    character(len=:), allocatable :: prompt_example
+    integer(int32) :: scope = FT_TOOL_SCOPE_BOTH
+    logical :: requires_files = .false.
+    logical :: requires_model = .false.
+    integer :: n_args = 0
+    type(ft_tool_arg_t) :: args(FT_TOOL_MAX_ARGS)
+    integer :: n_aliases = 0
+    character(len=32) :: aliases(FT_TOOL_MAX_ALIASES) = ""
+    procedure(ft_tool_handler_iface), pointer, nopass :: handler => null()
+    procedure(ft_agent_tool_handler_iface), pointer, nopass :: agent_handler => null()
+  end type ft_tool_entry_t
+
+  !> Ordered tool registry shared across agent prompts, agent dispatch, and MCP.
+  type :: ft_tool_registry_t
+    logical :: initialized = .false.
+    integer :: n_tools = 0
+    type(ft_tool_entry_t) :: tools(FT_TOOL_MAX_TOOLS)
+  end type ft_tool_registry_t
+
   type :: ft_agent_step_t
     integer :: step_num = 0
     logical :: called_tool = .false.
     logical :: tool_ok = .false.
+    logical :: malformed_call = .false.
+    logical :: truncated_call = .false.
     character(len=:), allocatable :: model_text
     character(len=:), allocatable :: tool_name
     character(len=:), allocatable :: tool_output
@@ -94,9 +199,12 @@ module ft_agent
   end type ft_agent_step_t
 
   type :: ft_agent_result_t
+    integer(int32) :: stop_reason = FT_STOP_NONE
     integer :: n_steps = 0
     integer :: n_tool_calls = 0
     integer :: n_tool_ok = 0
+    integer :: n_malformed_calls = 0
+    integer :: n_truncated_calls = 0
     integer :: total_generated = 0
     integer :: total_cached = 0
     integer :: final_ctx_tokens = 0
@@ -122,6 +230,7 @@ module ft_agent
     real(real64) :: total_secs = 0.0_real64
     logical, allocatable :: passed(:)
     integer, allocatable :: tool_calls(:)
+    integer(int32), allocatable :: stop_reasons(:)
     real(real64), allocatable :: secs(:)
   end type ft_eval_suite_result_t
 
@@ -448,6 +557,38 @@ contains
     end do
   end function to_lower_ascii
 
+  !> Strip leading and trailing ASCII spaces via index scan (portable across nvfortran).
+  pure function trim_spaces(s) result(out)
+    character(len=*), intent(in) :: s
+    character(len=:), allocatable :: out
+    integer :: i0, i1
+
+    i1 = len_trim(s)
+    if (i1 == 0) then
+      out = ""
+      return
+    end if
+    i0 = 1
+    do while (i0 <= i1)
+      if (s(i0:i0) /= " ") exit
+      i0 = i0 + 1
+    end do
+    if (i0 > i1) then
+      out = ""
+    else
+      out = s(i0:i1)
+    end if
+  end function trim_spaces
+
+  pure function trim_lower_spaces(s) result(out)
+    character(len=*), intent(in) :: s
+    character(len=:), allocatable :: out
+    character(len=:), allocatable :: trimmed
+
+    trimmed = trim_spaces(s)
+    out = to_lower_ascii(trimmed)
+  end function trim_lower_spaces
+
   recursive subroutine parse_primary(s, pos, depth, val, st)
     character(len=*), intent(in) :: s
     integer, intent(inout) :: pos
@@ -612,11 +753,152 @@ contains
   end subroutine parse_primary
 
   !===========================================================================
-  ! 2. Pure-Fortran Agentic Context Manager & Budget Compaction
+  ! 2. Pure-Fortran Agentic Context Manager, Stop Reasons & Tool Prompt
   !===========================================================================
 
-  pure function ft_agent_default_system_prompt() result(s)
-    character(len=:), allocatable :: s
+  !> Return the canonical lowercase name of an agent stop reason.
+  pure function ft_agent_stop_name(reason) result(name)
+    integer(int32), intent(in) :: reason
+    character(len=:), allocatable :: name
+
+    select case (reason)
+    case (FT_STOP_ANSWERED)
+      name = "answered"
+    case (FT_STOP_STEP_LIMIT)
+      name = "step_limit"
+    case (FT_STOP_MALFORMED_CALL)
+      name = "malformed_call"
+    case (FT_STOP_TRUNCATED_CALL)
+      name = "truncated_call"
+    case (FT_STOP_TOOL_ERROR)
+      name = "tool_error"
+    case (FT_STOP_CONTEXT_FULL)
+      name = "context_full"
+    case (FT_STOP_CANCELLED)
+      name = "cancelled"
+    case default
+      name = "none"
+    end select
+  end function ft_agent_stop_name
+
+  !> Format an ft_agent_result_t as an RFC 8259 JSON object for CLI and hosts.
+  pure function ft_agent_format_json(model_name, goal, res) result(out)
+    character(len=*), intent(in) :: model_name, goal
+    type(ft_agent_result_t), intent(in) :: res
+    character(len=:), allocatable :: out, ans_s
+    character(len=20) :: s_st, s_tc, s_to, s_mc, s_tr, s_gt, s_ct
+
+    write (s_st, '(i0)') res%n_steps
+    write (s_tc, '(i0)') res%n_tool_calls
+    write (s_to, '(i0)') res%n_tool_ok
+    write (s_mc, '(i0)') res%n_malformed_calls
+    write (s_tr, '(i0)') res%n_truncated_calls
+    write (s_gt, '(i0)') res%total_generated
+    write (s_ct, '(i0)') res%total_cached
+    ans_s = ""
+    if (allocated(res%final_answer)) ans_s = res%final_answer
+
+    out = '{"model":"' // ft_json_escape(model_name) // &
+          '","goal":"' // ft_json_escape(goal) // &
+          '","stop_reason":"' // ft_agent_stop_name(res%stop_reason) // &
+          '","steps":' // trim(s_st) // &
+          ',"tool_calls":' // trim(s_tc) // &
+          ',"tool_ok":' // trim(s_to) // &
+          ',"malformed_calls":' // trim(s_mc) // &
+          ',"truncated_calls":' // trim(s_tr) // &
+          ',"generated_tokens":' // trim(s_gt) // &
+          ',"cached_tokens":' // trim(s_ct) // &
+          ',"elapsed_secs":' // ft_json_real64(res%elapsed_secs) // &
+          ',"final_answer":"' // ft_json_escape(ans_s) // '"}'
+  end function ft_agent_format_json
+
+  !> Construct a tool argument descriptor with sensible defaults.
+  pure function ft_tool_arg(name, json_type, description, required) result(arg)
+    character(len=*), intent(in) :: name
+    character(len=*), intent(in), optional :: json_type, description
+    logical, intent(in), optional :: required
+    type(ft_tool_arg_t) :: arg
+
+    arg%name = trim_spaces(name)
+    if (present(json_type)) then
+      if (len_trim(json_type) > 0) then
+        arg%json_type = trim_lower_spaces(json_type)
+      else
+        arg%json_type = "string"
+      end if
+    else
+      arg%json_type = "string"
+    end if
+    if (present(description)) then
+      arg%description = trim(description)
+    else
+      arg%description = ""
+    end if
+    arg%required = .true.
+    if (present(required)) arg%required = required
+  end function ft_tool_arg
+
+  !> Render the deterministic system prompt tool list. When registry is supplied
+  !> and initialized, lists all agent-scoped tools in registration order; when
+  !> omitted, renders the exact built-in agent tool prompt.
+  pure function ft_agent_default_system_prompt(registry) result(s)
+    type(ft_tool_registry_t), intent(in), optional :: registry
+    character(len=:), allocatable :: s, arg_list, hint_s
+    character(len=16) :: idx_buf
+    integer :: i, j, k
+
+    if (present(registry)) then
+      if (registry%initialized) then
+        s = "You are a precise scientific assistant running inside a 100% Fortran 2018 harness. " // &
+            "You have access to exact local tools. To call a tool, output ONLY:" // new_line('a') // &
+            "<tool_call>{""name"":""TOOL_NAME"",""arguments"":{...}}</tool_call>" // new_line('a') // &
+            "Available tools:" // new_line('a')
+        k = 0
+        do i = 1, registry%n_tools
+          if (iand(registry%tools(i)%scope, FT_TOOL_SCOPE_AGENT) == 0_int32) cycle
+          k = k + 1
+          write (idx_buf, '(i0)') k
+          hint_s = ""
+          if (allocated(registry%tools(i)%prompt_example)) then
+            if (len_trim(registry%tools(i)%prompt_example) > 0) then
+              hint_s = trim(registry%tools(i)%prompt_example)
+            end if
+          end if
+          if (len(hint_s) == 0) then
+            arg_list = "{"
+            do j = 1, registry%tools(i)%n_args
+              if (j > 1) arg_list = arg_list // ","
+              arg_list = arg_list // '"' // ft_json_escape(registry%tools(i)%args(j)%name) // '":"'
+              if (allocated(registry%tools(i)%args(j)%description)) then
+                if (len_trim(registry%tools(i)%args(j)%description) > 0) then
+                  arg_list = arg_list // ft_json_escape(registry%tools(i)%args(j)%description)
+                else
+                  arg_list = arg_list // ft_json_escape(registry%tools(i)%args(j)%json_type)
+                end if
+              else
+                arg_list = arg_list // ft_json_escape(registry%tools(i)%args(j)%json_type)
+              end if
+              arg_list = arg_list // '"'
+            end do
+            arg_list = arg_list // "}"
+            if (allocated(registry%tools(i)%description)) then
+              if (len_trim(registry%tools(i)%description) > 0) then
+                hint_s = arg_list // " (" // trim(registry%tools(i)%description) // ")"
+              else
+                hint_s = arg_list
+              end if
+            else
+              hint_s = arg_list
+            end if
+          end if
+          s = s // trim(idx_buf) // ". " // trim(registry%tools(i)%name) // ": " // &
+              hint_s // new_line('a')
+        end do
+        s = s // "Use calculator/integrate/solve/fft/units for exact math. After receiving <tool_response>, " // &
+            "give a clear, concise final answer without further tool calls."
+        return
+      end if
+    end if
 
     s = "You are a precise scientific assistant running inside a 100% Fortran 2018 harness. " // &
         "You have access to exact local tools. To call a tool, output ONLY:" // new_line('a') // &
@@ -636,12 +918,15 @@ contains
         "give a clear, concise final answer without further tool calls."
   end function ft_agent_default_system_prompt
 
-  subroutine ft_context_init(ctx, system_prompt)
+  subroutine ft_context_init(ctx, system_prompt, registry)
     type(ft_context_t), intent(out) :: ctx
     character(len=*), intent(in), optional :: system_prompt
+    type(ft_tool_registry_t), intent(in), optional :: registry
 
     if (present(system_prompt)) then
       ctx%system_prompt = system_prompt
+    else if (present(registry)) then
+      ctx%system_prompt = ft_agent_default_system_prompt(registry)
     else
       ctx%system_prompt = ft_agent_default_system_prompt()
     end if
@@ -826,30 +1111,201 @@ contains
   end subroutine ft_context_render_tokens
 
   !===========================================================================
-  ! 3. Pure-Fortran JSON Tool-Call Parser & Sandboxed Tool Execution
+  ! 3. Pure-Fortran JSON Tool-Call Parser, Unified Registry & Sandboxed Tools
   !===========================================================================
 
   !> Extract a JSON string field value for key "field_name" via the O(N)
   !> string-aware JSON scanner (immune to key smuggling inside string values).
-  pure subroutine extract_json_field(json_str, field_name, val, found)
+  pure subroutine extract_json_field(json_str, field_name, val, found, target_depth)
     character(len=*), intent(in) :: json_str, field_name
     character(len=:), allocatable, intent(out) :: val
     logical, intent(out) :: found
-    call ft_json_extract_string(json_str, field_name, val, found)
+    integer, intent(in), optional :: target_depth
+    if (present(target_depth)) then
+      call ft_json_extract_string(json_str, field_name, val, found, target_depth=target_depth)
+    else
+      call ft_json_extract_string(json_str, field_name, val, found)
+    end if
   end subroutine extract_json_field
+
+  !> Return true if s is a syntactically balanced JSON object ({...}) with
+  !> no unclosed strings, unbalanced braces/brackets, or trailing non-whitespace.
+  pure logical function is_balanced_json_object(s) result(ok)
+    character(len=*), intent(in) :: s
+    integer :: n, i, obj_d, arr_d
+    logical :: in_str, esc, closed_root
+    character(len=1) :: c
+
+    ok = .false.
+    n = len(s)
+    if (n < 2) return
+    if (s(1:1) /= '{' .or. s(n:n) /= '}') return
+
+    obj_d = 0
+    arr_d = 0
+    in_str = .false.
+    esc = .false.
+    closed_root = .false.
+
+    do i = 1, n
+      c = s(i:i)
+      if (in_str) then
+        if (esc) then
+          esc = .false.
+        else if (c == '\') then
+          esc = .true.
+        else if (c == '"') then
+          in_str = .false.
+        end if
+      else
+        if (closed_root) then
+          if (c /= ' ' .and. c /= achar(9) .and. c /= achar(10) .and. c /= achar(13)) return
+          cycle
+        end if
+        select case (c)
+        case ('"')
+          in_str = .true.
+        case ('{')
+          obj_d = obj_d + 1
+        case ('}')
+          obj_d = obj_d - 1
+          if (obj_d < 0) return
+          if (obj_d == 0) then
+            if (arr_d /= 0) return
+            closed_root = .true.
+          end if
+        case ('[')
+          arr_d = arr_d + 1
+        case (']')
+          arr_d = arr_d - 1
+          if (arr_d < 0) return
+        end select
+      end if
+    end do
+
+    ok = (.not. in_str) .and. (obj_d == 0) .and. (arr_d == 0) .and. closed_root
+  end function is_balanced_json_object
+
+  !> Extract a JSON object value ({...}) for key "field_name" at optional nesting depth.
+  pure subroutine ft_json_extract_object(js, key, obj_json, found, target_depth)
+    character(len=*), intent(in) :: js, key
+    character(len=:), allocatable, intent(out) :: obj_json
+    logical, intent(out) :: found
+    integer, intent(in), optional :: target_depth
+    integer :: n, i, j, k, depth, obj_d, arr_d, key_start, key_end
+    logical :: in_str, esc, depth_ok
+    character(len=1) :: c
+
+    found = .false.
+    obj_json = ""
+    n = len(js)
+    depth = 0
+    i = 1
+    do while (i <= n)
+      c = js(i:i)
+      if (c == '{' .or. c == '[') then
+        depth = depth + 1
+        i = i + 1
+      else if (c == '}' .or. c == ']') then
+        depth = max(0, depth - 1)
+        i = i + 1
+      else if (c == '"') then
+        key_start = i + 1
+        j = i + 1
+        esc = .false.
+        do while (j <= n)
+          if (esc) then
+            esc = .false.
+          else if (js(j:j) == '\') then
+            esc = .true.
+          else if (js(j:j) == '"') then
+            exit
+          end if
+          j = j + 1
+        end do
+        if (j > n) return
+        key_end = j - 1
+        k = j + 1
+        call skip_ws(js, k)
+        if (k <= n) then
+          if (js(k:k) == ':') then
+            depth_ok = (depth >= 1)
+            if (present(target_depth)) depth_ok = (depth == target_depth)
+            if (depth_ok .and. key_end - key_start + 1 == len_trim(key)) then
+              if (js(key_start:key_end) == trim(key)) then
+                k = k + 1
+                call skip_ws(js, k)
+                if (k <= n) then
+                  if (js(k:k) == '{') then
+                    obj_d = 0
+                    arr_d = 0
+                    in_str = .false.
+                    esc = .false.
+                    j = k
+                    do while (j <= n)
+                      c = js(j:j)
+                      if (in_str) then
+                        if (esc) then
+                          esc = .false.
+                        else if (c == '\') then
+                          esc = .true.
+                        else if (c == '"') then
+                          in_str = .false.
+                        end if
+                      else
+                        select case (c)
+                        case ('"')
+                          in_str = .true.
+                        case ('{')
+                          obj_d = obj_d + 1
+                        case ('}')
+                          obj_d = obj_d - 1
+                          if (obj_d == 0 .and. arr_d == 0) then
+                            obj_json = js(k:j)
+                            found = .true.
+                            return
+                          end if
+                        case ('[')
+                          arr_d = arr_d + 1
+                        case (']')
+                          arr_d = arr_d - 1
+                        end select
+                      end if
+                      j = j + 1
+                    end do
+                    return
+                  end if
+                end if
+              end if
+            end if
+          end if
+        end if
+        i = j + 1
+      else
+        i = i + 1
+      end if
+    end do
+  end subroutine ft_json_extract_object
 
   !> Parse <tool_call>{...}</tool_call> from assistant text. A call inside a
   !> <think> block is a thought and is passed over.
+  !> Sets has_tag when <tool_call> appears outside <think>, truncated when the
+  !> closing </tool_call> tag is missing, and malformed when the closed body is
+  !> not a valid JSON object with a non-empty "name" field.
   pure subroutine ft_parse_tool_call(text, call_out, found)
     character(len=*), intent(in) :: text
     type(ft_tool_call_t), intent(out) :: call_out
     logical, intent(out) :: found
     integer :: p_open, p_close
-    character(len=:), allocatable :: body, tmp
-    logical :: ok_f
+    character(len=:), allocatable :: body, tmp, args_src
+    logical :: ok_f, has_args_obj
 
     found = .false.
     call_out%valid = .false.
+    call_out%has_tag = .false.
+    call_out%truncated = .false.
+    call_out%malformed = .false.
+    call_out%error_msg = ""
     call_out%name = ""
     call_out%arg_expr = ""
     call_out%arg_path = ""
@@ -860,29 +1316,72 @@ contains
 
     call ft_chat_find_call(text, p_open, p_close)
     if (p_open == 0) return
-    if (p_close == 0) p_close = len_trim(text)
-    if (p_close < p_open) return
+    call_out%has_tag = .true.
 
-    body = trim(adjustl(text(p_open:p_close)))
+    if (p_close == 0) then
+      call_out%truncated = .true.
+      call_out%error_msg = "truncated tool call: missing closing </tool_call> tag"
+      p_close = len_trim(text)
+      if (p_close < p_open) return
+      body = trim_spaces(text(p_open:p_close))
+      call_out%raw_json = body
+      call extract_json_field(body, "name", tmp, ok_f, target_depth=1)
+      if (.not. ok_f .or. len_trim(tmp) == 0) return
+      call_out%name = to_lower_ascii(trim(tmp))
+      call extract_json_field(body, "expr", tmp, ok_f)
+      if (.not. ok_f) call extract_json_field(body, "expression", tmp, ok_f)
+      if (ok_f) call_out%arg_expr = tmp
+      call extract_json_field(body, "path", tmp, ok_f)
+      if (ok_f) call_out%arg_path = tmp
+      call extract_json_field(body, "text", tmp, ok_f)
+      if (ok_f) call_out%arg_text = tmp
+      call extract_json_field(body, "key", tmp, ok_f)
+      if (ok_f) call_out%arg_key = tmp
+      call extract_json_field(body, "value", tmp, ok_f)
+      if (ok_f) call_out%arg_value = tmp
+      found = .true.
+      return
+    end if
+
+    if (p_close < p_open) then
+      call_out%malformed = .true.
+      call_out%error_msg = "malformed tool call: empty body"
+      return
+    end if
+
+    body = trim_spaces(text(p_open:p_close))
     call_out%raw_json = body
-    call extract_json_field(body, "name", tmp, ok_f)
-    if (.not. ok_f .or. len_trim(tmp) == 0) return
+    if (.not. is_balanced_json_object(body)) then
+      call_out%malformed = .true.
+      call_out%error_msg = "malformed tool call: body is not a valid JSON object"
+      return
+    end if
+
+    call extract_json_field(body, "name", tmp, ok_f, target_depth=1)
+    if (.not. ok_f .or. len_trim(tmp) == 0) then
+      call_out%malformed = .true.
+      call_out%error_msg = "malformed tool call: missing tool name"
+      return
+    end if
     call_out%name = to_lower_ascii(trim(tmp))
 
-    call extract_json_field(body, "expr", tmp, ok_f)
-    if (.not. ok_f) call extract_json_field(body, "expression", tmp, ok_f)
+    call ft_json_extract_object(body, "arguments", args_src, has_args_obj, target_depth=1)
+    if (.not. has_args_obj) args_src = body
+
+    call extract_json_field(args_src, "expr", tmp, ok_f)
+    if (.not. ok_f) call extract_json_field(args_src, "expression", tmp, ok_f)
     if (ok_f) call_out%arg_expr = tmp
 
-    call extract_json_field(body, "path", tmp, ok_f)
+    call extract_json_field(args_src, "path", tmp, ok_f)
     if (ok_f) call_out%arg_path = tmp
 
-    call extract_json_field(body, "text", tmp, ok_f)
+    call extract_json_field(args_src, "text", tmp, ok_f)
     if (ok_f) call_out%arg_text = tmp
 
-    call extract_json_field(body, "key", tmp, ok_f)
+    call extract_json_field(args_src, "key", tmp, ok_f)
     if (ok_f) call_out%arg_key = tmp
 
-    call extract_json_field(body, "value", tmp, ok_f)
+    call extract_json_field(args_src, "value", tmp, ok_f)
     if (ok_f) call_out%arg_value = tmp
 
     call_out%valid = .true.
@@ -948,172 +1447,837 @@ contains
     if (index(p, "/.") > 0) yes = .true.
   end function path_is_hidden
 
-  !> Execute a parsed tool call inside the pure-Fortran sandbox.
-  subroutine ft_agent_exec_tool(call_in, ctx, tok, result_text, ok, allow_files)
+  !---------------------------------------------------------------------------
+  ! Built-in tool handlers registered into the unified ft_tool_registry_t
+  !---------------------------------------------------------------------------
+
+  subroutine builtin_tool_calculator(args_json, output, ok)
+    character(len=*), intent(in) :: args_json
+    character(len=:), allocatable, intent(out) :: output
+    logical, intent(out) :: ok
+    character(len=:), allocatable :: arg_expr
+    real(real64) :: val
+    type(ft_status_t) :: st
+    logical :: fnd
+
+    ok = .false.
+    call extract_json_field(args_json, "expr", arg_expr, fnd)
+    if (.not. fnd) call extract_json_field(args_json, "expression", arg_expr, fnd)
+    if (.not. fnd) then
+      output = "error: missing expr"
+      return
+    end if
+    call ft_calc_eval(arg_expr, val, st)
+    if (.not. ft_is_ok(st)) then
+      output = "error: " // st%message
+      return
+    end if
+    output = ft_json_real64(val)
+    ok = .true.
+  end subroutine builtin_tool_calculator
+
+  subroutine builtin_tool_integrate(args_json, output, ok)
+    character(len=*), intent(in) :: args_json
+    character(len=:), allocatable, intent(out) :: output
+    logical, intent(out) :: ok
+    character(len=:), allocatable :: arg_expr
+    type(ft_status_t) :: st
+    logical :: fnd
+
+    ok = .false.
+    call extract_json_field(args_json, "expr", arg_expr, fnd)
+    if (.not. fnd) call extract_json_field(args_json, "expression", arg_expr, fnd)
+    if (.not. fnd) then
+      output = "error: missing expr"
+      return
+    end if
+    call ft_sci_integrate_str(arg_expr, output, st)
+    if (.not. ft_is_ok(st)) then
+      output = "error: " // st%message
+      return
+    end if
+    ok = .true.
+  end subroutine builtin_tool_integrate
+
+  subroutine builtin_tool_solve(args_json, output, ok)
+    character(len=*), intent(in) :: args_json
+    character(len=:), allocatable, intent(out) :: output
+    logical, intent(out) :: ok
+    character(len=:), allocatable :: arg_expr
+    type(ft_status_t) :: st
+    logical :: fnd
+
+    ok = .false.
+    call extract_json_field(args_json, "expr", arg_expr, fnd)
+    if (.not. fnd) call extract_json_field(args_json, "expression", arg_expr, fnd)
+    if (.not. fnd) then
+      output = "error: missing expr"
+      return
+    end if
+    call ft_sci_solve_str(arg_expr, output, st)
+    if (.not. ft_is_ok(st)) then
+      output = "error: " // st%message
+      return
+    end if
+    ok = .true.
+  end subroutine builtin_tool_solve
+
+  subroutine builtin_tool_fft(args_json, output, ok)
+    character(len=*), intent(in) :: args_json
+    character(len=:), allocatable, intent(out) :: output
+    logical, intent(out) :: ok
+    character(len=:), allocatable :: arg_expr
+    type(ft_status_t) :: st
+    logical :: fnd
+
+    ok = .false.
+    call extract_json_field(args_json, "expr", arg_expr, fnd)
+    if (.not. fnd) call extract_json_field(args_json, "expression", arg_expr, fnd)
+    if (.not. fnd) then
+      output = "error: missing expr"
+      return
+    end if
+    call ft_sci_fft_str(arg_expr, output, st)
+    if (.not. ft_is_ok(st)) then
+      output = "error: " // st%message
+      return
+    end if
+    ok = .true.
+  end subroutine builtin_tool_fft
+
+  subroutine builtin_tool_units(args_json, output, ok)
+    character(len=*), intent(in) :: args_json
+    character(len=:), allocatable, intent(out) :: output
+    logical, intent(out) :: ok
+    character(len=:), allocatable :: arg_expr
+    type(ft_status_t) :: st
+    logical :: fnd
+
+    ok = .false.
+    call extract_json_field(args_json, "expr", arg_expr, fnd)
+    if (.not. fnd) call extract_json_field(args_json, "expression", arg_expr, fnd)
+    if (.not. fnd) then
+      output = "error: missing expr"
+      return
+    end if
+    call ft_sci_units_str(arg_expr, output, st)
+    if (.not. ft_is_ok(st)) then
+      output = "error: " // st%message
+      return
+    end if
+    ok = .true.
+  end subroutine builtin_tool_units
+
+  subroutine builtin_tool_gguf_info(args_json, output, ok)
+    character(len=*), intent(in) :: args_json
+    character(len=:), allocatable, intent(out) :: output
+    logical, intent(out) :: ok
+    character(len=:), allocatable :: arg_path, arch_s
+    character(len=64) :: nbuf, sha_buf
+    type(ft_gguf_info_t) :: ginfo
+    type(ft_status_t) :: st
+    logical :: fnd
+
+    ok = .false.
+    call extract_json_field(args_json, "path", arg_path, fnd)
+    if (.not. fnd .or. .not. path_is_safe_relative(arg_path) .or. path_is_hidden(arg_path)) then
+      output = "error: gguf_info requires a safe relative path without '..' or hidden names"
+      return
+    end if
+    call ft_gguf_inspect(trim(arg_path), ginfo, st)
+    if (.not. ft_is_ok(st)) then
+      output = "error: " // st%message
+      return
+    end if
+    call ft_gguf_get_string(ginfo, "general.architecture", arch_s, fnd)
+    if (.not. fnd) arch_s = "unknown"
+    call ft_sha256_file(trim(arg_path), sha_buf, st)
+    if (.not. ft_is_ok(st)) sha_buf = "unavailable"
+    write (nbuf, '(i0," tensors, ",i0," bytes")') ginfo%tensor_count, ginfo%file_size
+    output = "arch=" // arch_s // ", " // trim(nbuf) // ", sha256=" // sha_buf
+    call ft_gguf_free(ginfo)
+    ok = .true.
+  end subroutine builtin_tool_gguf_info
+
+  subroutine builtin_tool_token_count(call_in, ctx, tok, output, ok)
+    type(ft_tool_call_t), intent(in) :: call_in
+    type(ft_context_t), intent(inout) :: ctx
+    type(ft_tokenizer_t), intent(in) :: tok
+    character(len=:), allocatable, intent(out) :: output
+    logical, intent(out) :: ok
+    integer(int32), allocatable :: ids(:)
+    character(len=64) :: num_buf
+    character(len=:), allocatable :: txt
+    type(ft_status_t) :: st
+
+    ok = .false.
+    if (ctx%n_msgs < 0) continue
+    txt = ""
+    if (allocated(call_in%arg_text)) txt = call_in%arg_text
+    call ft_tokenizer_encode(tok, txt, tok%add_bos_default, .false., ids, st)
+    if (.not. ft_is_ok(st)) then
+      output = "error: " // st%message
+      return
+    end if
+    write (num_buf, '(i0," tokens (",i0," bytes)")') size(ids), len(txt)
+    output = trim(num_buf)
+    deallocate (ids)
+    ok = .true.
+  end subroutine builtin_tool_token_count
+
+  subroutine builtin_tool_memory_store(call_in, ctx, tok, output, ok)
+    type(ft_tool_call_t), intent(in) :: call_in
+    type(ft_context_t), intent(inout) :: ctx
+    type(ft_tokenizer_t), intent(in) :: tok
+    character(len=:), allocatable, intent(out) :: output
+    logical, intent(out) :: ok
+    character(len=:), allocatable :: k_s, v_s
+
+    if (tok%loaded) continue
+    k_s = ""; v_s = ""
+    if (allocated(call_in%arg_key)) k_s = call_in%arg_key
+    if (allocated(call_in%arg_value)) v_s = call_in%arg_value
+    call ft_context_set_memory(ctx, k_s, v_s, ok)
+    if (ok) then
+      output = "stored key '" // trim(k_s) // "'"
+    else
+      output = "error: memory full or empty key"
+    end if
+  end subroutine builtin_tool_memory_store
+
+  subroutine builtin_tool_memory_recall(call_in, ctx, tok, output, ok)
+    type(ft_tool_call_t), intent(in) :: call_in
+    type(ft_context_t), intent(inout) :: ctx
+    type(ft_tokenizer_t), intent(in) :: tok
+    character(len=:), allocatable, intent(out) :: output
+    logical, intent(out) :: ok
+    character(len=:), allocatable :: k_s, mem_v
+    logical :: fnd
+
+    ok = .false.
+    if (tok%loaded) continue
+    k_s = ""
+    if (allocated(call_in%arg_key)) k_s = call_in%arg_key
+    call ft_context_get_memory(ctx, k_s, mem_v, fnd)
+    if (fnd) then
+      output = mem_v
+      ok = .true.
+    else
+      output = "not found: " // trim(k_s)
+    end if
+  end subroutine builtin_tool_memory_recall
+
+  subroutine builtin_tool_read_file(call_in, ctx, tok, output, ok)
+    type(ft_tool_call_t), intent(in) :: call_in
+    type(ft_context_t), intent(inout) :: ctx
+    type(ft_tokenizer_t), intent(in) :: tok
+    character(len=:), allocatable, intent(out) :: output
+    logical, intent(out) :: ok
+    character(len=:), allocatable :: p_s, fbuf
+    integer :: u, ios
+    integer(int64) :: fsz, nread
+
+    ok = .false.
+    if (tok%loaded) continue
+    p_s = ""
+    if (allocated(call_in%arg_path)) p_s = call_in%arg_path
+    if (.not. path_is_safe_relative(p_s)) then
+      output = "error: read_file only permits safe relative paths without '..'"
+      return
+    end if
+    if (path_is_hidden(p_s)) then
+      output = "error: read_file does not open names that start with a dot, or short names such as A~1"
+      return
+    end if
+    open (newunit=u, file=trim(p_s), access="stream", form="unformatted", &
+          status="old", action="read", iostat=ios)
+    if (ios /= 0) then
+      output = "error: cannot open file: " // trim(p_s)
+      return
+    end if
+    fsz = -1_int64
+    inquire (unit=u, size=fsz, iostat=ios)
+    if (ios /= 0 .or. fsz < 0_int64) then
+      close (u)
+      output = "error: cannot determine size of file: " // trim(p_s)
+      return
+    end if
+    nread = min(fsz, MAX_READ_TOOL_BYTES)
+    allocate (character(len=int(nread)) :: fbuf)
+    if (nread > 0_int64) then
+      read (u, iostat=ios) fbuf
+      if (ios /= 0) then
+        close (u)
+        output = "error: failed reading file"
+        return
+      end if
+    end if
+    close (u)
+    output = ft_cap_tool_output(fbuf, ctx%max_tool_output_chars)
+    ok = .true.
+  end subroutine builtin_tool_read_file
+
+  subroutine builtin_tool_model_info(call_in, ctx, tok, output, ok)
+    type(ft_tool_call_t), intent(in) :: call_in
+    type(ft_context_t), intent(inout) :: ctx
+    type(ft_tokenizer_t), intent(in) :: tok
+    character(len=:), allocatable, intent(out) :: output
+    logical, intent(out) :: ok
+    character(len=:), allocatable :: p_s, arch_s
+    character(len=64) :: num_buf, sha_buf
+    type(ft_gguf_info_t) :: ginfo
+    type(ft_status_t) :: st
+    logical :: fnd
+
+    ok = .false.
+    if (ctx%n_msgs < 0 .or. tok%loaded) continue
+    p_s = ""
+    if (allocated(call_in%arg_path)) p_s = call_in%arg_path
+    if (.not. path_is_safe_relative(p_s)) then
+      output = "error: model_info only permits safe relative paths without '..'"
+      return
+    end if
+    if (path_is_hidden(p_s)) then
+      output = "error: model_info does not open hidden names"
+      return
+    end if
+    call ft_gguf_inspect(trim(p_s), ginfo, st)
+    if (.not. ft_is_ok(st)) then
+      output = "error: " // st%message
+      return
+    end if
+    call ft_gguf_get_string(ginfo, "general.architecture", arch_s, fnd)
+    if (.not. fnd) arch_s = "unknown"
+    call ft_sha256_file(trim(p_s), sha_buf, st)
+    if (.not. ft_is_ok(st)) sha_buf = "unavailable"
+    write (num_buf, '(i0," tensors, ",i0," bytes")') ginfo%tensor_count, ginfo%file_size
+    output = "arch=" // arch_s // ", " // trim(num_buf) // ", sha256=" // sha_buf(1:16) // "..."
+    call ft_gguf_free(ginfo)
+    ok = .true.
+  end subroutine builtin_tool_model_info
+
+  !---------------------------------------------------------------------------
+  ! Unified Tool Registry API (shared by ft_agent and ft_mcp)
+  !---------------------------------------------------------------------------
+
+  pure logical function valid_tool_name(name) result(ok)
+    character(len=*), intent(in) :: name
+    integer :: i, n, c
+
+    ok = .false.
+    n = len(name)
+    if (n == 0 .or. n > 64) return
+    do i = 1, n
+      c = iachar(name(i:i))
+      if (.not. ((c >= 97 .and. c <= 122) .or. (c >= 48 .and. c <= 57) .or. &
+                 name(i:i) == '_' .or. name(i:i) == '-')) return
+    end do
+    ok = .true.
+  end function valid_tool_name
+
+  !> Internal helper to append a built-in tool entry directly.
+  subroutine add_builtin_entry(reg, name, description, prompt_example, scope, &
+                               args, handler, agent_handler, aliases, &
+                               requires_files, requires_model)
+    type(ft_tool_registry_t), intent(inout) :: reg
+    character(len=*), intent(in) :: name, description, prompt_example
+    integer(int32), intent(in) :: scope
+    type(ft_tool_arg_t), intent(in) :: args(:)
+    procedure(ft_tool_handler_iface), optional :: handler
+    procedure(ft_agent_tool_handler_iface), optional :: agent_handler
+    character(len=*), intent(in), optional :: aliases(:)
+    logical, intent(in), optional :: requires_files, requires_model
+    integer :: idx, j
+
+    if (reg%n_tools >= FT_TOOL_MAX_TOOLS) return
+    reg%n_tools = reg%n_tools + 1
+    idx = reg%n_tools
+    reg%tools(idx)%name = trim_lower_spaces(name)
+    reg%tools(idx)%description = trim(description)
+    reg%tools(idx)%prompt_example = trim(prompt_example)
+    reg%tools(idx)%scope = scope
+    reg%tools(idx)%requires_files = .false.
+    if (present(requires_files)) reg%tools(idx)%requires_files = requires_files
+    reg%tools(idx)%requires_model = .false.
+    if (present(requires_model)) reg%tools(idx)%requires_model = requires_model
+    reg%tools(idx)%n_args = min(size(args), FT_TOOL_MAX_ARGS)
+    do j = 1, reg%tools(idx)%n_args
+      reg%tools(idx)%args(j) = args(j)
+    end do
+    reg%tools(idx)%n_aliases = 0
+    reg%tools(idx)%aliases = ""
+    if (present(aliases)) then
+      reg%tools(idx)%n_aliases = min(size(aliases), FT_TOOL_MAX_ALIASES)
+      do j = 1, reg%tools(idx)%n_aliases
+        reg%tools(idx)%aliases(j) = trim_lower_spaces(aliases(j))
+      end do
+    end if
+    reg%tools(idx)%handler => null()
+    reg%tools(idx)%agent_handler => null()
+    if (present(handler)) reg%tools(idx)%handler => handler
+    if (present(agent_handler)) reg%tools(idx)%agent_handler => agent_handler
+  end subroutine add_builtin_entry
+
+  !> Initialize a unified tool registry. By default registers all built-in
+  !> agent and MCP tools in deterministic order. Pass include_builtins=.false.
+  !> to start an empty host-controlled registry.
+  subroutine ft_tool_registry_init(reg, include_builtins)
+    type(ft_tool_registry_t), intent(out) :: reg
+    logical, intent(in), optional :: include_builtins
+    logical :: do_builtins
+
+    reg%n_tools = 0
+    reg%initialized = .true.
+    do_builtins = .true.
+    if (present(include_builtins)) do_builtins = include_builtins
+    if (.not. do_builtins) return
+
+    ! Shared scientific tools (both Agent and MCP)
+    call add_builtin_entry(reg, "calculator", &
+      "Exact IEEE 754 real64 Fortran scientific calculator", &
+      '{"expr":"math expression using + - * / ^ () sqrt sin cos exp log pi e"}', &
+      FT_TOOL_SCOPE_BOTH, [ft_tool_arg("expr", "string")], &
+      handler=builtin_tool_calculator, &
+      aliases=[character(len=16) :: "calc", "math"])
+
+    call add_builtin_entry(reg, "integrate", &
+      "Adaptive Simpson real64 quadrature: expr ; a ; b", &
+      '{"expr":"f(x) ; a ; b"} (adaptive Simpson real64 quadrature)', &
+      FT_TOOL_SCOPE_BOTH, [ft_tool_arg("expr", "string")], &
+      handler=builtin_tool_integrate)
+
+    call add_builtin_entry(reg, "solve", &
+      "Dense real64 linear system solver Ax=b with residual: a11,a12;a21,a22 | b1,b2", &
+      '{"expr":"a11,a12;a21,a22 | b1,b2"} (real64 linear solver Ax=b)', &
+      FT_TOOL_SCOPE_BOTH, [ft_tool_arg("expr", "string")], &
+      handler=builtin_tool_solve, &
+      aliases=[character(len=16) :: "solve_linear"])
+
+    call add_builtin_entry(reg, "fft", &
+      "Radix-2 Cooley-Tukey real64 FFT power spectrum & Parseval energy", &
+      '{"expr":"x0,x1,x2,..."} (radix-2 Cooley-Tukey power spectrum)', &
+      FT_TOOL_SCOPE_BOTH, [ft_tool_arg("expr", "string")], &
+      handler=builtin_tool_fft)
+
+    call add_builtin_entry(reg, "units", &
+      "SI and engineering dimensional unit converter: value from_unit to_unit", &
+      '{"expr":"value from_unit to_unit"} (SI/engineering converter)', &
+      FT_TOOL_SCOPE_BOTH, [ft_tool_arg("expr", "string")], &
+      handler=builtin_tool_units, &
+      aliases=[character(len=16) :: "convert_units"])
+
+    ! Agent-scoped session & sandboxed local tools
+    call add_builtin_entry(reg, "token_count", &
+      "Count tokens and bytes for text using the active tokenizer", &
+      '{"text":"string to count tokens"}', &
+      FT_TOOL_SCOPE_AGENT, [ft_tool_arg("text", "string")], &
+      agent_handler=builtin_tool_token_count)
+
+    call add_builtin_entry(reg, "memory_store", &
+      "Pin a key-value note in agent session memory", &
+      '{"key":"name","value":"note"}', &
+      FT_TOOL_SCOPE_AGENT, [ft_tool_arg("key", "string"), ft_tool_arg("value", "string")], &
+      agent_handler=builtin_tool_memory_store)
+
+    call add_builtin_entry(reg, "memory_recall", &
+      "Recall a pinned key from agent session memory", &
+      '{"key":"name"}', &
+      FT_TOOL_SCOPE_AGENT, [ft_tool_arg("key", "string")], &
+      agent_handler=builtin_tool_memory_recall)
+
+    call add_builtin_entry(reg, "read_file", &
+      "Read up to 2048 bytes from a safe relative local file", &
+      '{"path":"relative/path.txt"}', &
+      FT_TOOL_SCOPE_AGENT, [ft_tool_arg("path", "string")], &
+      agent_handler=builtin_tool_read_file, requires_files=.true.)
+
+    call add_builtin_entry(reg, "model_info", &
+      "Inspect a local GGUF model header and SHA-256 prefix", &
+      '{"path":"local.gguf"}', &
+      FT_TOOL_SCOPE_AGENT, [ft_tool_arg("path", "string")], &
+      agent_handler=builtin_tool_model_info, requires_files=.true.)
+
+    ! MCP-scoped server tools
+    call add_builtin_entry(reg, "gguf_info", &
+      "Inspect a local GGUF v3 file header and SHA-256 digest", &
+      "", FT_TOOL_SCOPE_MCP, [ft_tool_arg("path", "string")], &
+      handler=builtin_tool_gguf_info)
+
+    call add_builtin_entry(reg, "tokenize", &
+      "Tokenize text using the active loaded GGUF model", &
+      "", FT_TOOL_SCOPE_MCP, [ft_tool_arg("text", "string")], &
+      requires_model=.true.)
+
+    call add_builtin_entry(reg, "generate", &
+      "Run deterministic pure-Fortran inference on the loaded model", &
+      "", FT_TOOL_SCOPE_MCP, [ft_tool_arg("prompt", "string")], &
+      requires_model=.true.)
+
+    call add_builtin_entry(reg, "eval_probs", &
+      "Top-5 next-token probabilities and Shannon entropy (bits)", &
+      "", FT_TOOL_SCOPE_MCP, [ft_tool_arg("prompt", "string")], &
+      requires_model=.true.)
+
+    call add_builtin_entry(reg, "agent_run", &
+      "Run the pure-Fortran ReAct agent loop with local tools", &
+      "", FT_TOOL_SCOPE_MCP, [ft_tool_arg("goal", "string")], &
+      requires_model=.true.)
+
+    call add_builtin_entry(reg, "team_run", &
+      "Run Planner -> Executor -> Verifier bot team on a goal", &
+      "", FT_TOOL_SCOPE_MCP, [ft_tool_arg("goal", "string")], &
+      requires_model=.true.)
+  end subroutine ft_tool_registry_init
+
+  !> Find a registered tool by canonical name or alias, optionally restricted
+  !> to a scope bitmask (FT_TOOL_SCOPE_AGENT or FT_TOOL_SCOPE_MCP).
+  pure subroutine ft_tool_registry_find(reg, name, idx, found, scope)
+    type(ft_tool_registry_t), intent(in) :: reg
+    character(len=*), intent(in) :: name
+    integer, intent(out) :: idx
+    logical, intent(out) :: found
+    integer(int32), intent(in), optional :: scope
+    character(len=:), allocatable :: key
+    integer :: i, j
+
+    idx = 0
+    found = .false.
+    if (.not. reg%initialized .or. reg%n_tools <= 0) return
+    key = trim_lower_spaces(name)
+    if (len(key) == 0) return
+
+    do i = 1, reg%n_tools
+      if (present(scope)) then
+        if (iand(reg%tools(i)%scope, scope) == 0_int32) cycle
+      end if
+      if (reg%tools(i)%name == key) then
+        idx = i
+        found = .true.
+        return
+      end if
+      do j = 1, reg%tools(i)%n_aliases
+        if (trim(reg%tools(i)%aliases(j)) == key) then
+          idx = i
+          found = .true.
+          return
+        end if
+      end do
+    end do
+  end subroutine ft_tool_registry_find
+
+  !> Count registered tools matching an optional scope bitmask.
+  pure integer function ft_tool_registry_count(reg, scope) result(cnt)
+    type(ft_tool_registry_t), intent(in) :: reg
+    integer(int32), intent(in), optional :: scope
+    integer :: i
+
+    cnt = 0
+    if (.not. reg%initialized) return
+    do i = 1, reg%n_tools
+      if (present(scope)) then
+        if (iand(reg%tools(i)%scope, scope) == 0_int32) cycle
+      end if
+      cnt = cnt + 1
+    end do
+  end function ft_tool_registry_count
+
+  !> Register a custom Fortran tool in the unified registry so both ft_agent
+  !> and ft_mcp can list and invoke it without editing src/engine/.
+  subroutine ft_tool_register(reg, name, description, handler, status, &
+                              args, scope, prompt_example, requires_files)
+    type(ft_tool_registry_t), intent(inout) :: reg
+    character(len=*), intent(in) :: name, description
+    procedure(ft_tool_handler_iface) :: handler
+    type(ft_status_t), intent(out) :: status
+    type(ft_tool_arg_t), intent(in), optional :: args(:)
+    integer(int32), intent(in), optional :: scope
+    character(len=*), intent(in), optional :: prompt_example
+    logical, intent(in), optional :: requires_files
+    character(len=:), allocatable :: norm_name
+    integer(int32) :: sc_eff
+    integer :: idx, j, existing_idx
+    logical :: exists
+
+    if (.not. reg%initialized) then
+      reg%n_tools = 0
+      reg%initialized = .true.
+    end if
+
+    norm_name = trim_lower_spaces(name)
+    if (.not. valid_tool_name(norm_name)) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, &
+        "invalid tool name (use 1..64 lowercase letters, digits, '_' or '-')")
+      return
+    end if
+
+    call ft_tool_registry_find(reg, norm_name, existing_idx, exists)
+    if (exists) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "tool already registered: " // norm_name)
+      return
+    end if
+
+    sc_eff = FT_TOOL_SCOPE_BOTH
+    if (present(scope)) sc_eff = scope
+    if (iand(sc_eff, FT_TOOL_SCOPE_BOTH) == 0_int32) then
+      status = ft_status_err(FT_ERR_INVALID_ARG, "tool scope must include agent and/or mcp")
+      return
+    end if
+
+    if (reg%n_tools >= FT_TOOL_MAX_TOOLS) then
+      status = ft_status_err(FT_ERR_LIMIT, "tool registry is full")
+      return
+    end if
+
+    if (present(args)) then
+      if (size(args) > FT_TOOL_MAX_ARGS) then
+        status = ft_status_err(FT_ERR_LIMIT, "tool exceeds maximum argument count")
+        return
+      end if
+      do j = 1, size(args)
+        if (.not. allocated(args(j)%name)) then
+          status = ft_status_err(FT_ERR_INVALID_ARG, "tool argument name is not allocated")
+          return
+        end if
+        if (len_trim(args(j)%name) == 0) then
+          status = ft_status_err(FT_ERR_INVALID_ARG, "tool argument name must not be empty")
+          return
+        end if
+      end do
+    end if
+
+    reg%n_tools = reg%n_tools + 1
+    idx = reg%n_tools
+    reg%tools(idx)%name = norm_name
+    reg%tools(idx)%description = trim(description)
+    if (present(prompt_example)) then
+      reg%tools(idx)%prompt_example = trim(prompt_example)
+    else
+      reg%tools(idx)%prompt_example = ""
+    end if
+    reg%tools(idx)%scope = sc_eff
+    reg%tools(idx)%requires_files = .false.
+    if (present(requires_files)) reg%tools(idx)%requires_files = requires_files
+    reg%tools(idx)%requires_model = .false.
+    reg%tools(idx)%n_args = 0
+    if (present(args)) then
+      reg%tools(idx)%n_args = size(args)
+      do j = 1, size(args)
+        reg%tools(idx)%args(j)%name = trim_spaces(args(j)%name)
+        if (allocated(args(j)%json_type)) then
+          if (len_trim(args(j)%json_type) > 0) then
+            reg%tools(idx)%args(j)%json_type = trim_lower_spaces(args(j)%json_type)
+          else
+            reg%tools(idx)%args(j)%json_type = "string"
+          end if
+        else
+          reg%tools(idx)%args(j)%json_type = "string"
+        end if
+        if (allocated(args(j)%description)) then
+          reg%tools(idx)%args(j)%description = trim(args(j)%description)
+        else
+          reg%tools(idx)%args(j)%description = ""
+        end if
+        reg%tools(idx)%args(j)%required = args(j)%required
+      end do
+    end if
+    reg%tools(idx)%n_aliases = 0
+    reg%tools(idx)%aliases = ""
+    reg%tools(idx)%handler => handler
+    reg%tools(idx)%agent_handler => null()
+    status = ft_status_ok()
+  end subroutine ft_tool_register
+
+  !> Render MCP tools/list JSON deterministically from the unified registry.
+  pure function ft_tools_mcp_list_json(reg) result(out)
+    type(ft_tool_registry_t), intent(in) :: reg
+    character(len=:), allocatable :: out, props, reqs, t_s
+    integer :: i, j, n_out, n_req
+
+    out = '{"tools":['
+    if (.not. reg%initialized) then
+      out = out // ']}'
+      return
+    end if
+
+    n_out = 0
+    do i = 1, reg%n_tools
+      if (iand(reg%tools(i)%scope, FT_TOOL_SCOPE_MCP) == 0_int32) cycle
+      if (n_out > 0) out = out // ','
+      n_out = n_out + 1
+
+      props = '{'
+      reqs = '['
+      n_req = 0
+      do j = 1, reg%tools(i)%n_args
+        if (j > 1) props = props // ','
+        t_s = "string"
+        if (allocated(reg%tools(i)%args(j)%json_type)) then
+          if (len_trim(reg%tools(i)%args(j)%json_type) > 0) t_s = trim(reg%tools(i)%args(j)%json_type)
+        end if
+        props = props // '"' // ft_json_escape(reg%tools(i)%args(j)%name) // &
+                '":{"type":"' // ft_json_escape(t_s) // '"}'
+        if (reg%tools(i)%args(j)%required) then
+          if (n_req > 0) reqs = reqs // ','
+          n_req = n_req + 1
+          reqs = reqs // '"' // ft_json_escape(reg%tools(i)%args(j)%name) // '"'
+        end if
+      end do
+      props = props // '}'
+      reqs = reqs // ']'
+
+      out = out // '{"name":"' // ft_json_escape(reg%tools(i)%name) // &
+            '","description":"' // ft_json_escape(reg%tools(i)%description) // &
+            '","inputSchema":{"type":"object","properties":' // props // &
+            ',"required":' // reqs // '}}'
+    end do
+    out = out // ']}'
+  end function ft_tools_mcp_list_json
+
+  !> Build the JSON arguments payload passed to a tool handler from ft_tool_call_t.
+  pure function tool_call_args_json(call_in) result(js)
+    type(ft_tool_call_t), intent(in) :: call_in
+    character(len=:), allocatable :: js, sub_obj
+    logical :: has_sub, first
+
+    if (allocated(call_in%raw_json)) then
+      if (len_trim(call_in%raw_json) > 0) then
+        call ft_json_extract_object(call_in%raw_json, "arguments", sub_obj, has_sub, target_depth=1)
+        if (has_sub) then
+          js = sub_obj
+        else
+          js = call_in%raw_json
+        end if
+        return
+      end if
+    end if
+
+    ! Fallback for callers that construct ft_tool_call_t fields directly without raw_json.
+    js = "{"
+    first = .true.
+    if (allocated(call_in%arg_expr)) then
+      if (len(call_in%arg_expr) > 0) then
+        js = js // '"expr":"' // ft_json_escape(call_in%arg_expr) // '"'
+        first = .false.
+      end if
+    end if
+    if (allocated(call_in%arg_path)) then
+      if (len(call_in%arg_path) > 0) then
+        if (.not. first) js = js // ","
+        js = js // '"path":"' // ft_json_escape(call_in%arg_path) // '"'
+        first = .false.
+      end if
+    end if
+    if (allocated(call_in%arg_text)) then
+      if (len(call_in%arg_text) > 0) then
+        if (.not. first) js = js // ","
+        js = js // '"text":"' // ft_json_escape(call_in%arg_text) // '"'
+        first = .false.
+      end if
+    end if
+    if (allocated(call_in%arg_key)) then
+      if (len(call_in%arg_key) > 0) then
+        if (.not. first) js = js // ","
+        js = js // '"key":"' // ft_json_escape(call_in%arg_key) // '"'
+        first = .false.
+      end if
+    end if
+    if (allocated(call_in%arg_value)) then
+      if (len(call_in%arg_value) > 0) then
+        if (.not. first) js = js // ","
+        js = js // '"value":"' // ft_json_escape(call_in%arg_value) // '"'
+      end if
+    end if
+    js = js // "}"
+  end function tool_call_args_json
+
+  !> Execute a parsed tool call through the unified pure-Fortran tool registry.
+  subroutine ft_agent_exec_tool(call_in, ctx, tok, result_text, ok, allow_files, registry)
     type(ft_tool_call_t), intent(in) :: call_in
     type(ft_context_t), intent(inout) :: ctx
     type(ft_tokenizer_t), intent(in) :: tok
     character(len=:), allocatable, intent(out) :: result_text
     logical, intent(out) :: ok
     logical, optional, intent(in) :: allow_files
-    type(ft_status_t) :: st
-    real(real64) :: val
-    character(len=64) :: num_buf, sha_buf
-    integer(int32), allocatable :: ids(:)
-    type(ft_gguf_info_t) :: ginfo
-    character(len=:), allocatable :: arch_s, fbuf, mem_v
-    logical :: fnd
-    integer :: u, ios
-    integer(int64) :: fsz, nread
+    type(ft_tool_registry_t), intent(in), optional :: registry
+    type(ft_tool_registry_t) :: default_reg
+    character(len=:), allocatable :: args_json, tname
+    integer :: tidx
+    logical :: found, use_custom
 
     ok = .false.
     result_text = ""
+    if (call_in%truncated) then
+      if (allocated(call_in%error_msg)) then
+        if (len_trim(call_in%error_msg) > 0) then
+          result_text = "error: " // trim(call_in%error_msg)
+          return
+        end if
+      end if
+      result_text = "error: truncated tool call: missing closing </tool_call> tag"
+      return
+    end if
+    if (call_in%malformed) then
+      if (allocated(call_in%error_msg)) then
+        if (len_trim(call_in%error_msg) > 0) then
+          result_text = "error: " // trim(call_in%error_msg)
+          return
+        end if
+      end if
+      result_text = "error: malformed tool call"
+      return
+    end if
     if (.not. call_in%valid) then
       result_text = "error: invalid tool call"
       return
     end if
 
-    if (present(allow_files)) then
-      if (.not. allow_files) then
-        if (call_in%name == "read_file" .or. call_in%name == "model_info") then
+    tname = ""
+    if (allocated(call_in%name)) tname = trim(call_in%name)
+    use_custom = .false.
+    if (present(registry)) use_custom = registry%initialized
+
+    if (use_custom) then
+      call ft_tool_registry_find(registry, tname, tidx, found, scope=FT_TOOL_SCOPE_AGENT)
+      if (.not. found) then
+        result_text = "error: unknown tool '" // tname // "'"
+        return
+      end if
+      if (registry%tools(tidx)%requires_files .and. present(allow_files)) then
+        if (.not. allow_files) then
           result_text = "error: file tools are disabled for this session"
           return
         end if
       end if
-    end if
-    select case (call_in%name)
-    case ("calculator", "calc", "math")
-      call ft_calc_eval(call_in%arg_expr, val, st)
-      if (.not. ft_is_ok(st)) then
-        result_text = "error: " // st%message
-        return
-      end if
-      write (num_buf, '(g0.15)') val
-      result_text = trim(adjustl(num_buf))
-      ok = .true.
-
-    case ("integrate")
-      call ft_sci_integrate_str(call_in%arg_expr, result_text, st)
-      if (.not. ft_is_ok(st)) then
-        result_text = "error: " // st%message
-        return
-      end if
-      ok = .true.
-
-    case ("solve", "solve_linear")
-      call ft_sci_solve_str(call_in%arg_expr, result_text, st)
-      if (.not. ft_is_ok(st)) then
-        result_text = "error: " // st%message
-        return
-      end if
-      ok = .true.
-
-    case ("fft")
-      call ft_sci_fft_str(call_in%arg_expr, result_text, st)
-      if (.not. ft_is_ok(st)) then
-        result_text = "error: " // st%message
-        return
-      end if
-      ok = .true.
-
-    case ("units", "convert_units")
-      call ft_sci_units_str(call_in%arg_expr, result_text, st)
-      if (.not. ft_is_ok(st)) then
-        result_text = "error: " // st%message
-        return
-      end if
-      ok = .true.
-
-    case ("token_count")
-      call ft_tokenizer_encode(tok, call_in%arg_text, tok%add_bos_default, .false., ids, st)
-      if (.not. ft_is_ok(st)) then
-        result_text = "error: " // st%message
-        return
-      end if
-      write (num_buf, '(i0," tokens (",i0," bytes)")') size(ids), len(call_in%arg_text)
-      result_text = trim(num_buf)
-      deallocate (ids)
-      ok = .true.
-
-    case ("memory_store")
-      call ft_context_set_memory(ctx, call_in%arg_key, call_in%arg_value, ok)
-      if (ok) then
-        result_text = "stored key '" // trim(call_in%arg_key) // "'"
+      if (associated(registry%tools(tidx)%agent_handler)) then
+        call registry%tools(tidx)%agent_handler(call_in, ctx, tok, result_text, ok)
+      else if (associated(registry%tools(tidx)%handler)) then
+        args_json = tool_call_args_json(call_in)
+        call registry%tools(tidx)%handler(args_json, result_text, ok)
       else
-        result_text = "error: memory full or empty key"
+        result_text = "error: tool '" // trim(registry%tools(tidx)%name) // "' has no handler"
       end if
-
-    case ("memory_recall")
-      call ft_context_get_memory(ctx, call_in%arg_key, mem_v, fnd)
-      if (fnd) then
-        result_text = mem_v
-        ok = .true.
-      else
-        result_text = "not found: " // trim(call_in%arg_key)
-      end if
-
-    case ("read_file")
-      if (.not. path_is_safe_relative(call_in%arg_path)) then
-        result_text = "error: read_file only permits safe relative paths without '..'"
+    else
+      call ft_tool_registry_init(default_reg)
+      call ft_tool_registry_find(default_reg, tname, tidx, found, scope=FT_TOOL_SCOPE_AGENT)
+      if (.not. found) then
+        result_text = "error: unknown tool '" // tname // "'"
         return
       end if
-      if (path_is_hidden(call_in%arg_path)) then
-        result_text = "error: read_file does not open names that start with a dot, or short names such as A~1"
-        return
-      end if
-      open (newunit=u, file=trim(call_in%arg_path), access="stream", form="unformatted", &
-            status="old", action="read", iostat=ios)
-      if (ios /= 0) then
-        result_text = "error: cannot open file: " // trim(call_in%arg_path)
-        return
-      end if
-      fsz = -1_int64
-      inquire (unit=u, size=fsz, iostat=ios)
-      if (ios /= 0 .or. fsz < 0_int64) then
-        close (u)
-        result_text = "error: cannot determine size of file: " // trim(call_in%arg_path)
-        return
-      end if
-      nread = min(fsz, MAX_READ_TOOL_BYTES)
-      allocate (character(len=int(nread)) :: fbuf)
-      if (nread > 0_int64) then
-        read (u, iostat=ios) fbuf
-        if (ios /= 0) then
-          close (u)
-          result_text = "error: failed reading file"
+      if (default_reg%tools(tidx)%requires_files .and. present(allow_files)) then
+        if (.not. allow_files) then
+          result_text = "error: file tools are disabled for this session"
           return
         end if
       end if
-      close (u)
-      result_text = ft_cap_tool_output(fbuf, ctx%max_tool_output_chars)
-      ok = .true.
-
-    case ("model_info")
-      if (.not. path_is_safe_relative(call_in%arg_path)) then
-        result_text = "error: model_info only permits safe relative paths without '..'"
-        return
+      if (associated(default_reg%tools(tidx)%agent_handler)) then
+        call default_reg%tools(tidx)%agent_handler(call_in, ctx, tok, result_text, ok)
+      else if (associated(default_reg%tools(tidx)%handler)) then
+        args_json = tool_call_args_json(call_in)
+        call default_reg%tools(tidx)%handler(args_json, result_text, ok)
+      else
+        result_text = "error: tool '" // trim(default_reg%tools(tidx)%name) // "' has no handler"
       end if
-      if (path_is_hidden(call_in%arg_path)) then
-        result_text = "error: model_info does not open hidden names"
-        return
-      end if
-      call ft_gguf_inspect(trim(call_in%arg_path), ginfo, st)
-      if (.not. ft_is_ok(st)) then
-        result_text = "error: " // st%message
-        return
-      end if
-      call ft_gguf_get_string(ginfo, "general.architecture", arch_s, fnd)
-      if (.not. fnd) arch_s = "unknown"
-      call ft_sha256_file(trim(call_in%arg_path), sha_buf, st)
-      if (.not. ft_is_ok(st)) sha_buf = "unavailable"
-      write (num_buf, '(i0," tensors, ",i0," bytes")') ginfo%tensor_count, ginfo%file_size
-      result_text = "arch=" // arch_s // ", " // trim(num_buf) // ", sha256=" // sha_buf(1:16) // "..."
-      call ft_gguf_free(ginfo)
-      ok = .true.
-
-    case default
-      result_text = "error: unknown tool '" // trim(call_in%name) // "'"
-    end select
+    end if
   end subroutine ft_agent_exec_tool
 
   !===========================================================================
@@ -1122,7 +2286,8 @@ contains
 
   subroutine ft_agent_run(model, kv, ws, ctx, user_goal, max_steps, max_step_tokens, &
                           sp, rng, res, status, chat_fmt, no_think, use_opt, use_par, &
-                          deterministic, on_token, allow_tools, allow_files, on_progress)
+                          deterministic, on_token, allow_tools, allow_files, on_progress, &
+                          registry, max_call_retries, step_reply)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
@@ -1138,13 +2303,17 @@ contains
     procedure(ft_token_cb_iface), optional :: on_token
     logical, optional, intent(in) :: allow_tools, allow_files
     procedure(ft_progress_iface), optional :: on_progress
+    type(ft_tool_registry_t), intent(in), optional :: registry
+    integer, intent(in), optional :: max_call_retries
+    procedure(ft_step_reply_iface), optional :: step_reply
     logical :: tools_enabled
     character(len=96) :: note
 
-    integer :: fmt_eff, n_lim, step, n_prev, n_match, i, start_p0, n_kv_gen
+    integer :: fmt_eff, n_lim, retry_lim, step, n_prev, n_match, i, start_p0, n_kv_gen
+    integer :: p_open, p_close, avail_tok, step_tok, bad_call_streak, tool_err_streak
     logical :: do_nt, do_opt, do_par, do_det, compacted, has_call, tool_ok
     integer(int32), allocatable :: prompt_ids(:), prev_ids(:), delta_ids(:), gen_ids(:)
-    character(len=:), allocatable :: reply_text, tool_out, tool_msg, opening
+    character(len=:), allocatable :: reply_text, tool_out, tool_msg, opening, obs_name
     type(ft_tool_call_t) :: tcall
     type(ft_gen_stats_t) :: gstats
     type(ft_agent_step_t), allocatable :: sbuf(:)
@@ -1164,7 +2333,11 @@ contains
     tools_enabled = .true.
     if (present(allow_tools)) tools_enabled = allow_tools
     n_lim = max(1, min(max_steps, FT_AGENT_MAX_STEPS))
+    retry_lim = FT_AGENT_MAX_CALL_RETRIES
+    if (present(max_call_retries)) retry_lim = max(0, max_call_retries)
+
     res = ft_agent_result_t()
+    res%stop_reason = FT_STOP_NONE
     res%ctx_limit = kv%n_ctx
     res%final_answer = ""
     allocate (sbuf(n_lim))
@@ -1173,66 +2346,106 @@ contains
     if (ft_chat_opens_reasoning(model%tok, fmt_eff, do_nt)) opening = "<think>"
 
     call ft_context_add_msg(ctx, "user", user_goal)
-    call ft_kv_cache_reset(kv)
+    if (.not. present(step_reply)) call ft_kv_cache_reset(kv)
     allocate (prev_ids(0))
 
+    bad_call_streak = 0
+    tool_err_streak = 0
     call system_clock(c0, crate)
 
     do step = 1, n_lim
-      call ft_context_render_tokens(ctx, model%tok, fmt_eff, do_nt, kv%n_ctx, &
-                                    max_step_tokens, prompt_ids, compacted, status)
-      if (.not. ft_is_ok(status)) goto 900
-      res%final_ctx_tokens = size(prompt_ids)
-
-      ! Compute exact KV prefix reuse against previous step
-      n_prev = size(prev_ids)
-      n_match = 0
-      if (.not. compacted .and. n_prev > 0) then
-        do i = 1, min(n_prev, min(size(prompt_ids) - 1, kv%n_used))
-          if (prev_ids(i) /= prompt_ids(i)) exit
-          n_match = i
-        end do
-      end if
-      if (n_match > 0) then
-        call ft_kv_cache_rewind(kv, n_match, start_p0)
+      if (present(step_reply)) then
+        gstats = ft_gen_stats_t()
+        call step_reply(step, ctx, reply_text, gstats, status)
+        if (.not. ft_is_ok(status)) then
+          if (status%code == FT_ERR_LIMIT) then
+            res%stop_reason = FT_STOP_CONTEXT_FULL
+            exit
+          else if (status%code == FT_ERR_CANCELLED) then
+            res%stop_reason = FT_STOP_CANCELLED
+            exit
+          end if
+          goto 900
+        end if
+        if (.not. allocated(reply_text)) reply_text = ""
+        if (gstats%stopped_by_seq) then
+          call ft_chat_find_call(opening // reply_text, p_open, p_close)
+          if (p_open > 0 .and. p_close == 0) reply_text = reply_text // "</tool_call>"
+        end if
+        allocate (prompt_ids(0), gen_ids(0))
       else
-        call ft_kv_cache_reset(kv)
-        start_p0 = 0
-      end if
+        call ft_context_render_tokens(ctx, model%tok, fmt_eff, do_nt, kv%n_ctx, &
+                                      max_step_tokens, prompt_ids, compacted, status)
+        if (.not. ft_is_ok(status)) goto 900
+        res%final_ctx_tokens = size(prompt_ids)
 
-      allocate (delta_ids(size(prompt_ids) - start_p0))
-      delta_ids = prompt_ids(start_p0 + 1:)
+        avail_tok = kv%n_ctx - size(prompt_ids)
+        if (avail_tok <= 0) then
+          res%stop_reason = FT_STOP_CONTEXT_FULL
+          exit
+        end if
+        step_tok = min(max_step_tokens, avail_tok)
 
-      if (present(on_progress)) then
-        write (note, '(a,i0,a,i0,a)') "step ", step, ": reading ", size(delta_ids), " tokens"
-        call on_progress(trim(note))
-      end if
+        ! Compute exact KV prefix reuse against previous step
+        n_prev = size(prev_ids)
+        n_match = 0
+        if (.not. compacted .and. n_prev > 0) then
+          do i = 1, min(n_prev, min(size(prompt_ids) - 1, kv%n_used))
+            if (prev_ids(i) /= prompt_ids(i)) exit
+            n_match = i
+          end do
+        end if
+        if (n_match > 0) then
+          call ft_kv_cache_rewind(kv, n_match, start_p0)
+        else
+          call ft_kv_cache_reset(kv)
+          start_p0 = 0
+        end if
 
-      if (present(on_token)) then
-        call ft_generate_sampled_ref(model, kv, ws, delta_ids, max_step_tokens, sp, rng, gen_ids, &
-                                     status, use_opt=do_opt, use_par=do_par, deterministic=do_det, &
-                                     start_pos0=start_p0, cached_ids=prompt_ids(:start_p0), stop_str="</tool_call>", &
-                                     on_token=on_token, gen_stats=gstats, call_after=opening)
-      else
-        call ft_generate_sampled_ref(model, kv, ws, delta_ids, max_step_tokens, sp, rng, gen_ids, &
-                                     status, use_opt=do_opt, use_par=do_par, deterministic=do_det, &
-                                     start_pos0=start_p0, cached_ids=prompt_ids(:start_p0), stop_str="</tool_call>", &
-                                     gen_stats=gstats, call_after=opening)
-      end if
-      deallocate (delta_ids)
-      if (.not. ft_is_ok(status)) goto 900
+        allocate (delta_ids(size(prompt_ids) - start_p0))
+        delta_ids = prompt_ids(start_p0 + 1:)
 
-      ! Track only tokens physically evaluated into kv (final emitted token is not forwarded)
-      n_kv_gen = max(0, min(size(gen_ids), kv%n_used - size(prompt_ids)))
-      deallocate (prev_ids)
-      allocate (prev_ids(size(prompt_ids) + n_kv_gen))
-      prev_ids(1:size(prompt_ids)) = prompt_ids
-      if (n_kv_gen > 0) prev_ids(size(prompt_ids) + 1:) = gen_ids(1:n_kv_gen)
+        if (present(on_progress)) then
+          write (note, '(a,i0,a,i0,a)') "step ", step, ": reading ", size(delta_ids), " tokens"
+          call on_progress(trim(note))
+        end if
 
-      call ft_tokenizer_detokenize(model%tok, gen_ids, reply_text, status)
-      if (.not. ft_is_ok(status)) reply_text = ""
-      if (gstats%stopped_by_seq .and. index(reply_text, "</tool_call>") == 0) then
-        reply_text = reply_text // "</tool_call>"
+        if (present(on_token)) then
+          call ft_generate_sampled_ref(model, kv, ws, delta_ids, step_tok, sp, rng, gen_ids, &
+                                       status, use_opt=do_opt, use_par=do_par, deterministic=do_det, &
+                                       start_pos0=start_p0, cached_ids=prompt_ids(:start_p0), stop_str="</tool_call>", &
+                                       on_token=on_token, gen_stats=gstats, call_after=opening)
+        else
+          call ft_generate_sampled_ref(model, kv, ws, delta_ids, step_tok, sp, rng, gen_ids, &
+                                       status, use_opt=do_opt, use_par=do_par, deterministic=do_det, &
+                                       start_pos0=start_p0, cached_ids=prompt_ids(:start_p0), stop_str="</tool_call>", &
+                                       gen_stats=gstats, call_after=opening)
+        end if
+        deallocate (delta_ids)
+        if (.not. ft_is_ok(status)) then
+          if (status%code == FT_ERR_LIMIT) then
+            res%stop_reason = FT_STOP_CONTEXT_FULL
+            exit
+          else if (status%code == FT_ERR_CANCELLED) then
+            res%stop_reason = FT_STOP_CANCELLED
+            exit
+          end if
+          goto 900
+        end if
+
+        ! Track only tokens physically evaluated into kv (final emitted token is not forwarded)
+        n_kv_gen = max(0, min(size(gen_ids), kv%n_used - size(prompt_ids)))
+        deallocate (prev_ids)
+        allocate (prev_ids(size(prompt_ids) + n_kv_gen))
+        prev_ids(1:size(prompt_ids)) = prompt_ids
+        if (n_kv_gen > 0) prev_ids(size(prompt_ids) + 1:) = gen_ids(1:n_kv_gen)
+
+        call ft_tokenizer_detokenize(model%tok, gen_ids, reply_text, status)
+        if (.not. ft_is_ok(status)) reply_text = ""
+        if (gstats%stopped_by_seq) then
+          call ft_chat_find_call(opening // reply_text, p_open, p_close)
+          if (p_open > 0 .and. p_close == 0) reply_text = reply_text // "</tool_call>"
+        end if
       end if
 
       res%n_steps = step
@@ -1241,21 +2454,85 @@ contains
       sbuf(step)%step_num = step
       sbuf(step)%model_text = reply_text
       sbuf(step)%prompt_tokens = size(prompt_ids)
+      if (present(step_reply)) sbuf(step)%prompt_tokens = gstats%n_prompt
       sbuf(step)%cached_tokens = gstats%n_cached
       sbuf(step)%generated_tokens = gstats%n_generated
       sbuf(step)%tool_name = ""
       sbuf(step)%tool_output = ""
+      sbuf(step)%called_tool = .false.
+      sbuf(step)%tool_ok = .false.
+      sbuf(step)%malformed_call = .false.
+      sbuf(step)%truncated_call = .false.
+
+      if (gstats%stopped_by_cb) then
+        res%stop_reason = FT_STOP_CANCELLED
+        exit
+      end if
 
       has_call = .false.
+      tcall = ft_tool_call_t()
       if (tools_enabled) call ft_parse_tool_call(opening // reply_text, tcall, has_call)
-      if (has_call) then
-        call ft_agent_exec_tool(tcall, ctx, model%tok, tool_out, tool_ok, allow_files)
+
+      if (tools_enabled .and. tcall%has_tag .and. .not. tcall%valid) then
+        bad_call_streak = bad_call_streak + 1
+        tool_err_streak = 0
+        if (tcall%truncated) then
+          sbuf(step)%truncated_call = .true.
+          res%n_truncated_calls = res%n_truncated_calls + 1
+        else
+          sbuf(step)%malformed_call = .true.
+          res%n_malformed_calls = res%n_malformed_calls + 1
+        end if
+        if (allocated(tcall%name)) sbuf(step)%tool_name = tcall%name
+        if (allocated(tcall%error_msg) .and. len_trim(tcall%error_msg) > 0) then
+          tool_out = "error: " // trim(tcall%error_msg)
+        else if (tcall%truncated) then
+          tool_out = "error: truncated tool call: missing closing </tool_call> tag"
+        else
+          tool_out = "error: malformed tool call"
+        end if
+        sbuf(step)%tool_output = tool_out
+
+        obs_name = "invalid"
+        if (allocated(tcall%name)) then
+          if (len_trim(tcall%name) > 0) obs_name = trim(tcall%name)
+        end if
+        if (present(on_progress)) then
+          write (note, '(a,i0,a)') "step ", step, ": "
+          call on_progress(trim(note) // trim(merge("truncated_call", "malformed_call", tcall%truncated)))
+        end if
+
+        call ft_context_add_msg(ctx, "assistant", reply_text)
+        tool_msg = '<tool_response>{"tool":"' // ft_json_escape(obs_name) // &
+                   '","result":"' // ft_json_escape(tool_out) // '"}</tool_response>'
+        call ft_context_add_msg(ctx, "user", tool_msg)
+
+        if (bad_call_streak > retry_lim .or. step == n_lim) then
+          if (tcall%truncated) then
+            res%stop_reason = FT_STOP_TRUNCATED_CALL
+          else
+            res%stop_reason = FT_STOP_MALFORMED_CALL
+          end if
+          exit
+        end if
+      else if (has_call .and. tcall%valid) then
+        bad_call_streak = 0
+        if (present(registry)) then
+          call ft_agent_exec_tool(tcall, ctx, model%tok, tool_out, tool_ok, allow_files, registry)
+        else
+          call ft_agent_exec_tool(tcall, ctx, model%tok, tool_out, tool_ok, allow_files)
+        end if
         sbuf(step)%called_tool = .true.
         sbuf(step)%tool_ok = tool_ok
         sbuf(step)%tool_name = tcall%name
         sbuf(step)%tool_output = tool_out
         res%n_tool_calls = res%n_tool_calls + 1
-        if (tool_ok) res%n_tool_ok = res%n_tool_ok + 1
+        if (tool_ok) then
+          res%n_tool_ok = res%n_tool_ok + 1
+          tool_err_streak = 0
+        else
+          tool_err_streak = tool_err_streak + 1
+        end if
         if (present(on_progress)) then
           write (note, '(a,i0,a)') "step ", step, ": called "
           call on_progress(trim(note) // " " // trim(tcall%name) // trim(merge("        ", ", failed", tool_ok)))
@@ -1265,17 +2542,23 @@ contains
         tool_msg = '<tool_response>{"tool":"' // ft_json_escape(tcall%name) // &
                    '","result":"' // ft_json_escape(tool_out) // '"}</tool_response>'
         call ft_context_add_msg(ctx, "user", tool_msg)
+
+        if (.not. tool_ok .and. (tool_err_streak > retry_lim .or. step == n_lim)) then
+          res%stop_reason = FT_STOP_TOOL_ERROR
+          exit
+        end if
       else
         call ft_context_add_msg(ctx, "assistant", reply_text)
         res%final_answer = reply_text
+        res%stop_reason = FT_STOP_ANSWERED
         exit
       end if
 
       deallocate (prompt_ids, gen_ids)
     end do
 
-    if (len(res%final_answer) == 0 .and. res%n_steps > 0) then
-      res%final_answer = sbuf(res%n_steps)%model_text
+    if (res%stop_reason == FT_STOP_NONE) then
+      res%stop_reason = FT_STOP_STEP_LIMIT
     end if
 
     call system_clock(c1)
@@ -1301,7 +2584,8 @@ contains
   !===========================================================================
 
   subroutine ft_eval_run_suite(model, kv, ws, cases, max_tokens, sp, rng, &
-                               suite_res, status, chat_fmt, no_think, use_opt, use_par)
+                               suite_res, status, chat_fmt, no_think, use_opt, use_par, &
+                               registry)
     type(ft_model_t), intent(in) :: model
     type(ft_kv_cache_t), intent(inout) :: kv
     type(ft_workspace_t), intent(inout) :: ws
@@ -1313,8 +2597,9 @@ contains
     type(ft_status_t), intent(out) :: status
     integer, intent(in), optional :: chat_fmt
     logical, intent(in), optional :: no_think, use_opt, use_par
+    type(ft_tool_registry_t), intent(in), optional :: registry
     integer :: n, i, fmt_eff
-    logical :: do_nt, do_opt, do_par
+    logical :: do_nt, do_opt, do_par, can_pass
     type(ft_context_t) :: ctx
     type(ft_agent_result_t) :: ares
     type(ft_chat_msg_t) :: msg(1)
@@ -1332,10 +2617,12 @@ contains
     suite_res%total_secs = 0.0_real64
     if (allocated(suite_res%passed)) deallocate (suite_res%passed)
     if (allocated(suite_res%tool_calls)) deallocate (suite_res%tool_calls)
+    if (allocated(suite_res%stop_reasons)) deallocate (suite_res%stop_reasons)
     if (allocated(suite_res%secs)) deallocate (suite_res%secs)
-    allocate (suite_res%passed(n), suite_res%tool_calls(n), suite_res%secs(n))
+    allocate (suite_res%passed(n), suite_res%tool_calls(n), suite_res%stop_reasons(n), suite_res%secs(n))
     suite_res%passed = .false.
     suite_res%tool_calls = 0
+    suite_res%stop_reasons = FT_STOP_NONE
     suite_res%secs = 0.0_real64
 
     fmt_eff = FT_CHAT_AUTO
@@ -1349,16 +2636,26 @@ contains
 
     do i = 1, n
       call system_clock(c0, crate)
+      can_pass = .true.
       if (cases(i)%use_agent) then
-        call ft_context_init(ctx)
-        call ft_agent_run(model, kv, ws, ctx, cases(i)%prompt, 4, max_tokens, sp, rng, &
-                          ares, status, chat_fmt=fmt_eff, no_think=do_nt, &
-                          use_opt=do_opt, use_par=do_par)
+        if (present(registry)) then
+          call ft_context_init(ctx, registry=registry)
+          call ft_agent_run(model, kv, ws, ctx, cases(i)%prompt, 4, max_tokens, sp, rng, &
+                            ares, status, chat_fmt=fmt_eff, no_think=do_nt, &
+                            use_opt=do_opt, use_par=do_par, registry=registry)
+        else
+          call ft_context_init(ctx)
+          call ft_agent_run(model, kv, ws, ctx, cases(i)%prompt, 4, max_tokens, sp, rng, &
+                            ares, status, chat_fmt=fmt_eff, no_think=do_nt, &
+                            use_opt=do_opt, use_par=do_par)
+        end if
         if (.not. ft_is_ok(status)) return
         ans_txt = ares%final_answer
         suite_res%tool_calls(i) = ares%n_tool_calls
+        suite_res%stop_reasons(i) = ares%stop_reason
         suite_res%total_tool_calls = suite_res%total_tool_calls + ares%n_tool_calls
         suite_res%total_gen_tokens = suite_res%total_gen_tokens + ares%total_generated
+        can_pass = (ares%stop_reason == FT_STOP_ANSWERED)
       else
         call ft_kv_cache_reset(kv)
         msg(1)%role = "user"
@@ -1372,6 +2669,12 @@ contains
         call ft_tokenizer_detokenize(model%tok, gids, ans_txt, status)
         if (.not. ft_is_ok(status)) ans_txt = ""
         suite_res%total_gen_tokens = suite_res%total_gen_tokens + gstats%n_generated
+        if (gstats%stopped_by_cb) then
+          suite_res%stop_reasons(i) = FT_STOP_CANCELLED
+          can_pass = .false.
+        else
+          suite_res%stop_reasons(i) = FT_STOP_ANSWERED
+        end if
         deallocate (pids, gids)
       end if
       call system_clock(c1)
@@ -1380,7 +2683,7 @@ contains
       suite_res%secs(i) = dt
       suite_res%total_secs = suite_res%total_secs + dt
 
-      if (index(to_lower_ascii(ans_txt), to_lower_ascii(trim(cases(i)%expected))) > 0) then
+      if (can_pass .and. index(to_lower_ascii(ans_txt), to_lower_ascii(trim(cases(i)%expected))) > 0) then
         suite_res%passed(i) = .true.
         suite_res%n_passed = suite_res%n_passed + 1
       end if
@@ -1393,6 +2696,7 @@ contains
     character(len=*), intent(in) :: model_name
     type(ft_agent_result_t), intent(in) :: res
     integer, intent(in), optional :: unit
+    character(len=:), allocatable :: s_name, s_out, s_txt
     integer :: u, i
 
     u = output_unit
@@ -1401,6 +2705,7 @@ contains
     write (u, '(a)') "FORTRANSFORMER AGENTIC HARNESS TRACE (100% STANDARD FORTRAN 2018)"
     write (u, '(a)') repeat("=", 78)
     write (u, '(a,a)') "  model          ", trim(model_name)
+    write (u, '(a,a)') "  stop_reason    ", ft_agent_stop_name(res%stop_reason)
     write (u, '(a,a)') "  context        ", trim(ft_context_meter(res%final_ctx_tokens, res%ctx_limit))
     write (u, '(a,i0,a,i0,a,i0,a,i0,a,f0.2,a)') "  summary        steps=", res%n_steps, &
       "  tools=", res%n_tool_ok, "/", res%n_tool_calls, "  gen_tok=", res%total_generated, &
@@ -1412,11 +2717,19 @@ contains
       write (u, '(a,i0,a,i0,a,i0,a,i0,a)') "  [step ", res%steps(i)%step_num, &
         "] prompt=", res%steps(i)%prompt_tokens, " (cached=", res%steps(i)%cached_tokens, &
         ") gen=", res%steps(i)%generated_tokens, ""
+      s_name = ""; s_out = ""; s_txt = ""
+      if (allocated(res%steps(i)%tool_name)) s_name = res%steps(i)%tool_name
+      if (allocated(res%steps(i)%tool_output)) s_out = res%steps(i)%tool_output
+      if (allocated(res%steps(i)%model_text)) s_txt = res%steps(i)%model_text
       if (res%steps(i)%called_tool) then
-        write (u, '(a,a,a,l1,a,a)') "    tool_call  ", ft_terminal_text(trim(res%steps(i)%tool_name)), &
-          "  ok=", res%steps(i)%tool_ok, "  -> ", ft_terminal_text(trim(res%steps(i)%tool_output))
+        write (u, '(a,a,a,l1,a,a)') "    tool_call  ", ft_terminal_text(trim(s_name)), &
+          "  ok=", res%steps(i)%tool_ok, "  -> ", ft_terminal_text(trim(s_out))
+      else if (res%steps(i)%truncated_call) then
+        write (u, '(a,a)') "    truncated  ", ft_terminal_text(trim(s_out))
+      else if (res%steps(i)%malformed_call) then
+        write (u, '(a,a)') "    malformed  ", ft_terminal_text(trim(s_out))
       else
-        write (u, '(a,a)') "    final      ", ft_terminal_text(trim(res%steps(i)%model_text))
+        write (u, '(a,a)') "    final      ", ft_terminal_text(trim(s_txt))
       end if
     end do
     write (u, '(a)') repeat("=", 78)
@@ -1427,23 +2740,45 @@ contains
     type(ft_eval_case_t), intent(in) :: cases(:)
     type(ft_eval_suite_result_t), intent(in) :: res
     integer, intent(in), optional :: unit
-    integer :: u, i
+    integer :: u, i, counts(0:7)
     real(real64) :: pct
     character(len=4) :: ver_s
     character(len=5) :: mode_s
+    character(len=14) :: stop_s
+    character(len=:), allocatable :: summary_s
+    character(len=16) :: nbuf
 
     u = output_unit
     if (present(unit)) u = unit
     pct = 0.0_real64
     if (res%n_total > 0) pct = 100.0_real64 * real(res%n_passed, real64) / real(res%n_total, real64)
+    counts = 0
+    if (allocated(res%stop_reasons)) then
+      do i = 1, min(res%n_total, size(res%stop_reasons))
+        if (res%stop_reasons(i) >= 0_int32 .and. res%stop_reasons(i) <= 7_int32) then
+          counts(res%stop_reasons(i)) = counts(res%stop_reasons(i)) + 1
+        end if
+      end do
+    end if
+    summary_s = ""
+    do i = 1, 7
+      if (counts(i) > 0) then
+        write (nbuf, '(i0)') counts(i)
+        if (len(summary_s) > 0) summary_s = summary_s // "  "
+        summary_s = summary_s // ft_agent_stop_name(int(i, int32)) // "=" // trim(nbuf)
+      end if
+    end do
+    if (len(summary_s) == 0) summary_s = "none"
+
     write (u, '(a)') repeat("=", 78)
     write (u, '(a)') "FORTRANSFORMER AGENTIC EVAL SUITE SCORECARD (PURE FORTRAN 2018)"
     write (u, '(a)') repeat("=", 78)
     write (u, '(a,a)') "  model          ", trim(model_name)
     write (u, '(a,i0,a,i0,a,f5.1,a,i0,a,f6.2,a)') "  score          ", res%n_passed, "/", &
       res%n_total, " (", pct, "%)   tools=", res%total_tool_calls, "   time=", res%total_secs, " s"
+    write (u, '(a,a)') "  stop_reasons   ", summary_s
     write (u, '(a)') repeat("-", 78)
-    write (u, '(a)') "  id                 mode   status  tools   secs    expected"
+    write (u, '(a)') "  id                 mode   status  stop            tools   secs    expected"
     write (u, '(a)') repeat("-", 78)
     do i = 1, res%n_total
       if (res%passed(i)) then
@@ -1456,8 +2791,13 @@ contains
       else
         mode_s = "chat "
       end if
-      write (u, '(2x,a18,1x,a5,2x,a4,2x,i5,2x,f8.2,2x,a)') &
-        cases(i)%id, mode_s, ver_s, res%tool_calls(i), res%secs(i), trim(cases(i)%expected)
+      if (allocated(res%stop_reasons) .and. i <= size(res%stop_reasons)) then
+        stop_s = ft_agent_stop_name(res%stop_reasons(i))
+      else
+        stop_s = "none"
+      end if
+      write (u, '(2x,a18,1x,a5,2x,a4,2x,a14,2x,i5,2x,f8.2,2x,a)') &
+        cases(i)%id, mode_s, ver_s, stop_s, res%tool_calls(i), res%secs(i), trim(cases(i)%expected)
     end do
     write (u, '(a)') repeat("=", 78)
   end subroutine ft_print_eval_suite_report
