@@ -1,5 +1,14 @@
 # Release notes
 
+## 1.11.0
+
+CPU prefill feed-forward projections now pack activation panels with 4x2 tile blocking and fused Gate+Up sweeps, and linear-attention models keep an 8-slot in-memory tile snapshot bank, support speculative decoding rollback, and load `qwen35moe`.
+
+- Speed up quantized CPU prefill FFN projections (up to 2.19x AVX2 / 1.69x SSE2 on Q4_K, Q5_K, Q6_K, and Q8_0) via packed activation panels, 4x2 tile blocking, and fused Gate+Up kernels (#95, #177).
+- Add an 8-slot preallocated in-memory tile snapshot bank (`FT_RECURRENT_MAX_SNAPS = 8`) with gap-minimizing eviction, speculative `--draft` and `--lookup` snapshot rollback, and `qwen35moe` hybrid linear-attention MoE support with gated shared experts and `--expert-cache` compatibility (#144, #178).
+
+Library users should rebuild their module files.
+
 ## 1.10.0
 
 Agent, team and MCP runs now share a bounded in-memory KV prefix pool, record and replay run receipts, report typed stop reasons through a unified tool registry, index opt-in scoped call graphs, and compare measurement citation modes in a matched offline harness.
