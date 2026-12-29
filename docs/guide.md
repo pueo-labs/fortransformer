@@ -272,7 +272,7 @@ Add `fortransformer` to your project's `fpm.toml`:
 
 ```toml
 [dependencies]
-fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.9.0" }
+fortransformer = { git = "https://github.com/pueo-labs/fortransformer", tag = "v1.10.0" }
 ```
 
 Build your own program with `--profile release`. In one test the default fpm

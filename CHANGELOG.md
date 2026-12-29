@@ -1,5 +1,17 @@
 # Release notes
 
+## 1.10.0
+
+Agent, team and MCP runs now share a bounded in-memory KV prefix pool, record and replay run receipts, report typed stop reasons through a unified tool registry, index opt-in scoped call graphs, and compare measurement citation modes in a matched offline harness.
+
+- Add typed agent stop reasons, call retry handling, and a unified tool registry across agent runs (#170).
+- Add opt-in scoped call-graph extraction and hashed storage in `fortransformer graph` (#159, #171).
+- Add record and replay run receipts for `agent` and `team` runs (#158, #172).
+- Add a bounded in-memory KV prefix pool reused across `agent`, `team`, and `mcp` calls (#157, #173).
+- Add a matched three-arm measurement citation comparison harness (`samples/measurement_evidence/measurement_compare.f90`) with negative controls (#163, #174).
+
+Library users should rebuild their module files.
+
 ## 1.9.0
 
 Closed-set choices and typed output can now start from a cached KV prefix, and the Fortran source graph distinguishes interfaces, submodules and explicit imports.
