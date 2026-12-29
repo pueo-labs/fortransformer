@@ -73,6 +73,11 @@ fpm build --compiler flang --flag "-O3 -ffp-contract=off -fopenmp -fdo-concurren
 
 # On x86_64 with AVX2, add this to --flag for about twice the prompt speed:
 #   -march=x86-64-v3 -mllvm -vectorizer-maximize-bandwidth
+#
+# On Arm64 with FEAT_DotProd, add one of these to --flag to select the 8-bit
+# Q4_K/Q6_K dot-product path (see docs/inference-comparison.md#8-bit-k-quant-dot-products-for-arm):
+#   Apple Silicon: -mcpu=apple-m1
+#   Linux Arm64:   -march=armv8.2-a+dotprod  (or -march=armv8.4-a / -mcpu=neoverse-n1)
 ```
 
 Release downloads with `-threads` in the name use every core. The others use

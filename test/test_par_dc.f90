@@ -34,11 +34,14 @@ program test_par_dc
                             ft_matvec_f16_dc, ft_matvec_bf16_dc, &
                             ft_matvec_q8_0_dc, ft_matvec_q4_0_dc, ft_matvec_q5_0_dc, &
                             ft_matvec_q4_k_dc, ft_matvec_q5_k_dc, ft_matvec_q6_k_dc, &
+                            ft_matvec_q4_k_i8_dc, ft_matvec_q6_k_i8_dc, &
                             ft_matmul_f32_dc, ft_matmul_f16_dc, ft_matmul_bf16_dc, &
                             ft_matmul_q8_0_dc, ft_matmul_q4_0_dc, ft_matmul_q5_0_dc, &
                             ft_matmul_q4_k_dc, ft_matmul_q5_k_dc, ft_matmul_q6_k_dc, ft_quantize_q8_k_wide, &
+                            ft_matmul_q4_k_i8_dc, ft_matmul_q6_k_i8_dc, &
                             ft_matmul_gate_up_q4_k_dc, ft_matmul_gate_up_q5_k_dc, &
                             ft_matmul_gate_up_q6_k_dc, ft_matmul_gate_up_q8_0_dc, &
+                            ft_matmul_gate_up_q4_k_i8_dc, ft_matmul_gate_up_q6_k_i8_dc, &
                             ft_attention_gqa_f32_dc, ft_attention_gqa_f16kv_dc, ft_attention_gqa_q8kv_dc, &
                             ft_attention_gqa_batch_f32_dc, ft_attention_gqa_batch_f16kv_dc, &
                             ft_attention_gqa_batch_q8kv_dc, &
@@ -168,6 +171,8 @@ contains
     call ft_matvec_q4_k_opt(y_opt, w_q4k, N_IN, N_OUT, .true., ak_sc, ak_q, ak_bs)
     call ft_matvec_q4_k_dc(y_dc, w_q4k, N_IN, N_OUT, .true., ak_sc, ak_q, ak_bs)
     call assert_bits_eq(y_opt, y_dc, "FAIL: Q4_K dc != opt")
+    call ft_matvec_q4_k_i8_dc(y_dc, w_q4k, N_IN, N_OUT, .true., ak_sc, ak_q, ak_bs)
+    call assert_bits_eq(y_opt, y_dc, "FAIL: Q4_K i8 dc != opt")
 
     call ft_matvec_q5_k_opt(y_opt, w_q5k, N_IN, N_OUT, .true., ak_sc, ak_q, ak_bs)
     call ft_matvec_q5_k_dc(y_dc, w_q5k, N_IN, N_OUT, .true., ak_sc, ak_q, ak_bs)
@@ -176,6 +181,8 @@ contains
     call ft_matvec_q6_k_opt(y_opt, w_q6k, N_IN, N_OUT, .true., ak_sc, ak_q)
     call ft_matvec_q6_k_dc(y_dc, w_q6k, N_IN, N_OUT, .true., ak_sc, ak_q)
     call assert_bits_eq(y_opt, y_dc, "FAIL: Q6_K dc != opt")
+    call ft_matvec_q6_k_i8_dc(y_dc, w_q6k, N_IN, N_OUT, .true., ak_sc, ak_q)
+    call assert_bits_eq(y_opt, y_dc, "FAIL: Q6_K i8 dc != opt")
   end subroutine test_dc_matvecs_bit_identical_to_opt
 
   subroutine test_projection_tiles()
@@ -234,6 +241,13 @@ contains
           call ft_matvec_q4_k_dc(ref(1:nr), q4, n, nr, le, scale(:,t), a(:,t), sums(:,t))
           call assert_bits_eq(ref(1:nr), y(1:nr,t), "Q4_K row mismatch")
         end do
+        call ft_matmul_q4_k_i8_dc(y(1:nr, :), q4, n, nr, le, scale, wide, sums, nb)
+        do t = 1, nb
+          call ft_matvec_q4_k_opt(ref(1:nr), q4, n, nr, le, scale(:,t), a(:,t), sums(:,t))
+          call assert_bits_eq(ref(1:nr), y(1:nr,t), "Q4_K i8 batched tile mismatch")
+          call ft_matvec_q4_k_i8_dc(ref(1:nr), q4, n, nr, le, scale(:,t), a(:,t), sums(:,t))
+          call assert_bits_eq(ref(1:nr), y(1:nr,t), "Q4_K i8 row mismatch")
+        end do
         call ft_matmul_q5_k_dc(y(1:nr, :), q5, n, nr, le, scale, wide, sums, nb)
         do t = 1, nb
           call ft_matvec_q5_k_opt(ref(1:nr), q5, n, nr, le, scale(:,t), a(:,t), sums(:,t))
@@ -245,6 +259,13 @@ contains
           call assert_bits_eq(ref(1:nr), y(1:nr,t), "Q6_K batched tile mismatch")
           call ft_matvec_q6_k_dc(ref(1:nr), q6, n, nr, le, scale(:,t), a(:,t))
           call assert_bits_eq(ref(1:nr), y(1:nr,t), "Q6_K row mismatch")
+        end do
+        call ft_matmul_q6_k_i8_dc(y(1:nr, :), q6, n, nr, le, scale, wide, nb)
+        do t = 1, nb
+          call ft_matvec_q6_k_opt(ref(1:nr), q6, n, nr, le, scale(:,t), a(:,t))
+          call assert_bits_eq(ref(1:nr), y(1:nr,t), "Q6_K i8 batched tile mismatch")
+          call ft_matvec_q6_k_i8_dc(ref(1:nr), q6, n, nr, le, scale(:,t), a(:,t))
+          call assert_bits_eq(ref(1:nr), y(1:nr,t), "Q6_K i8 row mismatch")
         end do
       end do
     end do
@@ -384,6 +405,11 @@ contains
         call assert_bits_eq(rg(:, t), yg(:, t), "FAIL: fused batched Q4_K gate != dc")
         call assert_bits_eq(rg(:, t), yu(:, t), "FAIL: fused batched Q4_K up != dc")
       end do
+      call ft_matmul_gate_up_q4_k_i8_dc(yg, yu, w_q4k, w_q4k, N_IN, N_OUT, .true., ak_sc, ak_wide, ak_bs, NB)
+      do t = 1, NB
+        call assert_bits_eq(rg(:, t), yg(:, t), "FAIL: fused batched Q4_K i8 gate != dc")
+        call assert_bits_eq(rg(:, t), yu(:, t), "FAIL: fused batched Q4_K i8 up != dc")
+      end do
 
       call ft_matmul_q5_k_dc(rg, w_q5k, N_IN, N_OUT, .true., ak_sc, ak_wide, ak_bs, NB)
       call ft_matmul_gate_up_q5_k_dc(yg, yu, w_q5k, w_q5k, N_IN, N_OUT, .true., ak_sc, ak_wide, ak_bs, NB)
@@ -397,6 +423,11 @@ contains
       do t = 1, NB
         call assert_bits_eq(rg(:, t), yg(:, t), "FAIL: fused batched Q6_K gate != dc")
         call assert_bits_eq(rg(:, t), yu(:, t), "FAIL: fused batched Q6_K up != dc")
+      end do
+      call ft_matmul_gate_up_q6_k_i8_dc(yg, yu, w_q6k, w_q6k, N_IN, N_OUT, .true., ak_sc, ak_wide, NB)
+      do t = 1, NB
+        call assert_bits_eq(rg(:, t), yg(:, t), "FAIL: fused batched Q6_K i8 gate != dc")
+        call assert_bits_eq(rg(:, t), yu(:, t), "FAIL: fused batched Q6_K i8 up != dc")
       end do
 
       call ft_matmul_q8_0_dc(rg, w_q8, N_IN, N_OUT, .true., a8_sc, a8_q, NB)
@@ -712,7 +743,7 @@ contains
   !> ft_deltanet.f90, and ft_math_portable.f90 has default(none), zero cross-module
   !> calls, zero ieee_arithmetic global constants, and zero int(..., int8) narrowing.
   subroutine test_gpu_offload_purity_gate()
-    call check_dc_purity_file("src/kernels/ft_kernels_par.f90", 30)
+    call check_dc_purity_file("src/kernels/ft_kernels_par.f90", 36)
     call check_dc_purity_file("src/kernels/ft_deltanet.f90", 1)
     call check_dc_purity_file("src/core/ft_math_portable.f90", 2)
   end subroutine test_gpu_offload_purity_gate
@@ -749,9 +780,27 @@ contains
       if (len_trim(code) == 0) cycle
 
       if (index(code, "function row_dot_quant_any(") > 0 .or. &
-          index(code, "function ft_exp_portable(") > 0) in_helper = .true.
+          index(code, "function ft_exp_portable(") > 0 .or. &
+          index(code, "function q4_k_dot_i8(") > 0 .or. &
+          index(code, "function q4_k_block_sum_i8(") > 0 .or. &
+          index(code, "function q6_k_block_sum_i8(") > 0 .or. &
+          index(code, "subroutine q4_k_unpack_i8(") > 0 .or. &
+          index(code, "subroutine q6_k_unpack_i8(") > 0 .or. &
+          index(code, "subroutine tile_dots_i8_32_4(") > 0 .or. &
+          index(code, "subroutine tile_dots_i8_16_4(") > 0 .or. &
+          index(code, "subroutine matmul_q4_k_tile_i8(") > 0 .or. &
+          index(code, "subroutine matmul_q6_k_tile_i8(") > 0) in_helper = .true.
       if (index(code, "end function row_dot_quant_any") > 0 .or. &
-          index(code, "end function ft_exp_portable") > 0) in_helper = .false.
+          index(code, "end function ft_exp_portable") > 0 .or. &
+          index(code, "end function q4_k_dot_i8") > 0 .or. &
+          index(code, "end function q4_k_block_sum_i8") > 0 .or. &
+          index(code, "end function q6_k_block_sum_i8") > 0 .or. &
+          index(code, "end subroutine q4_k_unpack_i8") > 0 .or. &
+          index(code, "end subroutine q6_k_unpack_i8") > 0 .or. &
+          index(code, "end subroutine tile_dots_i8_32_4") > 0 .or. &
+          index(code, "end subroutine tile_dots_i8_16_4") > 0 .or. &
+          index(code, "end subroutine matmul_q4_k_tile_i8") > 0 .or. &
+          index(code, "end subroutine matmul_q6_k_tile_i8") > 0) in_helper = .false.
 
       if (index(code, "do concurrent") == 1) then
         if (index(code, "default(none)") == 0) then

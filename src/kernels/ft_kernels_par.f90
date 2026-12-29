@@ -32,13 +32,17 @@ module ft_kernels_par
   public :: ft_matvec_f16_dc, ft_matvec_bf16_dc
   public :: ft_matvec_q8_0_dc, ft_matvec_q4_0_dc, ft_matvec_q5_0_dc
   public :: ft_matvec_q4_k_dc, ft_matvec_q5_k_dc, ft_matvec_q6_k_dc
+  public :: ft_matvec_q4_k_i8_dc, ft_matvec_q6_k_i8_dc
   public :: ft_matmul_f32_dc, ft_matmul_f16_dc, ft_matmul_bf16_dc
   public :: ft_lora_add_dc
   public :: ft_matvec_lowbit, ft_matmul_lowbit_dc, ft_matmul_smallblock_dc
   public :: ft_matmul_q8_0_dc, ft_matmul_q4_0_dc, ft_matmul_q5_0_dc
   public :: ft_matmul_q4_k_dc, ft_matmul_q5_k_dc, ft_matmul_q6_k_dc, ft_quantize_q8_k_wide
+  public :: ft_matmul_q4_k_i8_dc, ft_matmul_q6_k_i8_dc
   public :: ft_matmul_gate_up_q4_k_dc, ft_matmul_gate_up_q5_k_dc, &
             ft_matmul_gate_up_q6_k_dc, ft_matmul_gate_up_q8_0_dc
+  public :: ft_matmul_gate_up_q4_k_i8_dc, ft_matmul_gate_up_q6_k_i8_dc
+  public :: ft_kquant_dot_i8_active, ft_kquant_dot_i8_options
   public :: ft_attention_gqa_f32_dc, ft_attention_gqa_f16kv_dc, &
             ft_attention_gqa_q8kv_dc
   public :: ft_attention_gqa_f16kv_grouped_dc, ft_grouped_heads_fit
@@ -69,6 +73,24 @@ module ft_kernels_par
   ! then one running sum is fastest. Without it, or on Arm, four sums are. The
   ! results are the same exact integers. See docs/inference-comparison.md.
   logical, parameter :: ONE_SUM = index(compiler_options(), "vectorizer-maximize-bandwidth") > 0
+  ! On Arm64 targets with FEAT_DotProd (Apple Silicon, Armv8.2-A+dotprod,
+  ! Armv8.4-A+, Armv9-A, Neoverse), Flang 23 lowers int(a, int32)*int(b, int32)
+  ! over int8 arrays into `sdot` instead of `smlal` (4x fewer multiply ops).
+  ! Integer sums stay exact, so outputs keep T0 bit-identity.
+  logical, parameter :: DOT_I8 = &
+    (index(compiler_options(), "dotprod") > 0 .and. &
+     index(compiler_options(), "nodotprod") == 0) .or. &
+    index(compiler_options(), "apple-m") > 0 .or. &
+    index(compiler_options(), "arm64-apple") > 0 .or. &
+    index(compiler_options(), "aarch64-apple") > 0 .or. &
+    index(compiler_options(), "armv8.4") > 0 .or. &
+    index(compiler_options(), "armv8.5") > 0 .or. &
+    index(compiler_options(), "armv8.6") > 0 .or. &
+    index(compiler_options(), "armv8.7") > 0 .or. &
+    index(compiler_options(), "armv8.8") > 0 .or. &
+    index(compiler_options(), "armv8.9") > 0 .or. &
+    index(compiler_options(), "armv9") > 0 .or. &
+    index(compiler_options(), "neoverse-") > 0
   integer, parameter :: TOKEN_LANES = 8 !! tokens that share one vector at the end of a superblock
   ! Independent value channels, one FP64 accumulator per lane.
   integer, parameter :: VALUE_TILE = 32
@@ -99,6 +121,31 @@ module ft_kernels_par
   integer(int64), parameter :: DC_U32_S1_BASE = 2130706432_int64 ! 0x7f000000
 
 contains
+
+  !> Report whether this compilation unit selected the int8 K-quant dot path.
+  pure logical function ft_kquant_dot_i8_active() result(use_i8)
+    use_i8 = DOT_I8
+  end function ft_kquant_dot_i8_active
+
+  !> Option-string predicate matching the compile-time DOT_I8 selector.
+  !> Kept pure so offline tests verify all Arm64, Apple, Linux, x86 and GPU flag strings.
+  pure logical function ft_kquant_dot_i8_options(opts) result(use_i8)
+    character(len=*), intent(in) :: opts
+
+    use_i8 = &
+      (index(opts, "dotprod") > 0 .and. index(opts, "nodotprod") == 0) .or. &
+      index(opts, "apple-m") > 0 .or. &
+      index(opts, "arm64-apple") > 0 .or. &
+      index(opts, "aarch64-apple") > 0 .or. &
+      index(opts, "armv8.4") > 0 .or. &
+      index(opts, "armv8.5") > 0 .or. &
+      index(opts, "armv8.6") > 0 .or. &
+      index(opts, "armv8.7") > 0 .or. &
+      index(opts, "armv8.8") > 0 .or. &
+      index(opts, "armv8.9") > 0 .or. &
+      index(opts, "armv9") > 0 .or. &
+      index(opts, "neoverse-") > 0
+  end function ft_kquant_dot_i8_options
 
   pure real(real32) function reduce8_tree(a) result(s)
     real(real32), intent(in) :: a(0:7)
@@ -730,6 +777,82 @@ contains
     end do
   end subroutine ft_matvec_q5_k_dc
 
+  !> Output-parallel Q4_K matvec using the int8 byte-product group-scaled dot path.
+  !> Integer sums are exact, so every output bit matches ft_matvec_q4_k_opt (T0).
+  pure subroutine ft_matvec_q4_k_i8_dc(y, w_raw, n_in, n_out, is_le, act_sc, act_q, act_bs)
+    real(real32), contiguous, intent(out) :: y(:)
+    integer(int8), contiguous, intent(in) :: w_raw(:), act_q(:)
+    real(real32), contiguous, intent(in) :: act_sc(:)
+    integer(int32), contiguous, intent(in) :: act_bs(:)
+    integer, intent(in) :: n_in, n_out
+    logical, intent(in) :: is_le
+    integer :: n_sb, j, b, g, bs_base, act_base
+    integer(int64) :: row_bytes, row_off, off
+    integer(int8) :: q_code(0:31, 0:7)
+    integer(int32) :: sc(0:7), mn(0:7), aux, sumi
+    real(real32) :: sumf, d_w, dmin_w, d_a
+
+    n_sb = n_in / FT_QK_K
+    row_bytes = int(n_sb, int64) * int(FT_Q4_K_BYTES, int64)
+
+    do concurrent (j = 1:n_out) default(none) &
+        shared(y, w_raw, act_sc, act_q, act_bs, n_sb, row_bytes, is_le) &
+        local(row_off, off, sumf, d_w, dmin_w, d_a, q_code, sc, mn, aux, sumi, &
+              b, g, bs_base, act_base)
+      row_off = int(j - 1, int64) * row_bytes + 1_int64
+      sumf = 0.0_real32
+      do b = 0, n_sb - 1
+        off = row_off + int(b, int64) * int(FT_Q4_K_BYTES, int64)
+        d_w    = f16_decode_bytes_dc(w_raw, off, is_le)
+        dmin_w = f16_decode_bytes_dc(w_raw, off + 2_int64, is_le)
+        d_a    = act_sc(b + 1)
+        call q4_k_unpack_i8(w_raw(off + 4_int64:off + 143_int64), q_code, sc, mn)
+        bs_base = b * 16
+        sumi = 0_int32
+        do g = 0, 7
+          sumi = sumi + (act_bs(bs_base + 2 * g + 1) + act_bs(bs_base + 2 * g + 2)) * mn(g)
+        end do
+        act_base = b * FT_QK_K + 1
+        aux = q4_k_dot_i8(q_code, sc, act_q(act_base:act_base + 255))
+        sumf = sumf + (d_w * d_a) * real(aux, real32) - (dmin_w * d_a) * real(sumi, real32)
+      end do
+      y(j) = sumf
+    end do
+  end subroutine ft_matvec_q4_k_i8_dc
+
+  !> Output-parallel Q6_K matvec using the int8 byte-product group-scaled dot path.
+  !> Integer sums are exact, so every output bit matches ft_matvec_q6_k_opt (T0).
+  pure subroutine ft_matvec_q6_k_i8_dc(y, w_raw, n_in, n_out, is_le, act_sc, act_q)
+    real(real32), contiguous, intent(out) :: y(:)
+    integer(int8), contiguous, intent(in) :: w_raw(:), act_q(:)
+    real(real32), contiguous, intent(in) :: act_sc(:)
+    integer, intent(in) :: n_in, n_out
+    logical, intent(in) :: is_le
+    integer :: n_sb, j, b, act_base
+    integer(int64) :: row_bytes, row_off, off
+    integer(int32) :: aux
+    real(real32) :: sumf, d_w, d_a
+
+    n_sb = n_in / FT_QK_K
+    row_bytes = int(n_sb, int64) * int(FT_Q6_K_BYTES, int64)
+
+    do concurrent (j = 1:n_out) default(none) &
+        shared(y, w_raw, act_sc, act_q, n_sb, row_bytes, is_le) &
+        local(row_off, off, sumf, d_w, d_a, aux, b, act_base)
+      row_off = int(j - 1, int64) * row_bytes + 1_int64
+      sumf = 0.0_real32
+      do b = 0, n_sb - 1
+        off = row_off + int(b, int64) * int(FT_Q6_K_BYTES, int64)
+        d_w = f16_decode_bytes_dc(w_raw, off + 208_int64, is_le)
+        d_a = act_sc(b + 1)
+        act_base = b * FT_QK_K + 1
+        aux = q6_k_block_sum_i8(w_raw(off:off + 207_int64), act_q(act_base:act_base + 255))
+        sumf = sumf + (d_w * d_a) * real(aux, real32)
+      end do
+      y(j) = sumf
+    end do
+  end subroutine ft_matvec_q6_k_i8_dc
+
   !> Wave 20 GPU-offload-pure output-parallel Q6_K matvec: fused zero-tile
   !> unpack + exact scalar int32 inner reductions (T0 bit-identical to _opt).
   pure subroutine ft_matvec_q6_k_dc(y, w_raw, n_in, n_out, is_le, act_sc, act_q)
@@ -743,6 +866,10 @@ contains
     integer(int32) :: aux, t1, t2, t3, t4, ql0, ql1, qhb, s0, s2, s4, s6
     real(real32) :: sumf, d_w, d_a
 
+    if (DOT_I8) then
+      call ft_matvec_q6_k_i8_dc(y, w_raw, n_in, n_out, is_le, act_sc, act_q)
+      return
+    end if
     n_sb = n_in / FT_QK_K
     row_bytes = int(n_sb, int64) * int(FT_Q6_K_BYTES, int64)
 
@@ -1565,6 +1692,10 @@ contains
     integer(int16) :: code, lo, hi, a0, a1, c0, c1, sc(0:7), mn(0:7), q0, q2, coeff(0:63, 0:3)
     integer :: g, l
 
+    if (DOT_I8) then
+      s = q4_k_block_sum_i8(w, act)
+      return
+    end if
     if (ONE_SUM) then
       call q4_k_unpack(w, coeff, mn)
       s = block_dot(coeff, act)
@@ -1612,6 +1743,10 @@ contains
     integer(int16) :: a0, a1, a2, a3, l0, l1, h, c0, c1, c2, c3, x0, x1, x2, x3
     integer :: half, ig, l, i
 
+    if (DOT_I8) then
+      s = q6_k_block_sum_i8(w, act)
+      return
+    end if
     s = 0_int32
     do half = 0, 1
       do ig = 0, 1
@@ -1642,6 +1777,55 @@ contains
       end do
     end do
   end function q6_k_block_sum
+
+  !> Exact int32 Q4_K group-scaled byte dot over 8 groups of 32 int8 codes and
+  !> 8 groups of 32 int8 activations. Structured for Arm64 `sdot` lowering.
+  pure integer(int32) function q4_k_dot_i8(q_code, sc, act) result(s)
+    integer(int8), intent(in) :: q_code(0:31, 0:7), act(0:31, 0:7)
+    integer(int32), intent(in) :: sc(0:7)
+    integer(int32) :: sg
+    integer :: g, l
+
+    s = 0_int32
+    do g = 0, 7
+      sg = 0_int32
+      do l = 0, 31
+        sg = sg + int(q_code(l, g), int32) * int(act(l, g), int32)
+      end do
+      s = s + sc(g) * sg
+    end do
+  end function q4_k_dot_i8
+
+  !> Exact int32 Q4_K superblock sum using pure int8 byte products scaled per
+  !> 32-element group (zero int(..., int8) or int8 shift; GPU-offload pure).
+  pure integer(int32) function q4_k_block_sum_i8(w, act) result(s)
+    integer(int8), intent(in) :: w(0:139), act(0:31, 0:7)
+    integer(int8) :: q_code(0:31, 0:7)
+    integer(int32) :: sc(0:7), mn(0:7)
+
+    call q4_k_unpack_i8(w, q_code, sc, mn)
+    s = q4_k_dot_i8(q_code, sc, act)
+  end function q4_k_block_sum_i8
+
+  !> Exact int32 Q6_K superblock sum using pure int8 byte products (-32..31
+  !> times -128..127) scaled per 16-element group by signed int8 scale (-128..127).
+  !> Structured for Arm64 `sdot` lowering; zero int(..., int8) or int8 shift.
+  pure integer(int32) function q6_k_block_sum_i8(w, act) result(s)
+    integer(int8), intent(in) :: w(0:207), act(0:15, 0:15)
+    integer(int8) :: q_code(0:15, 0:15)
+    integer(int32) :: sc(0:15), sg
+    integer :: g, l
+
+    call q6_k_unpack_i8(w, q_code, sc)
+    s = 0_int32
+    do g = 0, 15
+      sg = 0_int32
+      do l = 0, 15
+        sg = sg + int(q_code(l, g), int32) * int(act(l, g), int32)
+      end do
+      s = s + sc(g) * sg
+    end do
+  end function q6_k_block_sum_i8
 
   !> Single-row quantized dot helper dispatched by FT_QT_* tag (T0 bit-identical
   !> to the per-dtype _dc kernels; enables single-barrier fused QKV and Gate+Up).
@@ -2662,6 +2846,105 @@ contains
     end do
   end subroutine pack_k_panel
 
+  !> Pack active token group t0..t1 into contiguous int8 superblock activation
+  !> panels act_p8(FT_QK_K, 1:n_tc, 0:n_sb-1) (256-byte column stride, half the
+  !> footprint of int16 panels) plus token-major scales and paired group sums.
+  !> Runs outside do concurrent so int(..., int8) stays host-only for GPU purity.
+  pure subroutine pack_k_panel_i8(act_q, act_sc, act_p8, scale_t, n_sb, t0, t1, act_bs, pair_t)
+    integer(int16), contiguous, intent(in) :: act_q(:, :)
+    real(real32), contiguous, intent(in) :: act_sc(:, :)
+    integer(int8), contiguous, intent(out) :: act_p8(:, :, 0:)
+    real(real32), contiguous, intent(out) :: scale_t(:, 0:)
+    integer, intent(in) :: n_sb, t0, t1
+    integer(int32), contiguous, intent(in), optional :: act_bs(:, :)
+    integer(int32), contiguous, intent(out), optional :: pair_t(:, 0:, 0:)
+    integer :: b, g, l, t, tc, n_tc, n_pad, base
+
+    n_tc = t1 - t0 + 1
+    n_pad = padded(n_tc)
+    do b = 0, n_sb - 1
+      base = b * FT_QK_K
+      do tc = 1, n_tc
+        t = t0 + tc - 1
+        scale_t(tc, b) = act_sc(b + 1, t)
+        do l = 1, FT_QK_K
+          act_p8(l, tc, b) = int(act_q(base + l, t), int8)
+        end do
+      end do
+      do tc = n_tc + 1, n_pad
+        scale_t(tc, b) = 0.0_real32
+      end do
+      if (present(pair_t)) then
+        do g = 0, 7
+          do tc = 1, n_tc
+            t = t0 + tc - 1
+            pair_t(tc, g, b) = act_bs(16 * b + 2 * g + 1, t) + act_bs(16 * b + 2 * g + 2, t)
+          end do
+          do tc = n_tc + 1, n_pad
+            pair_t(tc, g, b) = 0_int32
+          end do
+        end do
+      end if
+    end do
+  end subroutine pack_k_panel_i8
+
+  !> Unpack a Q4_K superblock into 8 groups of 32 signed int8 nibble codes
+  !> (values in 0..15), 8 group scales (0..63), and 8 group minimums (0..63).
+  !> Uses pure int8 bit/arithmetic ops (zero int(..., int8), zero int8 shift).
+  pure subroutine q4_k_unpack_i8(w, q_code, sc, mn)
+    integer(int8), intent(in) :: w(0:139)
+    integer(int8), intent(out) :: q_code(0:31, 0:7)
+    integer(int32), intent(out) :: sc(0:7), mn(0:7)
+    integer(int16) :: sc16(0:7), mn16(0:7)
+    integer(int8) :: b
+    integer :: g, l
+
+    call scales_unpack(w(0:11), sc16, mn16)
+    do g = 0, 7
+      sc(g) = int(sc16(g), int32)
+      mn(g) = int(mn16(g), int32)
+    end do
+    do g = 0, 3
+      do l = 0, 31
+        b = w(12 + 32 * g + l)
+        q_code(l, 2 * g)     = iand(b, 15_int8)
+        q_code(l, 2 * g + 1) = ior(iand(b, 112_int8) / 16_int8, merge(8_int8, 0_int8, b < 0_int8))
+      end do
+    end do
+  end subroutine q4_k_unpack_i8
+
+  !> Unpack a Q6_K superblock into 16 groups of 16 signed int8 codes (-32..31)
+  !> and 16 signed int32 group scales (-128..127).
+  !> Uses pure int8 bit/arithmetic ops (zero int(..., int8), zero int8 shift).
+  pure subroutine q6_k_unpack_i8(w, q_code, sc)
+    integer(int8), intent(in) :: w(0:207)
+    integer(int8), intent(out) :: q_code(0:15, 0:15)
+    integer(int32), intent(out) :: sc(0:15)
+    integer(int8) :: low, next, high, lo_hi, nx_hi, hi_67
+    integer :: half, i, l, g0
+
+    do g0 = 0, 15
+      sc(g0) = int(w(192 + g0), int32)
+    end do
+    do half = 0, 1
+      g0 = 8 * half
+      do i = 0, 1
+        do l = 0, 15
+          low  = w(64 * half + 16 * i + l)
+          next = w(64 * half + 32 + 16 * i + l)
+          high = w(128 + 32 * half + 16 * i + l)
+          lo_hi = ior(iand(low, 112_int8) / 16_int8, merge(8_int8, 0_int8, low < 0_int8))
+          nx_hi = ior(iand(next, 112_int8) / 16_int8, merge(8_int8, 0_int8, next < 0_int8))
+          hi_67 = ior(iand(high, 64_int8) / 4_int8, merge(32_int8, 0_int8, high < 0_int8))
+          q_code(l, g0 + i)     = ior(iand(low, 15_int8), iand(high, 3_int8) * 16_int8) - 32_int8
+          q_code(l, g0 + i + 2) = ior(iand(next, 15_int8), iand(high, 12_int8) * 4_int8) - 32_int8
+          q_code(l, g0 + i + 4) = ior(lo_hi, iand(high, 48_int8)) - 32_int8
+          q_code(l, g0 + i + 6) = ior(nx_hi, hi_67) - 32_int8
+        end do
+      end do
+    end do
+  end subroutine q6_k_unpack_i8
+
   !> Weight coefficients of a Q4_K superblock: a six-bit scale times a four-bit
   !> code. w starts at the 12 bytes of scales and minimums. Fixed sizes let the
   !> compiler use whole vectors wherever this is called from.
@@ -2811,6 +3094,306 @@ contains
     end if
   end subroutine tile_dots_4
 
+  !> Exact int32 dot products of up to ROW_BLOCK Q4_K int8-code superblocks
+  !> (8 groups of 32 int8 codes + 8 int32 scales) against n_tc packed int8
+  !> activation columns. Each 32-term inner reduction uses int(a, int32) *
+  !> int(b, int32) over contiguous int8 arrays so Flang 23 / Arm64 emits `sdot`.
+  pure subroutine tile_dots_i8_32_4(q_code, sc, act_blk, group, rows, n_tc, acc)
+    integer(int8), intent(in) :: q_code(32, 0:7, ROW_BLOCK)
+    integer(int32), intent(in) :: sc(0:7, ROW_BLOCK)
+    integer, intent(in) :: group, rows, n_tc
+    integer(int8), intent(in) :: act_blk(32, 0:7, group)
+    integer(int32), intent(inout) :: acc(MAX_GROUP, ROW_BLOCK)
+    integer(int32) :: a10, a20, a30, a40, a11, a21, a31, a41
+    integer(int32) :: s10, s20, s30, s40, s11, s21, s31, s41
+    integer :: g, l, tc, tc2, r
+
+    if (rows == ROW_BLOCK) then
+      tc2 = 2 * (n_tc / 2)
+      do tc = 1, tc2, 2
+        a10 = 0_int32; a20 = 0_int32; a30 = 0_int32; a40 = 0_int32
+        a11 = 0_int32; a21 = 0_int32; a31 = 0_int32; a41 = 0_int32
+        do g = 0, 7
+          s10 = 0_int32; s20 = 0_int32; s30 = 0_int32; s40 = 0_int32
+          s11 = 0_int32; s21 = 0_int32; s31 = 0_int32; s41 = 0_int32
+          do l = 1, 32
+            s10 = s10 + int(q_code(l, g, 1), int32) * int(act_blk(l, g, tc), int32)
+            s20 = s20 + int(q_code(l, g, 2), int32) * int(act_blk(l, g, tc), int32)
+            s30 = s30 + int(q_code(l, g, 3), int32) * int(act_blk(l, g, tc), int32)
+            s40 = s40 + int(q_code(l, g, 4), int32) * int(act_blk(l, g, tc), int32)
+            s11 = s11 + int(q_code(l, g, 1), int32) * int(act_blk(l, g, tc + 1), int32)
+            s21 = s21 + int(q_code(l, g, 2), int32) * int(act_blk(l, g, tc + 1), int32)
+            s31 = s31 + int(q_code(l, g, 3), int32) * int(act_blk(l, g, tc + 1), int32)
+            s41 = s41 + int(q_code(l, g, 4), int32) * int(act_blk(l, g, tc + 1), int32)
+          end do
+          a10 = a10 + sc(g, 1) * s10; a20 = a20 + sc(g, 2) * s20
+          a30 = a30 + sc(g, 3) * s30; a40 = a40 + sc(g, 4) * s40
+          a11 = a11 + sc(g, 1) * s11; a21 = a21 + sc(g, 2) * s21
+          a31 = a31 + sc(g, 3) * s31; a41 = a41 + sc(g, 4) * s41
+        end do
+        acc(tc, 1) = a10; acc(tc, 2) = a20; acc(tc, 3) = a30; acc(tc, 4) = a40
+        acc(tc + 1, 1) = a11; acc(tc + 1, 2) = a21; acc(tc + 1, 3) = a31; acc(tc + 1, 4) = a41
+      end do
+      do tc = tc2 + 1, n_tc
+        a10 = 0_int32; a20 = 0_int32; a30 = 0_int32; a40 = 0_int32
+        do g = 0, 7
+          s10 = 0_int32; s20 = 0_int32; s30 = 0_int32; s40 = 0_int32
+          do l = 1, 32
+            s10 = s10 + int(q_code(l, g, 1), int32) * int(act_blk(l, g, tc), int32)
+            s20 = s20 + int(q_code(l, g, 2), int32) * int(act_blk(l, g, tc), int32)
+            s30 = s30 + int(q_code(l, g, 3), int32) * int(act_blk(l, g, tc), int32)
+            s40 = s40 + int(q_code(l, g, 4), int32) * int(act_blk(l, g, tc), int32)
+          end do
+          a10 = a10 + sc(g, 1) * s10; a20 = a20 + sc(g, 2) * s20
+          a30 = a30 + sc(g, 3) * s30; a40 = a40 + sc(g, 4) * s40
+        end do
+        acc(tc, 1) = a10; acc(tc, 2) = a20; acc(tc, 3) = a30; acc(tc, 4) = a40
+      end do
+    else
+      do r = 1, rows
+        do tc = 1, n_tc
+          a10 = 0_int32
+          do g = 0, 7
+            s10 = 0_int32
+            do l = 1, 32
+              s10 = s10 + int(q_code(l, g, r), int32) * int(act_blk(l, g, tc), int32)
+            end do
+            a10 = a10 + sc(g, r) * s10
+          end do
+          acc(tc, r) = a10
+        end do
+      end do
+    end if
+  end subroutine tile_dots_i8_32_4
+
+  !> Exact int32 dot products of up to ROW_BLOCK Q6_K int8-code superblocks
+  !> (16 groups of 16 signed int8 codes + 16 signed int32 scales) against n_tc
+  !> packed int8 activation columns. Each 16-byte group fills one Arm64 `sdot`.
+  pure subroutine tile_dots_i8_16_4(q_code, sc, act_blk, group, rows, n_tc, acc)
+    integer(int8), intent(in) :: q_code(16, 0:15, ROW_BLOCK)
+    integer(int32), intent(in) :: sc(0:15, ROW_BLOCK)
+    integer, intent(in) :: group, rows, n_tc
+    integer(int8), intent(in) :: act_blk(16, 0:15, group)
+    integer(int32), intent(inout) :: acc(MAX_GROUP, ROW_BLOCK)
+    integer(int32) :: a10, a20, a30, a40, a11, a21, a31, a41
+    integer(int32) :: s10, s20, s30, s40, s11, s21, s31, s41
+    integer :: g, l, tc, tc2, r
+
+    if (rows == ROW_BLOCK) then
+      tc2 = 2 * (n_tc / 2)
+      do tc = 1, tc2, 2
+        a10 = 0_int32; a20 = 0_int32; a30 = 0_int32; a40 = 0_int32
+        a11 = 0_int32; a21 = 0_int32; a31 = 0_int32; a41 = 0_int32
+        do g = 0, 15
+          s10 = 0_int32; s20 = 0_int32; s30 = 0_int32; s40 = 0_int32
+          s11 = 0_int32; s21 = 0_int32; s31 = 0_int32; s41 = 0_int32
+          do l = 1, 16
+            s10 = s10 + int(q_code(l, g, 1), int32) * int(act_blk(l, g, tc), int32)
+            s20 = s20 + int(q_code(l, g, 2), int32) * int(act_blk(l, g, tc), int32)
+            s30 = s30 + int(q_code(l, g, 3), int32) * int(act_blk(l, g, tc), int32)
+            s40 = s40 + int(q_code(l, g, 4), int32) * int(act_blk(l, g, tc), int32)
+            s11 = s11 + int(q_code(l, g, 1), int32) * int(act_blk(l, g, tc + 1), int32)
+            s21 = s21 + int(q_code(l, g, 2), int32) * int(act_blk(l, g, tc + 1), int32)
+            s31 = s31 + int(q_code(l, g, 3), int32) * int(act_blk(l, g, tc + 1), int32)
+            s41 = s41 + int(q_code(l, g, 4), int32) * int(act_blk(l, g, tc + 1), int32)
+          end do
+          a10 = a10 + sc(g, 1) * s10; a20 = a20 + sc(g, 2) * s20
+          a30 = a30 + sc(g, 3) * s30; a40 = a40 + sc(g, 4) * s40
+          a11 = a11 + sc(g, 1) * s11; a21 = a21 + sc(g, 2) * s21
+          a31 = a31 + sc(g, 3) * s31; a41 = a41 + sc(g, 4) * s41
+        end do
+        acc(tc, 1) = a10; acc(tc, 2) = a20; acc(tc, 3) = a30; acc(tc, 4) = a40
+        acc(tc + 1, 1) = a11; acc(tc + 1, 2) = a21; acc(tc + 1, 3) = a31; acc(tc + 1, 4) = a41
+      end do
+      do tc = tc2 + 1, n_tc
+        a10 = 0_int32; a20 = 0_int32; a30 = 0_int32; a40 = 0_int32
+        do g = 0, 15
+          s10 = 0_int32; s20 = 0_int32; s30 = 0_int32; s40 = 0_int32
+          do l = 1, 16
+            s10 = s10 + int(q_code(l, g, 1), int32) * int(act_blk(l, g, tc), int32)
+            s20 = s20 + int(q_code(l, g, 2), int32) * int(act_blk(l, g, tc), int32)
+            s30 = s30 + int(q_code(l, g, 3), int32) * int(act_blk(l, g, tc), int32)
+            s40 = s40 + int(q_code(l, g, 4), int32) * int(act_blk(l, g, tc), int32)
+          end do
+          a10 = a10 + sc(g, 1) * s10; a20 = a20 + sc(g, 2) * s20
+          a30 = a30 + sc(g, 3) * s30; a40 = a40 + sc(g, 4) * s40
+        end do
+        acc(tc, 1) = a10; acc(tc, 2) = a20; acc(tc, 3) = a30; acc(tc, 4) = a40
+      end do
+    else
+      do r = 1, rows
+        do tc = 1, n_tc
+          a10 = 0_int32
+          do g = 0, 15
+            s10 = 0_int32
+            do l = 1, 16
+              s10 = s10 + int(q_code(l, g, r), int32) * int(act_blk(l, g, tc), int32)
+            end do
+            a10 = a10 + sc(g, r) * s10
+          end do
+          acc(tc, r) = a10
+        end do
+      end do
+    end if
+  end subroutine tile_dots_i8_16_4
+
+  !> Compute one 4-row block of a Q4_K projection against packed int8 panels.
+  pure subroutine matmul_q4_k_tile_i8(w_raw, jb, n_sb, n_out, row_bytes, is_le, &
+                                      act_p8, scale_t, pair_t, group, n_tc, n_pad, rows, sumf)
+    integer(int8), contiguous, intent(in) :: w_raw(:)
+    integer, intent(in) :: jb, n_sb, n_out, group, n_tc, n_pad
+    integer(int64), intent(in) :: row_bytes
+    logical, intent(in) :: is_le
+    integer(int8), intent(in) :: act_p8(FT_QK_K, group, 0:n_sb - 1)
+    real(real32), intent(in) :: scale_t(MAX_GROUP, 0:n_sb - 1)
+    integer(int32), intent(in) :: pair_t(MAX_GROUP, 0:7, 0:n_sb - 1)
+    integer, intent(out) :: rows
+    real(real32), intent(out) :: sumf(MAX_GROUP, ROW_BLOCK)
+    integer(int8) :: q_code(32, 0:7, ROW_BLOCK)
+    integer(int32) :: sc(0:7, ROW_BLOCK), mn(0:7, ROW_BLOCK)
+    integer(int32) :: acc(MAX_GROUP, ROW_BLOCK), sumi
+    real(real32) :: d_w(ROW_BLOCK), dmin_w(ROW_BLOCK)
+    integer(int64) :: row_off, off
+    integer :: b, i, t, tc, r
+
+    rows = min(ROW_BLOCK, n_out - jb * ROW_BLOCK)
+    do r = 1, rows
+      do tc = 1, n_pad
+        sumf(tc, r) = 0.0_real32
+        acc(tc, r) = 0_int32
+      end do
+    end do
+    do b = 0, n_sb - 1
+      do r = 1, rows
+        row_off = int(jb * ROW_BLOCK + r - 1, int64) * row_bytes + 1_int64
+        off = row_off + int(b, int64) * int(FT_Q4_K_BYTES, int64)
+        d_w(r)    = f16_decode_bytes_dc(w_raw, off, is_le)
+        dmin_w(r) = f16_decode_bytes_dc(w_raw, off + 2_int64, is_le)
+        call q4_k_unpack_i8(w_raw(off + 4_int64:off + 143_int64), q_code(:, :, r), sc(:, r), mn(:, r))
+      end do
+      call tile_dots_i8_32_4(q_code, sc, act_p8(:, :, b), group, rows, n_tc, acc)
+      do r = 1, rows
+        if (n_tc < TOKEN_LANES) then
+          do i = 1, n_tc
+            sumi = pair_t(i, 0, b) * mn(0, r) + pair_t(i, 1, b) * mn(1, r) + &
+                   pair_t(i, 2, b) * mn(2, r) + pair_t(i, 3, b) * mn(3, r) + &
+                   pair_t(i, 4, b) * mn(4, r) + pair_t(i, 5, b) * mn(5, r) + &
+                   pair_t(i, 6, b) * mn(6, r) + pair_t(i, 7, b) * mn(7, r)
+            sumf(i, r) = sumf(i, r) + (d_w(r) * scale_t(i, b)) * real(acc(i, r), real32) - &
+                         (dmin_w(r) * scale_t(i, b)) * real(sumi, real32)
+          end do
+        else
+          do t = 1, n_tc, TOKEN_LANES
+            do i = t, t + TOKEN_LANES - 1
+              sumi = pair_t(i, 0, b) * mn(0, r) + pair_t(i, 1, b) * mn(1, r) + &
+                     pair_t(i, 2, b) * mn(2, r) + pair_t(i, 3, b) * mn(3, r) + &
+                     pair_t(i, 4, b) * mn(4, r) + pair_t(i, 5, b) * mn(5, r) + &
+                     pair_t(i, 6, b) * mn(6, r) + pair_t(i, 7, b) * mn(7, r)
+              sumf(i, r) = sumf(i, r) + (d_w(r) * scale_t(i, b)) * real(acc(i, r), real32) - &
+                           (dmin_w(r) * scale_t(i, b)) * real(sumi, real32)
+            end do
+          end do
+        end if
+      end do
+    end do
+  end subroutine matmul_q4_k_tile_i8
+
+  !> Batched Q4_K matmul using the int8 byte-product group-scaled dot path.
+  !> Keeps codes and activations as int8 bytes and scales each 32-term group sum
+  !> in int32 (T0 bit-identical to ft_matvec_q4_k_opt and the int16 path).
+  pure subroutine ft_matmul_q4_k_i8_dc(y, w_raw, n_in, n_out, is_le, act_sc, act_q, act_bs, nb)
+    real(real32), contiguous, intent(out) :: y(:, :)
+    integer(int8), contiguous, intent(in) :: w_raw(:)
+    integer(int16), contiguous, intent(in) :: act_q(:, :)
+    real(real32), contiguous, intent(in) :: act_sc(:, :)
+    integer(int32), contiguous, intent(in) :: act_bs(:, :)
+    integer, intent(in) :: n_in, n_out, nb
+    logical, intent(in) :: is_le
+    integer :: n_sb, jb, r, rows, tc, t0, t1, group, n_tc, n_pad
+    integer(int64) :: row_bytes
+    real(real32) :: sumf(MAX_GROUP, ROW_BLOCK)
+    real(real32) :: scale_t(MAX_GROUP, 0:n_in / FT_QK_K - 1)
+    integer(int32) :: pair_t(MAX_GROUP, 0:7, 0:n_in / FT_QK_K - 1)
+    integer(int8) :: act_p8(FT_QK_K, tile_group(n_in, nb), 0:n_in / FT_QK_K - 1)
+
+    n_sb = n_in / FT_QK_K
+    row_bytes = int(n_sb, int64) * int(FT_Q4_K_BYTES, int64)
+    group = tile_group(n_in, nb)
+
+    do t0 = 1, nb, group
+      t1 = min(nb, t0 + group - 1)
+      n_tc = t1 - t0 + 1
+      n_pad = padded(n_tc)
+      call pack_k_panel_i8(act_q, act_sc, act_p8, scale_t, n_sb, t0, t1, act_bs, pair_t)
+      do concurrent (jb = 0:(n_out - 1) / ROW_BLOCK) default(none) &
+          shared(y, w_raw, act_p8, scale_t, pair_t, n_sb, n_out, row_bytes, is_le, &
+                 t0, group, n_tc, n_pad) &
+          local(sumf, r, rows, tc)
+        call matmul_q4_k_tile_i8(w_raw, jb, n_sb, n_out, row_bytes, is_le, &
+                                 act_p8, scale_t, pair_t, group, n_tc, n_pad, rows, sumf)
+        do r = 1, rows
+          do tc = 1, n_tc
+            y(jb * ROW_BLOCK + r, t0 + tc - 1) = sumf(tc, r)
+          end do
+        end do
+      end do
+    end do
+  end subroutine ft_matmul_q4_k_i8_dc
+
+  !> Fused Gate + Up batched Q4_K matmul using the int8 byte-product path
+  !> (T0 bit-identical to separate calls and the int16 path).
+  pure subroutine ft_matmul_gate_up_q4_k_i8_dc(yg, yu, wg_raw, wu_raw, n_in, n_out, is_le, &
+                                               act_sc, act_q, act_bs, nb)
+    real(real32), contiguous, intent(out) :: yg(:, :), yu(:, :)
+    integer(int8), contiguous, intent(in) :: wg_raw(:), wu_raw(:)
+    integer(int16), contiguous, intent(in) :: act_q(:, :)
+    real(real32), contiguous, intent(in) :: act_sc(:, :)
+    integer(int32), contiguous, intent(in) :: act_bs(:, :)
+    integer, intent(in) :: n_in, n_out, nb
+    logical, intent(in) :: is_le
+    integer :: n_sb, n_blk, jb, jg, r, rows, tc, t0, t1, group, n_tc, n_pad
+    integer(int64) :: row_bytes
+    real(real32) :: sumf(MAX_GROUP, ROW_BLOCK)
+    real(real32) :: scale_t(MAX_GROUP, 0:n_in / FT_QK_K - 1)
+    integer(int32) :: pair_t(MAX_GROUP, 0:7, 0:n_in / FT_QK_K - 1)
+    integer(int8) :: act_p8(FT_QK_K, tile_group(n_in, nb), 0:n_in / FT_QK_K - 1)
+
+    n_sb = n_in / FT_QK_K
+    n_blk = (n_out - 1) / ROW_BLOCK + 1
+    row_bytes = int(n_sb, int64) * int(FT_Q4_K_BYTES, int64)
+    group = tile_group(n_in, nb)
+
+    do t0 = 1, nb, group
+      t1 = min(nb, t0 + group - 1)
+      n_tc = t1 - t0 + 1
+      n_pad = padded(n_tc)
+      call pack_k_panel_i8(act_q, act_sc, act_p8, scale_t, n_sb, t0, t1, act_bs, pair_t)
+      do concurrent (jb = 0:2 * n_blk - 1) default(none) &
+          shared(yg, yu, wg_raw, wu_raw, act_p8, scale_t, pair_t, n_sb, n_blk, n_out, &
+                 row_bytes, is_le, t0, group, n_tc, n_pad) &
+          local(sumf, jg, r, rows, tc)
+        if (jb < n_blk) then
+          call matmul_q4_k_tile_i8(wg_raw, jb, n_sb, n_out, row_bytes, is_le, &
+                                   act_p8, scale_t, pair_t, group, n_tc, n_pad, rows, sumf)
+          do r = 1, rows
+            do tc = 1, n_tc
+              yg(jb * ROW_BLOCK + r, t0 + tc - 1) = sumf(tc, r)
+            end do
+          end do
+        else
+          jg = jb - n_blk
+          call matmul_q4_k_tile_i8(wu_raw, jg, n_sb, n_out, row_bytes, is_le, &
+                                   act_p8, scale_t, pair_t, group, n_tc, n_pad, rows, sumf)
+          do r = 1, rows
+            do tc = 1, n_tc
+              yu(jg * ROW_BLOCK + r, t0 + tc - 1) = sumf(tc, r)
+            end do
+          end do
+        end if
+      end do
+    end do
+  end subroutine ft_matmul_gate_up_q4_k_i8_dc
+
   !> Compute one 4-row block of a Q4_K projection against packed superblock panels.
   pure subroutine matmul_q4_k_tile(w_raw, jb, n_sb, n_out, row_bytes, is_le, &
                                    act_p, scale_t, pair_t, group, n_tc, n_pad, rows, sumf)
@@ -2869,10 +3452,27 @@ contains
     end do
   end subroutine matmul_q4_k_tile
 
-  !> Batched Q4_K matmul (1 <= nb <= FT_PREFILL_TBLK): packs the active token
-  !> group into L1/L2-friendly superblock panels and evaluates 4 output rows
-  !> together with exact int32 sums (T0 bit-identical to ft_matvec_q4_k_opt).
+  !> Batched Q4_K matmul (1 <= nb <= FT_PREFILL_TBLK): selects the int8 sdot
+  !> path when DOT_I8 is active and the int16 packed-panel path otherwise.
+  !> Both paths keep exact int32 sums (T0 bit-identical to ft_matvec_q4_k_opt).
   pure subroutine ft_matmul_q4_k_dc(y, w_raw, n_in, n_out, is_le, act_sc, act_q, act_bs, nb)
+    real(real32), contiguous, intent(out) :: y(:, :)
+    integer(int8), contiguous, intent(in) :: w_raw(:)
+    integer(int16), contiguous, intent(in) :: act_q(:, :)
+    real(real32), contiguous, intent(in) :: act_sc(:, :)
+    integer(int32), contiguous, intent(in) :: act_bs(:, :)
+    integer, intent(in) :: n_in, n_out, nb
+    logical, intent(in) :: is_le
+
+    if (DOT_I8) then
+      call ft_matmul_q4_k_i8_dc(y, w_raw, n_in, n_out, is_le, act_sc, act_q, act_bs, nb)
+    else
+      call matmul_q4_k_i16_dc(y, w_raw, n_in, n_out, is_le, act_sc, act_q, act_bs, nb)
+    end if
+  end subroutine ft_matmul_q4_k_dc
+
+  !> Batched Q4_K matmul over int16 superblock panels (default x86_64 / GPU path).
+  pure subroutine matmul_q4_k_i16_dc(y, w_raw, n_in, n_out, is_le, act_sc, act_q, act_bs, nb)
     real(real32), contiguous, intent(out) :: y(:, :)
     integer(int8), contiguous, intent(in) :: w_raw(:)
     integer(int16), contiguous, intent(in) :: act_q(:, :)
@@ -2909,13 +3509,32 @@ contains
         end do
       end do
     end do
-  end subroutine ft_matmul_q4_k_dc
+  end subroutine matmul_q4_k_i16_dc
 
-  !> Fused Gate + Up batched Q4_K matmul: packs superblock activation panels,
-  !> scales, and block sums ONCE per token group and dispatches both projections
-  !> in a single do concurrent pass (T0 bit-identical to separate calls).
+  !> Fused Gate + Up batched Q4_K matmul: dispatches to int8 sdot path when
+  !> DOT_I8 is active and int16 path otherwise (T0 bit-identical).
   pure subroutine ft_matmul_gate_up_q4_k_dc(yg, yu, wg_raw, wu_raw, n_in, n_out, is_le, &
                                             act_sc, act_q, act_bs, nb)
+    real(real32), contiguous, intent(out) :: yg(:, :), yu(:, :)
+    integer(int8), contiguous, intent(in) :: wg_raw(:), wu_raw(:)
+    integer(int16), contiguous, intent(in) :: act_q(:, :)
+    real(real32), contiguous, intent(in) :: act_sc(:, :)
+    integer(int32), contiguous, intent(in) :: act_bs(:, :)
+    integer, intent(in) :: n_in, n_out, nb
+    logical, intent(in) :: is_le
+
+    if (DOT_I8) then
+      call ft_matmul_gate_up_q4_k_i8_dc(yg, yu, wg_raw, wu_raw, n_in, n_out, is_le, &
+                                        act_sc, act_q, act_bs, nb)
+    else
+      call matmul_gate_up_q4_k_i16_dc(yg, yu, wg_raw, wu_raw, n_in, n_out, is_le, &
+                                      act_sc, act_q, act_bs, nb)
+    end if
+  end subroutine ft_matmul_gate_up_q4_k_dc
+
+  !> Fused Gate + Up batched Q4_K matmul over int16 superblock panels.
+  pure subroutine matmul_gate_up_q4_k_i16_dc(yg, yu, wg_raw, wu_raw, n_in, n_out, is_le, &
+                                             act_sc, act_q, act_bs, nb)
     real(real32), contiguous, intent(out) :: yg(:, :), yu(:, :)
     integer(int8), contiguous, intent(in) :: wg_raw(:), wu_raw(:)
     integer(int16), contiguous, intent(in) :: act_q(:, :)
@@ -2964,7 +3583,7 @@ contains
         end if
       end do
     end do
-  end subroutine ft_matmul_gate_up_q4_k_dc
+  end subroutine matmul_gate_up_q4_k_i16_dc
 
   !> Compute one 4-row block of a Q5_K projection against packed superblock panels.
   pure subroutine matmul_q5_k_tile(w_raw, jb, n_sb, n_out, row_bytes, is_le, &
@@ -3117,6 +3736,147 @@ contains
     end do
   end subroutine ft_matmul_gate_up_q5_k_dc
 
+  !> Compute one 4-row block of a Q6_K projection against packed int8 panels.
+  pure subroutine matmul_q6_k_tile_i8(w_raw, jb, n_sb, n_out, row_bytes, is_le, &
+                                      act_p8, scale_t, group, n_tc, n_pad, rows, sumf)
+    integer(int8), contiguous, intent(in) :: w_raw(:)
+    integer, intent(in) :: jb, n_sb, n_out, group, n_tc, n_pad
+    integer(int64), intent(in) :: row_bytes
+    logical, intent(in) :: is_le
+    integer(int8), intent(in) :: act_p8(FT_QK_K, group, 0:n_sb - 1)
+    real(real32), intent(in) :: scale_t(MAX_GROUP, 0:n_sb - 1)
+    integer, intent(out) :: rows
+    real(real32), intent(out) :: sumf(MAX_GROUP, ROW_BLOCK)
+    integer(int8) :: q_code(16, 0:15, ROW_BLOCK)
+    integer(int32) :: sc(0:15, ROW_BLOCK)
+    integer(int32) :: acc(MAX_GROUP, ROW_BLOCK)
+    real(real32) :: d_w(ROW_BLOCK)
+    integer(int64) :: row_off, off
+    integer :: b, i, t, tc, r
+
+    rows = min(ROW_BLOCK, n_out - jb * ROW_BLOCK)
+    do r = 1, rows
+      do tc = 1, n_pad
+        sumf(tc, r) = 0.0_real32
+        acc(tc, r) = 0_int32
+      end do
+    end do
+    do b = 0, n_sb - 1
+      do r = 1, rows
+        row_off = int(jb * ROW_BLOCK + r - 1, int64) * row_bytes + 1_int64
+        off = row_off + int(b, int64) * int(FT_Q6_K_BYTES, int64)
+        d_w(r) = f16_decode_bytes_dc(w_raw, off + 208_int64, is_le)
+        call q6_k_unpack_i8(w_raw(off:off + 207_int64), q_code(:, :, r), sc(:, r))
+      end do
+      call tile_dots_i8_16_4(q_code, sc, act_p8(:, :, b), group, rows, n_tc, acc)
+      do r = 1, rows
+        if (n_tc < TOKEN_LANES) then
+          do i = 1, n_tc
+            sumf(i, r) = sumf(i, r) + (d_w(r) * scale_t(i, b)) * real(acc(i, r), real32)
+          end do
+        else
+          do t = 1, n_tc, TOKEN_LANES
+            do i = t, t + TOKEN_LANES - 1
+              sumf(i, r) = sumf(i, r) + (d_w(r) * scale_t(i, b)) * real(acc(i, r), real32)
+            end do
+          end do
+        end if
+      end do
+    end do
+  end subroutine matmul_q6_k_tile_i8
+
+  !> Batched Q6_K matmul using the int8 byte-product group-scaled dot path.
+  !> Keeps codes (-32..31) and activations (-128..127) as int8 bytes and scales
+  !> each 16-term group sum in int32 (T0 bit-identical to ft_matvec_q6_k_opt).
+  pure subroutine ft_matmul_q6_k_i8_dc(y, w_raw, n_in, n_out, is_le, act_sc, act_q, nb)
+    real(real32), contiguous, intent(out) :: y(:, :)
+    integer(int8), contiguous, intent(in) :: w_raw(:)
+    integer(int16), contiguous, intent(in) :: act_q(:, :)
+    real(real32), contiguous, intent(in) :: act_sc(:, :)
+    integer, intent(in) :: n_in, n_out, nb
+    logical, intent(in) :: is_le
+    integer :: n_sb, jb, r, rows, tc, t0, t1, group, n_tc, n_pad
+    integer(int64) :: row_bytes
+    real(real32) :: sumf(MAX_GROUP, ROW_BLOCK)
+    real(real32) :: scale_t(MAX_GROUP, 0:n_in / FT_QK_K - 1)
+    integer(int8) :: act_p8(FT_QK_K, tile_group(n_in, nb), 0:n_in / FT_QK_K - 1)
+
+    n_sb = n_in / FT_QK_K
+    row_bytes = int(n_sb, int64) * int(FT_Q6_K_BYTES, int64)
+    group = tile_group(n_in, nb)
+
+    do t0 = 1, nb, group
+      t1 = min(nb, t0 + group - 1)
+      n_tc = t1 - t0 + 1
+      n_pad = padded(n_tc)
+      call pack_k_panel_i8(act_q, act_sc, act_p8, scale_t, n_sb, t0, t1)
+      do concurrent (jb = 0:(n_out - 1) / ROW_BLOCK) default(none) &
+          shared(y, w_raw, act_p8, scale_t, n_sb, n_out, row_bytes, is_le, &
+                 t0, group, n_tc, n_pad) &
+          local(sumf, r, rows, tc)
+        call matmul_q6_k_tile_i8(w_raw, jb, n_sb, n_out, row_bytes, is_le, &
+                                 act_p8, scale_t, group, n_tc, n_pad, rows, sumf)
+        do r = 1, rows
+          do tc = 1, n_tc
+            y(jb * ROW_BLOCK + r, t0 + tc - 1) = sumf(tc, r)
+          end do
+        end do
+      end do
+    end do
+  end subroutine ft_matmul_q6_k_i8_dc
+
+  !> Fused Gate + Up batched Q6_K matmul using the int8 byte-product path
+  !> (T0 bit-identical to separate calls and the int16 path).
+  pure subroutine ft_matmul_gate_up_q6_k_i8_dc(yg, yu, wg_raw, wu_raw, n_in, n_out, is_le, &
+                                               act_sc, act_q, nb)
+    real(real32), contiguous, intent(out) :: yg(:, :), yu(:, :)
+    integer(int8), contiguous, intent(in) :: wg_raw(:), wu_raw(:)
+    integer(int16), contiguous, intent(in) :: act_q(:, :)
+    real(real32), contiguous, intent(in) :: act_sc(:, :)
+    integer, intent(in) :: n_in, n_out, nb
+    logical, intent(in) :: is_le
+    integer :: n_sb, n_blk, jb, jg, r, rows, tc, t0, t1, group, n_tc, n_pad
+    integer(int64) :: row_bytes
+    real(real32) :: sumf(MAX_GROUP, ROW_BLOCK)
+    real(real32) :: scale_t(MAX_GROUP, 0:n_in / FT_QK_K - 1)
+    integer(int8) :: act_p8(FT_QK_K, tile_group(n_in, nb), 0:n_in / FT_QK_K - 1)
+
+    n_sb = n_in / FT_QK_K
+    n_blk = (n_out - 1) / ROW_BLOCK + 1
+    row_bytes = int(n_sb, int64) * int(FT_Q6_K_BYTES, int64)
+    group = tile_group(n_in, nb)
+
+    do t0 = 1, nb, group
+      t1 = min(nb, t0 + group - 1)
+      n_tc = t1 - t0 + 1
+      n_pad = padded(n_tc)
+      call pack_k_panel_i8(act_q, act_sc, act_p8, scale_t, n_sb, t0, t1)
+      do concurrent (jb = 0:2 * n_blk - 1) default(none) &
+          shared(yg, yu, wg_raw, wu_raw, act_p8, scale_t, n_sb, n_blk, n_out, &
+                 row_bytes, is_le, t0, group, n_tc, n_pad) &
+          local(sumf, jg, r, rows, tc)
+        if (jb < n_blk) then
+          call matmul_q6_k_tile_i8(wg_raw, jb, n_sb, n_out, row_bytes, is_le, &
+                                   act_p8, scale_t, group, n_tc, n_pad, rows, sumf)
+          do r = 1, rows
+            do tc = 1, n_tc
+              yg(jb * ROW_BLOCK + r, t0 + tc - 1) = sumf(tc, r)
+            end do
+          end do
+        else
+          jg = jb - n_blk
+          call matmul_q6_k_tile_i8(wu_raw, jg, n_sb, n_out, row_bytes, is_le, &
+                                   act_p8, scale_t, group, n_tc, n_pad, rows, sumf)
+          do r = 1, rows
+            do tc = 1, n_tc
+              yu(jg * ROW_BLOCK + r, t0 + tc - 1) = sumf(tc, r)
+            end do
+          end do
+        end if
+      end do
+    end do
+  end subroutine ft_matmul_gate_up_q6_k_i8_dc
+
   !> Compute one 4-row block of a Q6_K projection against packed superblock panels.
   pure subroutine matmul_q6_k_tile(w_raw, jb, n_sb, n_out, row_bytes, is_le, &
                                    act_p, scale_t, group, n_tc, n_pad, rows, sumf)
@@ -3163,10 +3923,26 @@ contains
     end do
   end subroutine matmul_q6_k_tile
 
-  !> Batched Q6_K. Decode and scale 256 signed coefficients once per
-  !> superblock per output row across a 4-row block using packed superblock
-  !> activation panels. Keep the existing floating-point accumulation order.
+  !> Batched Q6_K: selects the int8 sdot path when DOT_I8 is active and the
+  !> int16 packed-panel path otherwise. Both keep the exact int32 sums and
+  !> floating-point accumulation order (T0 bit-identical).
   pure subroutine ft_matmul_q6_k_dc(y, w_raw, n_in, n_out, is_le, act_sc, act_q, nb)
+    real(real32), contiguous, intent(out) :: y(:, :)
+    integer(int8), contiguous, intent(in) :: w_raw(:)
+    integer(int16), contiguous, intent(in) :: act_q(:, :)
+    real(real32), contiguous, intent(in) :: act_sc(:, :)
+    integer, intent(in) :: n_in, n_out, nb
+    logical, intent(in) :: is_le
+
+    if (DOT_I8) then
+      call ft_matmul_q6_k_i8_dc(y, w_raw, n_in, n_out, is_le, act_sc, act_q, nb)
+    else
+      call matmul_q6_k_i16_dc(y, w_raw, n_in, n_out, is_le, act_sc, act_q, nb)
+    end if
+  end subroutine ft_matmul_q6_k_dc
+
+  !> Batched Q6_K over int16 superblock panels (default x86_64 / GPU path).
+  pure subroutine matmul_q6_k_i16_dc(y, w_raw, n_in, n_out, is_le, act_sc, act_q, nb)
     real(real32), contiguous, intent(out) :: y(:, :)
     integer(int8), contiguous, intent(in) :: w_raw(:)
     integer(int16), contiguous, intent(in) :: act_q(:, :)
@@ -3201,11 +3977,31 @@ contains
         end do
       end do
     end do
-  end subroutine ft_matmul_q6_k_dc
+  end subroutine matmul_q6_k_i16_dc
 
-  !> Fused Gate + Up batched Q6_K matmul (T0 bit-identical).
+  !> Fused Gate + Up batched Q6_K matmul: dispatches to int8 sdot path when
+  !> DOT_I8 is active and int16 path otherwise (T0 bit-identical).
   pure subroutine ft_matmul_gate_up_q6_k_dc(yg, yu, wg_raw, wu_raw, n_in, n_out, is_le, &
                                             act_sc, act_q, nb)
+    real(real32), contiguous, intent(out) :: yg(:, :), yu(:, :)
+    integer(int8), contiguous, intent(in) :: wg_raw(:), wu_raw(:)
+    integer(int16), contiguous, intent(in) :: act_q(:, :)
+    real(real32), contiguous, intent(in) :: act_sc(:, :)
+    integer, intent(in) :: n_in, n_out, nb
+    logical, intent(in) :: is_le
+
+    if (DOT_I8) then
+      call ft_matmul_gate_up_q6_k_i8_dc(yg, yu, wg_raw, wu_raw, n_in, n_out, is_le, &
+                                        act_sc, act_q, nb)
+    else
+      call matmul_gate_up_q6_k_i16_dc(yg, yu, wg_raw, wu_raw, n_in, n_out, is_le, &
+                                      act_sc, act_q, nb)
+    end if
+  end subroutine ft_matmul_gate_up_q6_k_dc
+
+  !> Fused Gate + Up batched Q6_K matmul over int16 superblock panels.
+  pure subroutine matmul_gate_up_q6_k_i16_dc(yg, yu, wg_raw, wu_raw, n_in, n_out, is_le, &
+                                             act_sc, act_q, nb)
     real(real32), contiguous, intent(out) :: yg(:, :), yu(:, :)
     integer(int8), contiguous, intent(in) :: wg_raw(:), wu_raw(:)
     integer(int16), contiguous, intent(in) :: act_q(:, :)
@@ -3252,7 +4048,7 @@ contains
         end if
       end do
     end do
-  end subroutine ft_matmul_gate_up_q6_k_dc
+  end subroutine matmul_gate_up_q6_k_i16_dc
 
   !> The batched kernel for Q3_K and IQ4_XS. Each superblock is unpacked once for
   !> all tokens across a 4-row block, as for Q6_K.

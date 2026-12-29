@@ -98,6 +98,7 @@ program test_language_rule
     call check_file("test/test_parity.f90", "src", violations, files_checked)
     call check_file("test/test_opt_bench.f90", "src", violations, files_checked)
     call check_file("test/test_par_dc.f90", "src", violations, files_checked)
+    call check_file("test/test_kquant_i8_dot.f90", "src", violations, files_checked)
     call check_file("test/test_prefill_ffn.f90", "src", violations, files_checked)
     call check_file("test/test_rng_sampler.f90", "src", violations, files_checked)
     call check_file("test/test_repro.f90", "src", violations, files_checked)
