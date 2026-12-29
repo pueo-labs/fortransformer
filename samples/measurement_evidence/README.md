@@ -5,13 +5,43 @@ Run this standalone consumer from this directory with no weights or network acce
     fpm test --profile strict
     fpm run --profile strict
 
-The example prints the choices, uses a fixed selection of 2 and asks for the
+The default demo prints the choices, uses a fixed selection of 2 and asks for the
 length at bench B at 09:35 in millimetres.
 
     0 defer
     1 Bench A length at 09:35 measured 23.7 mm
     2 Bench B length at 09:35 measured 2.37 m
     Line 2 bytes 34-39 2.37 m = 2370.00 mm
+
+## Matched three-arm comparison
+
+Run the weight-free rules baseline, the offline synthetic-fixture plumbing check,
+or a live local GGUF model comparison over the frozen 120-family benchmark
+(`dev` = families 1 to 80, `eval` = held-out families 81 to 120, `all` = 1 to 120):
+
+    fpm run --profile strict -- --benchmark --split eval
+    fpm run --profile strict -- --benchmark --split eval --limit 4 --fixture-model
+    fpm run --profile release -- --benchmark --split eval --model /path/to/model.gguf
+
+Each family pairs five answerable notes (equal-valued distractor on another bench,
+reordered rows, changed source unit, superseded earlier timestamp, different
+attribute distractor) with two unanswerable notes (conflicting current readings
+and missing observation), split evenly across length (`m`, `cm`, `mm`) and
+absolute temperature (`C`, `F`, `K`).
+
+The comparison evaluates three arms on matched prompts, weights, and budgets:
+
+1. `rules_only`: calls `measure` directly with no model weights.
+2. `direct_schema`: runs `ft_generate_schema_constrained` with a compiled JSON
+   schema for `status`, `line`, `value`, and `unit`. Wrong source spans count as
+   wrong measurements even when the numeric digits coincide.
+3. `id_pointer`: runs `ft_generate_choices_constrained` over closed candidate IDs
+   (`0` to `N`) and passes only the chosen integer ID into `measure`. Fortran
+   verifies the span against the original note and performs every conversion.
+
+`--fixture-model` generates temporary untrained Qwen2 weights and deletes them on
+exit. **It checks end-to-end schema, choice, and fail-closed safety plumbing; it
+does not measure trained model accuracy.**
 
 ## Evidence contract
 
@@ -40,15 +70,18 @@ because it might hide a competing observation.
 
 ## Test boundary
 
-The generator in test/test_evidence.f90 fixes 120 synthetic families. Keep
-IDs 1 to 80 for development and 81 to 120 together for evaluation. Each
-family checks an equal-valued distractor, reordered rows, changed units, a
-prior observation and another attribute. It also tests conflicting and
-missing evidence. The tests check both the rules and injected IDs against
-known spans, including deliberately wrong IDs with the right numeric value.
+`test/test_evidence.f90` keeps the weight-free parser and conversion checks across
+31 malformed lines and 120 synthetic families. `test/test_compare.f90` verifies all
+120 frozen length and temperature families (840 notes), planted negative controls
+(fabricated digits, rounding drift, coinciding values on the wrong source span,
+out-of-range and dangling IDs, unit mismatches, duplicate identical readings,
+malformed sibling rows, and false accepts on conflict/missing notes), Wilson 95%
+intervals, the issue #163 decision gate (90% coverage gate, counts-only fallback
+when baseline errors are below 5, rules-only preference, and 10x reduction), and
+end-to-end three-arm execution on a temporary synthetic fixture GGUF.
 
-These deterministic checks exercise all 120 families. They do not measure
-model accuracy or generalization. [Issue #163](https://github.com/pueo-labs/fortransformer/issues/163)
-tracks the remaining comparison of generated answers and ID selections
-under a matched local model budget. Keep evaluation families out of prompt
-tuning and report counts when baseline errors are too rare for a ratio.
+These offline checks do not measure trained local model accuracy or generalization.
+[Issue #163](https://github.com/pueo-labs/fortransformer/issues/163) tracks the
+remaining live comparison on trained local GGUF weights over held-out families 81
+to 120. Keep evaluation families out of prompt tuning and report counts only when
+baseline errors are too rare for a ratio.

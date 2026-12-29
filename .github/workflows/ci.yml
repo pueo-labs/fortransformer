@@ -593,7 +593,7 @@ jobs:
       - name: Measurement citation consumer (Issue #163)
         shell: bash
         run: |
-          (cd samples/measurement_evidence && fpm test --profile strict && fpm run --profile strict)
+          (cd samples/measurement_evidence && fpm test --profile strict && fpm run --profile strict && fpm run --profile strict -- --benchmark --split eval --limit 4 --fixture-model)
 
       - name: Offline corpus preflight companion (Issue #52)
         shell: bash
