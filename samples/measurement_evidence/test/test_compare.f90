@@ -13,6 +13,7 @@ program test_compare
   call test_frozen_120_families()
   call test_planted_negative_controls()
   call test_decision_gate_and_intervals()
+  call test_matched_counts()
   call test_offline_fixture_three_arm_plumbing()
 
   print '(a)', 'measurement comparison tests and planted negative controls passed'
@@ -215,7 +216,84 @@ contains
     call mc_decide_claim(r_s, d_s, p_s, v)
     if (trim(v%code) /= 'below_10x_target' .or. v%meets_10x) &
       error stop 'decision gate failed below_10x_target'
+
+    call synth_arm('id_pointer', 100, 95, 0, 40, 40, p_s)
+    call mc_decide_claim(r_s, d_s, p_s, v)
+    if (v%ratio_valid .or. v%meets_10x .or. abs(v%reduction_ratio) > 0.0_real64) &
+      error stop 'zero pointer errors produced a finite reduction claim'
+    if (v%code /= 'counts_only_zero_pointer_errors') error stop 'missing zero denominator explanation'
+
+    call synth_arm('id_pointer', 100, 90, 1, 40, 40, p_s)
+    call mc_decide_claim(r_s, d_s, p_s, v)
+    if (v%ratio_valid .or. v%meets_10x .or. v%coverage_ok .or. v%code /= 'counts_only_unmatched_coverage') &
+      error stop 'unequal answer counts produced a reduction claim'
+    call synth_arm('direct_schema', 200, 180, 40, 80, 40, d_s)
+    call mc_decide_claim(r_s, d_s, p_s, v)
+    if (v%ratio_valid .or. v%coverage_ok) error stop 'matched percentages hid different populations'
+    call synth_arm('direct_schema', 100, 90, 10, 40, 40, d_s)
+    call mc_decide_claim(r_s, d_s, p_s, v)
+    if (.not. v%ratio_valid .or. .not. v%meets_10x) error stop 'exact matched threshold rejected'
+    d_s%n_families = 19
+    call mc_decide_claim(r_s, d_s, p_s, v)
+    if (v%ratio_valid .or. v%coverage_ok) error stop 'different family counts compared'
   end subroutine test_decision_gate_and_intervals
+
+  subroutine test_matched_counts()
+    type(mc_arm_stats_t) :: r, d, p
+    type(mc_verdict_t) :: v
+    integer :: a, b, wrong, errors, u, ios
+    logical :: estimate, saw_reason
+    character(256) :: line
+
+    call synth_arm('rules_only', 100, 0, 0, 40, 40, r)
+    do a = 89, 100
+      do b = 89, 100
+        do wrong = 4, 21
+          call synth_arm('direct_schema', 100, a, wrong, 40, 40, d)
+          do errors = 0, 3
+            call synth_arm('id_pointer', 100, b, errors, 40, 40, p)
+            call mc_decide_claim(r, d, p, v)
+            estimate = a == b .and. a >= 90 .and. wrong >= 5 .and. errors > 0
+            if (v%ratio_valid .neqv. estimate) error stop 'invalid ratio availability'
+            if (v%meets_10x .neqv. (estimate .and. wrong >= 10 * errors)) error stop 'invalid reduction claim'
+          end do
+        end do
+      end do
+    end do
+
+    call synth_arm('direct_schema', 100, 95, 20, 40, 40, d)
+    call synth_arm('id_pointer', 100, 95, 1, 40, 40, p)
+    d%family_answers(1:20) = 5
+    d%family_answers(1:5) = 4
+    d%fam_full_coverage = 15
+    p%fam_full_coverage = 15
+    p%family_answers = d%family_answers
+    call mc_decide_claim(r, d, p, v)
+    if (.not. v%meets_10x) error stop 'matched family counts rejected'
+    p%family_answers(5:6) = [5, 4]
+    call mc_decide_claim(r, d, p, v)
+    if (v%ratio_valid .or. v%coverage_ok) error stop 'totals hid unequal family coverage'
+
+    ! A rules preference must not obscure the reason for suppressing a ratio.
+    call synth_arm('rules_only', 100, 100, 0, 40, 40, r)
+    call synth_arm('id_pointer', 100, 95, 0, 40, 40, p)
+    p%family_answers = d%family_answers
+    p%fam_full_coverage = 15
+    call mc_decide_claim(r, d, p, v)
+    if (.not. v%prefer_rules .or. v%meets_10x) error stop 'invalid rules preference'
+    open(newunit=u, status='scratch', action='readwrite', form='formatted')
+    call mc_print_report(1, 20, .true., .false., r, d, p, v, u)
+    rewind(u)
+    saw_reason = .false.
+    do
+      read(u,'(a)',iostat=ios) line
+      if (ios /= 0) exit
+      if (index(line, 'ratio=') > 0) error stop 'report printed undefined ratio'
+      if (index(line, 'counts_only_zero_pointer_errors') > 0) saw_reason = .true.
+    end do
+    close(u)
+    if (.not. saw_reason) error stop 'missing report explanation'
+  end subroutine test_matched_counts
 
   subroutine synth_arm(name, n_sup, sup_ans, sup_wrong, n_unsup, unsup_abs, s)
     character(*), intent(in) :: name
@@ -255,6 +333,9 @@ contains
     if (.not. ft_is_ok(st)) error stop '3-arm fixture comparison failed'
     if (rules_s%n_families /= 2 .or. direct_s%n_families /= 2 .or. pointer_s%n_families /= 2) &
       error stop 'expected 2 families across all three arms'
+    if (any(rules_s%family_answers(MC_EVAL_START:MC_EVAL_START+1) /= 5) .or. &
+        any(direct_s%family_answers(MC_EVAL_START:MC_EVAL_START+1) < 0) .or. &
+        any(pointer_s%family_answers(MC_EVAL_START:MC_EVAL_START+1) < 0)) error stop 'missing family coverage'
     if (rules_s%supported_correct /= 10 .or. rules_s%accepted_wrong_total /= 0 .or. &
         rules_s%unsupported_abstained /= 4) error stop 'rules_only fixture baseline mismatch'
     ! Crucial safety guarantee: even on untrained weights, id_pointer NEVER accepts a wrong measurement!

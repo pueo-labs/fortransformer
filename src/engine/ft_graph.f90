@@ -420,10 +420,11 @@ contains
     simple_name = .true.
   end function simple_name
 
-  subroutine record_use_bindings(provider, suffix, bindings, n_bindings)
+  subroutine record_use_bindings(provider, suffix, bindings, n_bindings, status)
     character(*), intent(in) :: provider, suffix
     type(use_binding_t), intent(inout) :: bindings(:)
     integer, intent(inout) :: n_bindings
+    type(ft_status_t), intent(inout) :: status
     character(:), allocatable :: item, local, remote, list, lkey
     integer :: pos, stop_at, arrow, k
 
@@ -455,7 +456,11 @@ contains
           exit
         end if
       end do
-      if (len(lkey) > 0 .and. n_bindings < size(bindings)) then
+      if (len(lkey) > 0) then
+        if (n_bindings >= size(bindings)) then
+          status = ft_status_err(FT_ERR_LIMIT, "graph call resolution exceeds USE ONLY binding capacity")
+          return
+        end if
         n_bindings = n_bindings + 1
         bindings(n_bindings)%local_key = lkey
         bindings(n_bindings)%target_id = provider // "::" // remote
@@ -1037,9 +1042,9 @@ contains
           if (include_imports .and. in_use_block .and. .not. full) call add_imports(kg, cur_mod, nm, tail, prov, full)
           if (include_calls .and. interface_depth == 0 .and. .not. full) then
             if (proc_depth > 0) then
-              call record_use_bindings(nm, tail, proc_uses, n_proc_uses)
+              call record_use_bindings(nm, tail, proc_uses, n_proc_uses, status)
             else
-              call record_use_bindings(nm, tail, unit_uses, n_unit_uses)
+              call record_use_bindings(nm, tail, unit_uses, n_unit_uses, status)
             end if
           end if
         end if
