@@ -544,7 +544,7 @@ contains
     type(ft_kg_t) :: kg
     type(ft_status_t) :: st
     integer :: u, i, extra, resolved
-    integer(int64) :: count, stop_at
+    integer(int64) :: count
 
     do extra = 0, 1
       open(newunit=u, file=path, status="replace", action="write")
@@ -564,10 +564,8 @@ contains
       if (extra == 1) then
         if (in_proc) then
           write(u,'(a)') "use src, only: alias1, excess => target; use late"
-          stop_at = cap + 9
         else
           write(u,'(a)') "use src, only: excess => target"
-          stop_at = cap + 9
         end if
       end if
       if (.not. in_proc) write(u,'(a)') "contains", "subroutine run()"
@@ -590,7 +588,8 @@ contains
         call assert_true(ft_is_ok(st), "exact binding capacity permits a case-insensitive update")
       else
         call assert_true(st%code == FT_ERR_LIMIT, "distinct call binding beyond capacity")
-        call assert_true(count == stop_at, "stop at overflowing use statement")
+        ! Both fixtures place eight other statements before the overflowing USE.
+        call assert_true(count == cap + 9_int64, "stop at overflowing use statement")
       end if
       resolved = 0
       do i = 1, kg%n_edges
