@@ -55,6 +55,8 @@ program test_phase_e
   call test_graph_use_statements()
   call test_graph_imports()
   call test_graph_scoped_calls()
+  call test_call_binding_limit(512, .false.)
+  call test_call_binding_limit(128, .true.)
   call test_graph_statements()
   call test_graph_interfaces()
   call test_graph_limits()
@@ -534,6 +536,75 @@ contains
                      "CSR query returns scoped KV cache reset callers")
     call ft_kg_free(kg)
   end subroutine test_graph_scoped_calls
+
+  subroutine test_call_binding_limit(cap, in_proc)
+    integer, intent(in) :: cap
+    logical, intent(in) :: in_proc
+    character(*), parameter :: path = "test_phase_e_call_limit.tmp"
+    type(ft_kg_t) :: kg
+    type(ft_status_t) :: st
+    integer :: u, i, extra, resolved
+    integer(int64) :: count
+
+    do extra = 0, 1
+      open(newunit=u, file=path, status="replace", action="write")
+      write(u,'(a)') "module sample"
+      if (in_proc) then
+        write(u,'(a)') "contains", "subroutine first()", "call run()", "end subroutine", "subroutine run()"
+      end if
+      do i = 1, cap
+        write(u,'(a,i0)') "use src, only: alias", i
+      end do
+      ! Duplicates update in place. Unsupported forms consume no slots.
+      write(u,'(a)') "use other, only: ALIAS1 => replacement, operator(+)", "use unrestricted"
+      if (.not. in_proc) then
+        write(u,'(a)') "interface", "subroutine external()", "use hidden, only: ignored", &
+                       "end subroutine", "end interface"
+      end if
+      if (extra == 1) then
+        if (in_proc) then
+          write(u,'(a)') "use src, only: alias1, excess => target; use late"
+        else
+          write(u,'(a)') "use src, only: excess => target"
+        end if
+      end if
+      if (.not. in_proc) write(u,'(a)') "contains", "subroutine run()"
+      write(u,'(a)') "call alias1()", "end subroutine", "end module"
+      close(u)
+      if (extra == 1) then
+        call ft_kg_init(kg)
+        call ft_kg_index_fortran_file(kg, path, st)
+        call assert_true(ft_is_ok(st), "default index ignores call binding limits")
+        call ft_kg_free(kg)
+        call ft_kg_init(kg)
+        call ft_kg_index_fortran_file(kg, path, st, imports=.true.)
+        call assert_true(ft_is_ok(st), "imports alone ignore call binding limits")
+        call ft_kg_free(kg)
+      end if
+      call ft_kg_init(kg)
+      call ft_kg_index_fortran_file(kg, path, st, count, calls=.true.)
+      call delete_file(path)
+      if (extra == 0) then
+        call assert_true(ft_is_ok(st), "exact binding capacity permits a case-insensitive update")
+      else
+        call assert_true(st%code == FT_ERR_LIMIT, "distinct call binding beyond capacity")
+        ! Both fixtures place eight other statements before the overflowing USE.
+        call assert_true(count == cap + 9_int64, "stop at overflowing use statement")
+      end if
+      resolved = 0
+      do i = 1, kg%n_edges
+        if (kg%edges(i)%predicate == "calls") then
+          call assert_true(extra == 0, "no pending call flush after overflow")
+          if (kg%nodes(kg%edges(i)%dst)%id == "sample::run") cycle
+          resolved = resolved + 1
+          call assert_true(kg%nodes(kg%edges(i)%dst)%id == "other::replacement", "updated alias target")
+        end if
+        call assert_true(kg%edges(i)%predicate /= "calls_unresolved", "no spurious unresolved calls")
+      end do
+      call assert_true(resolved == 1 - extra, "no pending call flush after overflow")
+      call ft_kg_free(kg)
+    end do
+  end subroutine test_call_binding_limit
 
   subroutine test_graph_statements()
     character(len=*), parameter :: path = "test_graph_statements.tmp"

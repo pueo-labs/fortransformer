@@ -1,5 +1,15 @@
 # Release notes
 
+## 1.12.1
+
+- `graph --calls` returns a limit error when a distinct local name exceeds
+  the USE ONLY table. Repeated names still update their existing entry.
+  See [call resolution limits](docs/graph-index.md#trace-scoped-calls).
+- The [measurement sample](samples/measurement_evidence/README.md#matched-three-arm-comparison)
+  reports counts when coverage differs between the two model methods or
+  when the pointer method has zero errors. A zero denominator no longer
+  produces a finite reduction or qualifies for the 10x target.
+
 ## 1.12.0
 
 `Q4_K` and `Q6_K` projections now include a pure Fortran 2018 8-bit byte-product kernel path selected at compile time via `compiler_options()` when targeting Arm64 `FEAT_DotProd`, keeping bit-exact (`T0`) parity with the existing 16-bit path.

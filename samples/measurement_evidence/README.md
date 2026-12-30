@@ -43,6 +43,20 @@ The comparison evaluates three arms on matched prompts, weights, and budgets:
 exit. **It checks end-to-end schema, choice, and fail-closed safety plumbing; it
 does not measure trained model accuracy.**
 
+A reduction compares accepted wrong answers per 100 supported notes.
+Both model methods must answer at least 90% of supported notes overall,
+with the same population and the same number answered in each family.
+This matches counts within a family. The two methods can still answer
+different individual notes. The runner records counts by family ID in
+`family_answers`, using -1 for an untested family. Callers supplying
+only aggregate statistics can check only aggregate coverage.
+
+Read `reduction_ratio` only when `ratio_valid` is true. Unmatched or low
+coverage, fewer than five direct errors, or zero pointer errors leave
+the ratio unavailable and `meets_10x` false. The report gives the counts
+and the reason even when the rules-only method is preferred. The 10x
+target concerns error rates, independent of execution time.
+
 ## Evidence contract
 
 Keep one immutable note in memory for both calls. Each input line must fit

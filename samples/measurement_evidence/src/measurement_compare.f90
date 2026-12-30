@@ -121,6 +121,8 @@ module measurement_compare
     type(mc_interval_t) :: fam_coverage_ci
     type(mc_interval_t) :: fam_zero_err_ci
     type(mc_interval_t) :: fam_abstain_ci
+    ! Negative entries distinguish untested families from complete abstention.
+    integer :: family_answers(MC_N_FAMILIES) = -1
   end type mc_arm_stats_t
 
   type, public :: mc_verdict_t
@@ -132,6 +134,7 @@ module measurement_compare
     real(real64) :: direct_wrong_per_100 = 0.0_real64
     real(real64) :: pointer_wrong_per_100 = 0.0_real64
     real(real64) :: reduction_ratio = 0.0_real64
+    character(40) :: counts_reason = ''
   end type mc_verdict_t
 
   public :: mc_build_family, mc_build_prompt, mc_parse_direct_json
@@ -667,14 +670,26 @@ contains
   pure subroutine mc_decide_claim(rules_s, direct_s, pointer_s, v)
     type(mc_arm_stats_t), intent(in) :: rules_s, direct_s, pointer_s
     type(mc_verdict_t), intent(out) :: v
-    real(real64) :: r_cov, p_cov
+    real(real64) :: r_cov, p_cov, d_cov
 
     v = mc_verdict_t()
     v%direct_wrong_per_100 = direct_s%wrong_per_100
     v%pointer_wrong_per_100 = pointer_s%wrong_per_100
     r_cov = rules_s%coverage_ci%rate
     p_cov = pointer_s%coverage_ci%rate
-    v%coverage_ok = (p_cov + 1.0e-12_real64 >= MC_MIN_COVERAGE)
+    d_cov = direct_s%coverage_ci%rate
+    if (min(d_cov, p_cov) + 1.0e-12_real64 < MC_MIN_COVERAGE) then
+      v%counts_reason = 'below_coverage_gate'
+    else if (direct_s%n_supported /= pointer_s%n_supported .or. &
+             direct_s%n_unsupported /= pointer_s%n_unsupported .or. &
+             direct_s%n_families /= pointer_s%n_families .or. &
+             direct_s%supported_answered /= pointer_s%supported_answered .or. &
+             direct_s%fam_full_coverage /= pointer_s%fam_full_coverage .or. &
+             any(direct_s%family_answers /= pointer_s%family_answers)) then
+      v%counts_reason = 'counts_only_unmatched_coverage'
+    else
+      v%coverage_ok = .true.
+    end if
 
     if (rules_s%n_supported > 0 .and. &
         r_cov + 1.0e-12_real64 >= max(p_cov, MC_MIN_COVERAGE) .and. &
@@ -683,27 +698,24 @@ contains
       v%prefer_rules = .true.
     end if
 
-    if (direct_s%accepted_wrong_supported >= MC_MIN_BASELINE_ERRORS) then
-      v%ratio_valid = .true.
-      if (pointer_s%accepted_wrong_supported == 0) then
-        v%reduction_ratio = real(direct_s%accepted_wrong_supported, real64)
-        v%meets_10x = v%coverage_ok
+    if (v%coverage_ok) then
+      if (direct_s%accepted_wrong_supported < MC_MIN_BASELINE_ERRORS) then
+        v%counts_reason = 'counts_only_insufficient_baseline_errors'
+      else if (pointer_s%accepted_wrong_supported == 0) then
+        v%counts_reason = 'counts_only_zero_pointer_errors'
       else
-        v%reduction_ratio = direct_s%wrong_per_100 / pointer_s%wrong_per_100
-        v%meets_10x = (v%coverage_ok .and. v%reduction_ratio + 1.0e-12_real64 >= MC_TARGET_REDUCTION)
+        ! Both rates have the same denominator. Divide the unrounded counts.
+        v%ratio_valid = .true.
+        v%reduction_ratio = real(direct_s%accepted_wrong_supported, real64) / &
+                            real(pointer_s%accepted_wrong_supported, real64)
+        v%meets_10x = v%reduction_ratio >= MC_TARGET_REDUCTION
       end if
-    else
-      v%ratio_valid = .false.
-      v%reduction_ratio = 0.0_real64
-      v%meets_10x = .false.
     end if
 
     if (v%prefer_rules) then
       v%code = 'prefer_rules_only'
-    else if (.not. v%coverage_ok) then
-      v%code = 'below_coverage_gate'
     else if (.not. v%ratio_valid) then
-      v%code = 'counts_only_insufficient_baseline_errors'
+      v%code = v%counts_reason
     else if (v%meets_10x) then
       v%code = 'meets_10x_target'
     else
@@ -861,17 +873,20 @@ contains
       if (.not. ft_is_ok(status)) exit
 
       rules_s%n_families = rules_s%n_families + 1
+      rules_s%family_answers(fam) = r_ans
       if (r_ans == 5) rules_s%fam_full_coverage = rules_s%fam_full_coverage + 1
       if (r_err == 0) rules_s%fam_zero_errors = rules_s%fam_zero_errors + 1
       if (r_abs == 2) rules_s%fam_full_abstain = rules_s%fam_full_abstain + 1
 
       if (use_model) then
         direct_s%n_families = direct_s%n_families + 1
+        direct_s%family_answers(fam) = d_ans
         if (d_ans == 5) direct_s%fam_full_coverage = direct_s%fam_full_coverage + 1
         if (d_err == 0) direct_s%fam_zero_errors = direct_s%fam_zero_errors + 1
         if (d_abs == 2) direct_s%fam_full_abstain = direct_s%fam_full_abstain + 1
 
         pointer_s%n_families = pointer_s%n_families + 1
+        pointer_s%family_answers(fam) = p_ans
         if (p_ans == 5) pointer_s%fam_full_coverage = pointer_s%fam_full_coverage + 1
         if (p_err == 0) pointer_s%fam_zero_errors = pointer_s%fam_zero_errors + 1
         if (p_abs == 2) pointer_s%fam_full_abstain = pointer_s%fam_full_abstain + 1
@@ -923,12 +938,12 @@ contains
           '  wrong/100 answerable: direct=', v%direct_wrong_per_100, &
           ' pointer=', v%pointer_wrong_per_100, ' ratio=', v%reduction_ratio, 'x'
       else
-        write (u, '(a,i0,a,i0,a)') &
-          '  counts only (baseline errors < 5): direct_wrong=', direct_s%accepted_wrong_supported, &
+        write (u, '(3a,i0,a,i0,a)') &
+          '  counts only (', trim(v%counts_reason), '): direct_wrong=', direct_s%accepted_wrong_supported, &
           ' pointer_wrong=', pointer_s%accepted_wrong_supported, ' (no ratio estimated)'
       end if
       write (u, '(a,l1,a,l1,a,l1)') &
-        '  gates: coverage>=90%=', v%coverage_ok, ' prefer_rules=', v%prefer_rules, ' meets_10x=', v%meets_10x
+        '  gates: matched coverage>=90%=', v%coverage_ok, ' prefer_rules=', v%prefer_rules, ' meets_10x=', v%meets_10x
     end if
   end subroutine mc_print_report
 

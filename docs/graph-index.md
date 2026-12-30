@@ -78,6 +78,13 @@ explicitly as `calls_unresolved` targeting `unresolved::<name>`. In the library,
 pass `calls=.true.` to `ft_kg_index_fortran_file`. Default indexing and `pi`
 keep the existing graph unchanged.
 
+Call resolution tracks up to 512 distinct local USE ONLY names per program
+unit and 128 per procedure. Names are case insensitive. A repeated name
+updates its target even when the table is full. Another distinct name
+returns `FT_ERR_LIMIT` and stops indexing before pending calls are emitted.
+Discard the partial graph on failure. Interface declarations, default
+indexing and `--imports` alone do not consume these slots.
+
 Measured offline with `example/measure_graph.f90 --imports --calls` (GCC 16.2,
 reference profile):
 
