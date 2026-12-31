@@ -1,5 +1,13 @@
 # Release notes
 
+## Unreleased
+
+- Add the standalone [decision distillation companion](samples/decision_distill/README.md)
+  testing soft-target teacher distributions, explicit class alignment,
+  central finite-difference gradients, versioned snapshot rollback, and
+  continual retention across disjoint and conflicting families while keeping
+  core `src/` inference-only and base weights untouched (#183).
+
 ## 1.12.1
 
 - `graph --calls` returns a limit error when a distinct local name exceeds
