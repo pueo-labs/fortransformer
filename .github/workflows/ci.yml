@@ -610,6 +610,11 @@ jobs:
         run: |
           (cd samples/model_foundry && fpm test --profile strict && fpm run -- --smoke)
 
+      - name: Soft-target decision distillation companion (Issue #183)
+        shell: bash
+        run: |
+          (cd samples/decision_distill && fpm test --profile strict && fpm run --profile strict -- --benchmark && fpm run --profile strict -- --fixture-model)
+
       - name: Solver checkout and run comparison companion (Issues #112, #115)
         shell: bash
         run: |

@@ -1,0 +1,27 @@
+name = "decision_distill"
+version = "0.1.0"
+license = "Apache-2.0"
+description = "Bounded soft-target decision distillation and continual retention experiment."
+
+[dependencies]
+fortransformer = { path = "../.." }
+
+[build]
+auto-executables = true
+auto-tests = true
+
+[install]
+library = false
+
+[fortran]
+implicit-typing = false
+implicit-external = false
+source-form = "free"
+
+[features]
+strict.gfortran.flags = "-std=f2018 -fcheck=all,no-array-temps -Wall -Wextra -Wimplicit-interface -Wunused -Werror"
+release.gfortran.flags = "-std=f2018 -O3 -ffp-contract=off -Wall -Wextra"
+
+[profiles]
+strict = ["strict"]
+release = ["release"]

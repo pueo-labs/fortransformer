@@ -171,3 +171,6 @@ documents dedicated decision heads with checkpoint-specific conventions.
 training-free decisions. This project implements its own local
 classifier and control in standard Fortran. It does not load Jev
 weights, use a hosted service or claim a benchmark against Jev.
+For bounded experiments with soft-target teacher distributions and
+continual retention on a private reference of the decision head, see
+[samples/decision_distill](../samples/decision_distill/README.md).
