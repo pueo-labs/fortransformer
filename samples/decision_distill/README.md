@@ -75,6 +75,45 @@ adapt while increasing wrong calls to `0.212`. Keep this experiment in
 `samples/` and do not promote soft-target fitting into core `src/` without live
 local GGUF qualification.
 
+## Numerical checks
+
+Run `fpm test test_distill_domains --profile strict` from this directory.
+This test uses arrays only and needs no model. It exercises two disjoint grids.
+
+| Synthetic inputs | Cases | Independent check |
+|---|---:|---|
+| Ties and one leading class, 2 to 64 classes | 1,547 | Probability mass, top probability and selection at 99% confidence |
+| Five distinct, equally spaced logits | 810 | Geometric series, cross-entropy, forward KL, both gradients and selection at 90% confidence |
+
+At a common offset of `2^54`, adding the log normalizer to the largest
+score can round the normalizer away. Two equal scores then each receive
+probability one. The head now subtracts the maximum first, accumulates
+the exponential terms with compensation and keeps the log probabilities
+in shifted coordinates. A tiny positive target still contributes to the
+loss if its predicted probability underflows to zero.
+
+A strict local GCC 16.2.0 comparison against `1cacd2a` found 618 mass
+errors above 32 binary64 epsilons and 50 incorrect decisions on the first
+grid. The second had 210 numerical failures and 15 incorrect decisions.
+The revised head had zero failures on both grids. These constructed cases
+measure numerical behavior. They do not estimate error rates on real inputs.
+All five frozen arms retained their aggregate decision counts. The rounding
+change affects head digests, so compare replay hashes within a revision.
+
+Fitting and finite differences use the same column normalization. A column
+with total mass `s` gives the raw derivative `s*p - q`. Normalizing accepted
+columns before both calculations makes `p - q` the gradient of the checked
+objective. The low-level `dd_loss_and_grad` expects normalized targets.
+
+Training reserves room for the sum of squared regularized gradients.
+The magnitude bound is `B = (huge(binary64) / DD_MAX_WORK)^(1/4) / 4`.
+It applies to training parameters, learning rates, penalties, gradient
+check features and active anchors. The check accepts differences from
+`1/B` to `B` and rejects perturbations that do not change a parameter.
+Prediction checks weight bounds and tests the logit span before shifting.
+An invalid warm start, inconsistent snapshot or out-of-range update cannot
+publish a ready head. These checks are confined to this sample.
+
 ## Build and run
 
 ```sh

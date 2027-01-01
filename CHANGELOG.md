@@ -7,6 +7,10 @@
   central finite-difference gradients, versioned snapshot rollback, and
   continual retention across disjoint and conflicting families while keeping
   core `src/` inference-only and base weights untouched (#183).
+- Keep decision probabilities normalized at large score offsets. The
+  [distillation sample](samples/decision_distill/README.md#numerical-checks)
+  now checks gradients on the same normalized targets it fits and rejects
+  unsafe updates and inconsistent snapshots (#183).
 
 ## 1.12.1
 
