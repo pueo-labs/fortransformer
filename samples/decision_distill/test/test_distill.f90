@@ -25,6 +25,7 @@ program test_distill
   call test_finite_difference_gradients()
   call test_snapshot_and_rollback()
   call test_verdict_branches()
+  call test_gradient_rejections()
   call test_frozen_continual_experiment()
   call test_fixture_gguf_integration()
 
@@ -326,6 +327,45 @@ contains
       error stop "rollback did not restore original head digest"
     end if
   end subroutine test_snapshot_and_rollback
+
+  subroutine test_gradient_rejections()
+    type(dd_grad_check_t) :: rep
+    type(ft_status_t) :: st
+    real(real64), parameter :: eps = 1.0e-6_real64
+    real(real64) :: x(1,1), w(1,2), b(2), q(2,1)
+    real(real64) :: wide(1,65), many(65), target(65,1)
+
+    x = 1
+    w = 0
+    b = 0
+    q = 0.5_real64
+    call dd_check_gradients(x,q,w,b,0.0_real64,eps,rep,st)
+    if (.not. ft_is_ok(st) .or. .not. rep%passed .or. rep%n_checked /= 4) error stop "valid gradient case"
+
+    call dd_check_gradients(x(:,:0),q(:,:0),w,b,0.0_real64,eps,rep,st)
+    if (ft_is_ok(st) .or. rep%passed) error stop "empty gradient check"
+    wide = 0
+    many = 0
+    target = 1.0_real64 / 65.0_real64
+    call dd_check_gradients(x,target,wide,many,0.0_real64,eps,rep,st)
+    if (ft_is_ok(st) .or. rep%passed) error stop "oversized gradient class table"
+    call dd_check_gradients(x,q,w,b,0.0_real64,eps,rep,st,w(:,:1),b,0.1_real64)
+    if (ft_is_ok(st) .or. rep%passed) error stop "gradient anchor shape mismatch"
+    call dd_check_gradients(x,q,w,b,0.0_real64,eps,rep,st,anchor_l2=0.1_real64)
+    if (ft_is_ok(st) .or. rep%passed) error stop "missing gradient anchors"
+
+    q(1,1) = ieee_value(0.0_real64,ieee_quiet_nan)
+    call dd_check_gradients(x,q,w,b,0.0_real64,eps,rep,st)
+    if (ft_is_ok(st) .or. rep%passed) error stop "nonfinite gradient target"
+    q = 0.5_real64
+    x = ieee_value(0.0_real64,ieee_positive_inf)
+    call dd_check_gradients(x,q,w,b,0.0_real64,eps,rep,st)
+    if (ft_is_ok(st) .or. rep%passed) error stop "nonfinite gradient feature"
+    x = 1
+    w = 1
+    call dd_check_gradients(x,q,w,b,0.0_real64,tiny(1.0_real64),rep,st)
+    if (ft_is_ok(st) .or. rep%passed) error stop "unrepresentable finite difference"
+  end subroutine test_gradient_rejections
 
   !> Verify all four verdict branches of dd_classify_verdict.
   subroutine test_verdict_branches()

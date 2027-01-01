@@ -24,6 +24,10 @@ module dd_head
   real(real64), parameter, public :: DD_DEFAULT_L2 = 0.001_real64
   real(real64), parameter, public :: DD_PROB_SUM_TOL = 1.0e-6_real64
 
+  ! A squared regularized gradient is fourth order in input magnitude.
+  ! Reserve headroom for the full reduction, perturbations and anchor terms.
+  real(real64), parameter :: fit_bound = sqrt(sqrt(huge(1.0_real64) / real(DD_MAX_WORK,real64))) / 4
+
   type, public :: dd_head_t
     real(real64), allocatable :: center(:)
     real(real64), allocatable :: weight(:,:)
@@ -139,7 +143,7 @@ contains
   pure subroutine log_softmax_vec(z, log_p, p)
     real(real64), intent(in) :: z(:)
     real(real64), intent(out) :: log_p(:), p(:)
-    real(real64) :: peak, denom, lse
+    real(real64) :: peak, denom, log_denom, correction, term, updated
     integer :: j, k
 
     k = size(z)
@@ -147,13 +151,19 @@ contains
     do j = 2, k
       if (z(j) > peak) peak = z(j)
     end do
+    ! Compensate the sum when the largest term precedes many small ones.
     denom = 0.0_real64
+    correction = 0.0_real64
     do j = 1, k
-      denom = denom + exp(z(j) - peak)
+      term = exp(z(j) - peak) - correction
+      updated = denom + term
+      correction = (updated - denom) - term
+      denom = updated
     end do
-    lse = peak + log(denom)
+    ! Restoring a large common offset can round away the entire normalizer.
+    log_denom = log(denom)
     do j = 1, k
-      log_p(j) = z(j) - lse
+      log_p(j) = (z(j) - peak) - log_denom
       p(j) = exp(log_p(j))
     end do
   end subroutine log_softmax_vec
@@ -289,6 +299,39 @@ contains
     st = ft_status_ok()
   end subroutine dd_one_hot_targets
 
+  ! Both fitting and central differences must evaluate the same objective.
+  ! For column mass s the raw derivative is s*p-q. The kernel uses p-q.
+  subroutine normalized_targets(q, normalized, st)
+    real(real64), intent(in) :: q(:,:)
+    real(real64), allocatable, intent(out) :: normalized(:,:)
+    type(ft_status_t), intent(out) :: st
+    real(real64) :: mass
+    integer :: i, j, rc
+
+    st = ft_status_err(FT_ERR_INVALID_ARG, "invalid soft-target probability")
+    if (.not. all(ieee_is_finite(q))) return
+    if (any(q < 0.0_real64) .or. any(q > 1.0_real64)) return
+    allocate(normalized(size(q,1),size(q,2)),stat=rc)
+    if (rc /= 0) then
+      st = ft_status_err(FT_ERR_LIMIT, "could not allocate normalized targets")
+      return
+    end if
+    do i = 1, size(q,2)
+      mass = 0.0_real64
+      do j = 1, size(q,1)
+        mass = mass + q(j,i)
+      end do
+      if (abs(mass - 1.0_real64) > DD_PROB_SUM_TOL) then
+        deallocate(normalized)
+        st = ft_status_err(FT_ERR_INVALID_ARG, "unnormalized soft-target column")
+        return
+      end if
+      normalized(:,i) = q(:,i) / mass
+    end do
+    st = ft_status_ok()
+  end subroutine normalized_targets
+
+  !> Low-level kernel for bounded arrays and normalized target columns.
   !> Evaluate mean forward cross-entropy loss, forward KL divergence, and analytic
   !> binary64 gradients with optional L2 and anchor regularization.
   pure subroutine dd_loss_and_grad(features, soft_targets, weight, bias, l2, &
@@ -384,6 +427,7 @@ contains
     real(real64) :: loss0, kl0, loss_p, loss_m, kl_tmp, fd, aerr, rerr, denom
     real(real64) :: max_a, max_r
     integer :: d, k, m, j, rc
+    real(real64), allocatable :: norm_q(:,:)
 
     report = dd_grad_check_t()
     max_a = 1.0e-7_real64
@@ -391,18 +435,44 @@ contains
     if (present(abs_tol)) max_a = abs_tol
     if (present(rel_tol)) max_r = rel_tol
 
-    if (.not. ieee_is_finite(eps) .or. eps <= 0.0_real64) then
-      st = ft_status_err(FT_ERR_INVALID_ARG, "finite-difference eps must be positive and finite")
+    st = ft_status_err(FT_ERR_INVALID_ARG, "invalid gradient check parameters")
+    if (.not. ieee_is_finite(eps) .or. .not. ieee_is_finite(l2)) return
+    if (.not. ieee_is_finite(max_a) .or. .not. ieee_is_finite(max_r)) return
+    if (eps <= 0.0_real64 .or. min(l2, max_a, max_r) < 0.0_real64) return
+    if (eps < 1.0_real64 / fit_bound .or. max(eps,l2) > fit_bound) return
+    if (size(features,1,kind=int64) > DD_MAX_FEATURES .or. size(features,2,kind=int64) > DD_MAX_OBS .or. &
+        size(bias,kind=int64) > DD_MAX_CLASSES) then
+      st = ft_status_err(FT_ERR_LIMIT, "gradient check dimensions exceed decision limits")
       return
     end if
     d = size(features, 1)
     k = size(bias)
-    if (d < 1 .or. k < 2 .or. size(weight, 1) /= d .or. size(weight, 2) /= k .or. &
-        size(soft_targets, 1) /= k .or. size(soft_targets, 2) /= size(features, 2)) then
-      st = ft_status_err(FT_ERR_INVALID_ARG, "mismatched shapes in gradient check")
+    st = ft_status_err(FT_ERR_INVALID_ARG, "invalid gradient check dimensions")
+    if (d < 1 .or. k < 2 .or. size(features,2) == 0) return
+    if (size(weight,1,kind=int64) /= d .or. size(weight,2,kind=int64) /= k) return
+    if (size(soft_targets,1,kind=int64) /= k .or. size(soft_targets,2,kind=int64) /= size(features,2)) return
+    if (int(d,int64)*k*size(features,2) > DD_MAX_WORK) then
+      st = ft_status_err(FT_ERR_LIMIT, "gradient check batch exceeds decision limits")
       return
     end if
+    st = ft_status_err(FT_ERR_INVALID_ARG, "invalid gradient check data")
+    if (.not. all(ieee_is_finite(features)) .or. .not. all(ieee_is_finite(weight)) .or. &
+        .not. all(ieee_is_finite(bias))) return
+    if (any(abs(features) > fit_bound) .or. any(abs(weight) > fit_bound) .or. any(abs(bias) > fit_bound)) return
+    if (present(anchor_l2)) then
+      if (.not. ieee_is_finite(anchor_l2)) return
+      if (anchor_l2 < 0.0_real64 .or. anchor_l2 > fit_bound) return
+      if (anchor_l2 > 0.0_real64) then
+        if (.not. present(anchor_w) .or. .not. present(anchor_b)) return
+        if (size(anchor_w,1,kind=int64) /= d .or. size(anchor_w,2,kind=int64) /= k) return
+        if (size(anchor_b,kind=int64) /= k) return
+        if (.not. all(ieee_is_finite(anchor_w)) .or. .not. all(ieee_is_finite(anchor_b))) return
+        if (any(abs(anchor_w) > fit_bound) .or. any(abs(anchor_b) > fit_bound)) return
+      end if
+    end if
 
+    call normalized_targets(soft_targets, norm_q, st)
+    if (.not. ft_is_ok(st)) return
     allocate(w_tmp(d, k), b_tmp(k), gw(d, k), gb(k), gw_unused(d, k), gb_unused(k), stat=rc)
     if (rc /= 0) then
       st = ft_status_err(FT_ERR_LIMIT, "could not allocate gradient check workspace")
@@ -411,21 +481,27 @@ contains
 
     w_tmp = weight
     b_tmp = bias
-    call dd_loss_and_grad(features, soft_targets, w_tmp, b_tmp, l2, loss0, kl0, gw, gb, &
+    call dd_loss_and_grad(features, norm_q, w_tmp, b_tmp, l2, loss0, kl0, gw, gb, &
                           anchor_w, anchor_b, anchor_l2)
 
+    st = ft_status_err(FT_ERR_INVALID_ARG, "nonfinite or unresolved gradient check")
+    if (.not. ieee_is_finite(loss0) .or. .not. all(ieee_is_finite(gw)) .or. .not. all(ieee_is_finite(gb))) return
     do j = 1, k
       do m = 1, d
         w_tmp(m, j) = weight(m, j) + eps
-        call dd_loss_and_grad(features, soft_targets, w_tmp, b_tmp, l2, loss_p, kl_tmp, &
+        if (w_tmp(m, j) <= weight(m, j)) return
+        call dd_loss_and_grad(features, norm_q, w_tmp, b_tmp, l2, loss_p, kl_tmp, &
                               gw_unused, gb_unused, anchor_w, anchor_b, anchor_l2)
         w_tmp(m, j) = weight(m, j) - eps
-        call dd_loss_and_grad(features, soft_targets, w_tmp, b_tmp, l2, loss_m, kl_tmp, &
+        if (w_tmp(m, j) >= weight(m, j)) return
+        call dd_loss_and_grad(features, norm_q, w_tmp, b_tmp, l2, loss_m, kl_tmp, &
                               gw_unused, gb_unused, anchor_w, anchor_b, anchor_l2)
         w_tmp(m, j) = weight(m, j)
+        if (.not. ieee_is_finite(loss_p) .or. .not. ieee_is_finite(loss_m)) return
         fd = (loss_p - loss_m) / (2.0_real64 * eps)
         aerr = abs(gw(m, j) - fd)
         denom = max(1.0_real64, abs(gw(m, j)), abs(fd))
+        if (.not. ieee_is_finite(aerr)) return
         rerr = aerr / denom
         if (aerr > report%max_abs_err) report%max_abs_err = aerr
         if (rerr > report%max_rel_err) report%max_rel_err = rerr
@@ -435,15 +511,19 @@ contains
 
     do j = 1, k
       b_tmp(j) = bias(j) + eps
-      call dd_loss_and_grad(features, soft_targets, w_tmp, b_tmp, l2, loss_p, kl_tmp, &
+      if (b_tmp(j) <= bias(j)) return
+      call dd_loss_and_grad(features, norm_q, w_tmp, b_tmp, l2, loss_p, kl_tmp, &
                             gw_unused, gb_unused, anchor_w, anchor_b, anchor_l2)
       b_tmp(j) = bias(j) - eps
-      call dd_loss_and_grad(features, soft_targets, w_tmp, b_tmp, l2, loss_m, kl_tmp, &
+      if (b_tmp(j) >= bias(j)) return
+      call dd_loss_and_grad(features, norm_q, w_tmp, b_tmp, l2, loss_m, kl_tmp, &
                             gw_unused, gb_unused, anchor_w, anchor_b, anchor_l2)
       b_tmp(j) = bias(j)
+      if (.not. ieee_is_finite(loss_p) .or. .not. ieee_is_finite(loss_m)) return
       fd = (loss_p - loss_m) / (2.0_real64 * eps)
       aerr = abs(gb(j) - fd)
       denom = max(1.0_real64, abs(gb(j)), abs(fd))
+      if (.not. ieee_is_finite(aerr)) return
       rerr = aerr / denom
       if (aerr > report%max_abs_err) report%max_abs_err = aerr
       if (rerr > report%max_rel_err) report%max_rel_err = rerr
@@ -480,7 +560,7 @@ contains
     integer :: d, k, i, j
 
     hex = ""
-    if (.not. head%ready) return
+    if (.not. valid_parameters(head)) return
     call ft_sha256_init(ctx)
     call ft_sha256_update_str(ctx, "dd_head_v1:")
     call ft_sha256_update_str(ctx, trim(head%base_digest))
@@ -501,6 +581,28 @@ contains
     call ft_sha256_final(ctx, hex)
   end function dd_head_digest
 
+  !> Public head components may have been modified since fitting.
+  pure logical function valid_parameters(head) result(valid)
+    type(dd_head_t), intent(in) :: head
+    integer(int64) :: d, k
+
+    valid = .false.
+    if (.not. head%ready .or. head%version < 1) return
+    if (.not. allocated(head%center) .or. .not. allocated(head%names) .or. &
+        .not. allocated(head%bias) .or. .not. allocated(head%weight)) return
+    d = size(head%center, kind=int64)
+    k = size(head%names, kind=int64)
+    if (d < 1 .or. d > DD_MAX_FEATURES .or. k < 2 .or. k > DD_MAX_CLASSES) return
+    if (size(head%bias,kind=int64) /= k) return
+    if (size(head%weight,1,kind=int64) /= d .or. size(head%weight,2,kind=int64) /= k) return
+    if (lbound(head%center,1) /= 1 .or. lbound(head%names,1) /= 1 .or. &
+        lbound(head%bias,1) /= 1 .or. any(lbound(head%weight) /= 1)) return
+    if (.not. all(ieee_is_finite(head%center))) return
+    ! A fitted center is an average of finite binary32 inputs.
+    if (any(abs(head%center) > real(huge(1.0_real32),real64))) return
+    valid = all(ieee_is_finite(head%bias)) .and. all(ieee_is_finite(head%weight))
+  end function valid_parameters
+
   !> Fit or warm-start a capped linear softmax head against normalized soft targets.
   subroutine dd_head_fit_soft(head, x, soft_targets, names, st, cfg, &
                               init_head, base_digest, stats)
@@ -516,7 +618,7 @@ contains
     type(dd_fit_config_t) :: opt
     type(dd_fit_stats_t) :: loc_stats
     real(real64), allocatable :: features(:,:), norm_q(:,:), grad_w(:,:), grad_b(:)
-    real(real64) :: col_sum, val, loss, kl_div, gnorm
+    real(real64) :: loss, kl_div, gnorm
     integer :: d, n, k, i, j, m, step, rc
     logical :: warm, use_anchor
 
@@ -531,10 +633,12 @@ contains
       st = ft_status_err(FT_ERR_INVALID_ARG, "fit steps out of bounds [1, 2000]")
       return
     end if
-    if (.not. ieee_is_finite(opt%lr) .or. opt%lr <= 0.0_real64 .or. &
-        .not. ieee_is_finite(opt%l2) .or. opt%l2 < 0.0_real64 .or. &
-        .not. ieee_is_finite(opt%anchor_l2) .or. opt%anchor_l2 < 0.0_real64) then
-      st = ft_status_err(FT_ERR_INVALID_ARG, "invalid fit hyperparameters")
+    st = ft_status_err(FT_ERR_INVALID_ARG, "invalid fit hyperparameters")
+    if (.not. ieee_is_finite(opt%lr) .or. .not. ieee_is_finite(opt%l2) .or. .not. ieee_is_finite(opt%anchor_l2)) return
+    if (opt%lr <= 0.0_real64 .or. min(opt%l2, opt%anchor_l2) < 0.0_real64) return
+
+    if (max(opt%lr, opt%l2, opt%anchor_l2) > fit_bound) then
+      st = ft_status_err(FT_ERR_LIMIT, "fit hyperparameters outside numeric range")
       return
     end if
 
@@ -563,10 +667,25 @@ contains
       return
     end if
 
+    if (present(base_digest)) then
+      if (len_trim(base_digest) > len(head%base_digest)) then
+        st = ft_status_err(FT_ERR_INVALID_ARG, "base digest exceeds head storage")
+        return
+      end if
+    end if
+
     warm = .false.
     if (present(init_head)) then
-      if (.not. init_head%ready) then
-        st = ft_status_err(FT_ERR_INVALID_ARG, "init_head is not fitted")
+      if (.not. valid_parameters(init_head)) then
+        st = ft_status_err(FT_ERR_INVALID_ARG, "invalid init_head parameters")
+        return
+      end if
+      if (any(abs(init_head%weight) > fit_bound) .or. any(abs(init_head%bias) > fit_bound)) then
+        st = ft_status_err(FT_ERR_LIMIT, "init_head outside training range")
+        return
+      end if
+      if (init_head%version == huge(init_head%version)) then
+        st = ft_status_err(FT_ERR_LIMIT, "head version exhausted")
         return
       end if
       if (size(init_head%center) /= d .or. size(init_head%names) /= k) then
@@ -589,34 +708,14 @@ contains
       warm = .true.
     end if
 
+    call normalized_targets(soft_targets, norm_q, st)
+    if (.not. ft_is_ok(st)) return
     allocate(head%center(d), head%weight(d, k), head%bias(k), head%names(k), &
-             features(d, n), norm_q(k, n), grad_w(d, k), grad_b(k), stat=rc)
+             features(d, n), grad_w(d, k), grad_b(k), stat=rc)
     if (rc /= 0) then
       st = ft_status_err(FT_ERR_LIMIT, "could not allocate soft decision head")
       return
     end if
-
-    do i = 1, n
-      col_sum = 0.0_real64
-      do j = 1, k
-        val = soft_targets(j, i)
-        if (.not. ieee_is_finite(val) .or. val < 0.0_real64 .or. val > 1.0_real64) then
-          deallocate(head%center, head%weight, head%bias, head%names)
-          st = ft_status_err(FT_ERR_INVALID_ARG, "invalid soft-target probability")
-          return
-        end if
-        norm_q(j, i) = val
-        col_sum = col_sum + val
-      end do
-      if (col_sum <= 0.0_real64 .or. abs(col_sum - 1.0_real64) > DD_PROB_SUM_TOL) then
-        deallocate(head%center, head%weight, head%bias, head%names)
-        st = ft_status_err(FT_ERR_INVALID_ARG, "unnormalized soft-target column")
-        return
-      end if
-      do j = 1, k
-        norm_q(j, i) = norm_q(j, i) / col_sum
-      end do
-    end do
 
     do j = 1, k
       head%names(j) = trim(names(j))
@@ -680,6 +779,11 @@ contains
           head%weight(m, j) = head%weight(m, j) - opt%lr * grad_w(m, j)
         end do
       end do
+      if (any(abs(head%weight) > fit_bound) .or. any(abs(head%bias) > fit_bound)) then
+        head = dd_head_t()
+        st = ft_status_err(FT_ERR_LIMIT, "update outside training range")
+        return
+      end if
     end do
 
     if (use_anchor) then
@@ -697,6 +801,13 @@ contains
         gnorm = gnorm + grad_w(m, j) * grad_w(m, j)
       end do
     end do
+    if (.not. ieee_is_finite(loc_stats%initial_loss) .or. .not. ieee_is_finite(loss) .or. &
+        .not. ieee_is_finite(kl_div) .or. .not. ieee_is_finite(gnorm) .or. &
+        .not. all(ieee_is_finite(head%weight)) .or. .not. all(ieee_is_finite(head%bias))) then
+      head = dd_head_t()
+      st = ft_status_err(FT_ERR_LIMIT, "non-finite fit result")
+      return
+    end if
     loc_stats%final_loss = loss
     loc_stats%final_kl = kl_div
     loc_stats%grad_norm = sqrt(gnorm)
@@ -718,23 +829,36 @@ contains
     type(ft_status_t), intent(out) :: st
     real(real64), intent(in), optional :: min_prob, min_margin
     real(real64) :: z(DD_MAX_CLASSES), log_p(DD_MAX_CLASSES), p(DD_MAX_CLASSES)
-    real(real64) :: lim_prob, lim_margin, runner, dotv
+    real(real64) :: lim_prob, lim_margin, runner, dotv, hi, lo
     real(real64), allocatable :: v(:)
     integer :: d, k, i, j, rc
+    logical :: invalid
 
-    st = ft_status_err(FT_ERR_INVALID_ARG, "unfitted head or invalid feature vector")
-    if (.not. head%ready) return
+    if (.not. valid_parameters(head)) then
+      st = ft_status_err(FT_ERR_INVALID_ARG, "invalid prediction head")
+      return
+    end if
     d = size(head%center)
-    if (size(x, kind=int64) /= int(d, int64)) return
-    if (.not. all(ieee_is_finite(x))) return
+    if (size(x, kind=int64) /= int(d, int64)) then
+      st = ft_status_err(FT_ERR_INVALID_ARG, "prediction feature size mismatch")
+      return
+    end if
+    if (.not. all(ieee_is_finite(x))) then
+      st = ft_status_err(FT_ERR_INVALID_ARG, "non-finite prediction feature")
+      return
+    end if
 
+    if (any(abs(head%weight) > fit_bound)) then
+      st = ft_status_err(FT_ERR_LIMIT, "prediction weights outside training range")
+      return
+    end if
     lim_prob = 0.60_real64
     lim_margin = 0.15_real64
     if (present(min_prob)) lim_prob = min_prob
     if (present(min_margin)) lim_margin = min_margin
-    if (.not. ieee_is_finite(lim_prob) .or. .not. ieee_is_finite(lim_margin) .or. &
-        lim_prob < 0.0_real64 .or. lim_prob > 1.0_real64 .or. &
-        lim_margin < 0.0_real64 .or. lim_margin > 1.0_real64) then
+    invalid = .not. ieee_is_finite(lim_prob) .or. .not. ieee_is_finite(lim_margin)
+    if (.not. invalid) invalid = min(lim_prob, lim_margin) < 0.0_real64 .or. max(lim_prob, lim_margin) > 1.0_real64
+    if (invalid) then
       st = ft_status_err(FT_ERR_INVALID_ARG, "thresholds must be finite probabilities")
       return
     end if
@@ -758,7 +882,26 @@ contains
       end do
       z(j) = dotv
     end do
+    if (.not. all(ieee_is_finite(z(:k)))) then
+      st = ft_status_err(FT_ERR_LIMIT, "non-finite prediction logits")
+      return
+    end if
+    ! A finite maximum and minimum can still overflow when subtracted.
+    ! The half span fits. Avoid halving very small values, which cannot
+    ! cause span overflow in round-to-nearest arithmetic.
+    hi = maxval(z(:k))
+    lo = minval(z(:k))
+    if (hi >= 2.0_real64*tiny(hi) .and. lo <= -2.0_real64*tiny(lo)) then
+      if (0.5_real64*hi - 0.5_real64*lo > 0.5_real64*huge(hi)) then
+        st = ft_status_err(FT_ERR_LIMIT, "prediction logit span outside numeric range")
+        return
+      end if
+    end if
     call log_softmax_vec(z(:k), log_p(:k), p(:k))
+    if (.not. all(ieee_is_finite(log_p(:k))) .or. .not. all(ieee_is_finite(p(:k)))) then
+      st = ft_status_err(FT_ERR_LIMIT, "prediction outside numeric range")
+      return
+    end if
     result%n_classes = k
     result%probabilities(1:k) = p(1:k)
     result%menu_mass = 1.0_real64
@@ -788,8 +931,8 @@ contains
     type(dd_snapshot_t), intent(out) :: snap
     type(ft_status_t), intent(out) :: st
 
-    if (.not. head%ready) then
-      st = ft_status_err(FT_ERR_INVALID_ARG, "cannot snapshot an unfitted head")
+    if (.not. valid_parameters(head)) then
+      st = ft_status_err(FT_ERR_INVALID_ARG, "cannot snapshot an invalid head")
       return
     end if
     snap%version = head%version
@@ -808,8 +951,12 @@ contains
     type(ft_status_t), intent(out) :: st
     character(len=64) :: check_digest
 
-    if (.not. snap%valid .or. .not. snap%head%ready) then
+    if (.not. snap%valid .or. .not. valid_parameters(snap%head)) then
       st = ft_status_err(FT_ERR_INVALID_ARG, "invalid decision head snapshot")
+      return
+    end if
+    if (snap%version /= snap%head%version .or. snap%base_digest /= snap%head%base_digest) then
+      st = ft_status_err(FT_ERR_INVALID_ARG, "inconsistent decision snapshot metadata")
       return
     end if
     if (trim(snap%base_digest) /= trim(expected_base_digest)) then
